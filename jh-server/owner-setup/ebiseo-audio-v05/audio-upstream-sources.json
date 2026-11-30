@@ -238,11 +238,11 @@
     "owner-setup/published-baseline/SOURCE.json": "be1ee6bad646783c14dd4dc7b7d27671f6b26ea2876ca80eedb3b4e911849a7f",
     "owner-setup/published-baseline/verification/auth-rejection-probe.mjs": "136d578a0e0b6b70a5e52b6fb09dd03026bc9f2a19958c884641ca22ef845479",
     "owner-setup/published-baseline/verification/build-auth-candidate.mjs": "383206a038d9d678663cdf3a96bed8a17b30703d4601052f303f7f28eaf030e7",
-    "owner-setup/reservation-link/host-tools.mjs": "968158e8b09aca0f2d21a9ce32644d462ad82b70be2d4b0bcd2a70f5d1523edc",
+    "owner-setup/reservation-link/host-tools.mjs": "f1dc0d97a0f1f5b78a0771e5d687f3e399065a8ce85eec0c60dff92c1bc3121c",
     "owner-setup/reservation-link/index.mjs": "18ae84b7dc20a08ab792b71a4ac246948344d3b4e9a1221dbfd4bf79986081c5",
-    "owner-setup/reservation-link/markdown.mjs": "f52631dbdd0552e1e19ef4acd475bf1389a8f075b0870cadfeafdf89c89d0cbb",
+    "owner-setup/reservation-link/markdown.mjs": "f60bb38127b1fbcff4c4b908a3ff38687fe57cb9135b8550e74682e86f9dae95",
     "owner-setup/reservation-link/providers/korean-service-handoff.mjs": "ba7b5cac8d8f00009c19277d892481180faca010cd05c1dc85eeded6ca471d95",
-    "owner-setup/reservation-link/providers/official-live.mjs": "2b2b76dfc5e6b2d73557740afc42ff8a632aae21d924a43d2cdd645e0d8e0c0e",
+    "owner-setup/reservation-link/providers/official-live.mjs": "88dfb46c4f7ada85ff7469311690a68d9e273d7837358a966c0dec5840a94956",
     "owner-setup/reservation-link/screen-guide.mjs": "4b33b28bb22a168feebee516f57b983b87fae6f4d1733df5c3f272dfb6adb2d2",
     "owner-setup/server-adapter/gpt-life-adapter.mjs": "8d00a55cbdf44cb3e1ddec9105715de19799bbea59cb73d5fed23180bbe20d49",
     "owner-setup/server-adapter/memoria-mcp-read-port.mjs": "943e34d87ddc88ef0f07731d5a00a2f5d262fba03c87a678395ac6f57d18e7ac",
@@ -333,5 +333,14 @@
     "sha256": "089626d8afecc1674c9974c3ee999353325668dab2259c9e4d297b4a7a4e110a",
     "scope": "Exact upstream preservation; original composition reverses to the prior reviewed file; two new production imports pinned; no feature activation.",
     "nonblockingUpstreamFinding": "DOMAIN_FILTER path character class includes stray text; retained unchanged from upstream."
+  },
+  "reservationReview": {
+    "commit": "96440da2347d235d51f44fdb3d58e0c06e595653",
+    "previousCommit": "bea723fe1b9055c19085261df498dbbb0a7bde72",
+    "paths": [
+      "owner-setup/reservation-link/host-tools.mjs",
+      "owner-setup/reservation-link/markdown.mjs",
+      "owner-setup/reservation-link/providers/official-live.mjs"
+    ]
   }
 }
