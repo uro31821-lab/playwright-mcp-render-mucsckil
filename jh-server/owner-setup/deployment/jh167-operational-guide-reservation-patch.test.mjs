@@ -16,8 +16,7 @@ const root=path.resolve(import.meta.dirname,'..');
 const shab=s=>createHash('sha256').update(s).digest('hex');
 const gitblob=s=>createHash('sha1').update(Buffer.concat([Buffer.from('blob '+Buffer.byteLength(s)+'\0'),Buffer.from(s)])).digest('hex');
 const originalHash={
- // Already live on the base branch: signed right-pane routing from de7223a.
- 'durable-live-release.mjs':'7eb67cd9d682a23561f08e3444548f98afebbb38',
+ 'durable-live-release.mjs':'c7e548b6d4e899463bf603587a2cd9f2172c282f',
  'durable-payment-clean-restart-patch.mjs':'c3475cf4eef55628d5e9a862853e0cc886086a4b',
  'jh155-all-modules-patch.mjs':'87e425597f8caaca255e903d32bfde754432127b',
  'jh155-split-integration-patch.mjs':'2940a936cb699155cd293cbe86bdd59b7a4327d0'

@@ -81,8 +81,21 @@ jobs:
           npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
       - name: EPRS provider access and manual handoff
         run: node --test jh-server/owner-setup/reservation-link/eprs-access.test.mjs
+      - name: Check both historical contracts on their reviewed JH167 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          legacy="$RUNNER_TEMP/jh167-reviewed"
+          git worktree add --detach "$legacy" 37ac71f495dc09ef3e8652997a946a46039a8f3f
+          cd "$legacy"
+          node --test --test-name-pattern='^(G0 pins:|all action-bearing split session job types stay DURABLE denied$)' \
+            jh-server/owner-setup/deployment/jh167-operational-guide-reservation-patch.test.mjs \
+            jh-server/verification/jh167-split-session-durable-read.test.mjs
+      - name: Check current production pins and split denial codes on the candidate
+        run: node --test jh-server/owner-setup/reservation-link/production-baseline.test.mjs
       - name: G3 durable and guide reservation review tests
-        run: node --test jh-server/owner-setup/deployment/jh167-operational-guide-reservation-patch.test.mjs
+        run: >-
+          node --test --test-name-pattern='^(?!G0 pins:)' jh-server/owner-setup/deployment/jh167-operational-guide-reservation-patch.test.mjs
       - name: G4 isolated MCP protocol and seven read-only calls
         run: node --test jh-server/owner-setup/deployment/jh167-g4-isolated-mcp.test.mjs
       - name: G5 real loopback HTTP protocol and auth boundary
@@ -92,7 +105,9 @@ jobs:
       - name: G7 preserved Durable restart and storage fence regressions
         run: node --test jh-server/verification/durable-live-release.test.mjs
       - name: G8 split START and STATUS exact durable read-only policy
-        run: node --test jh-server/verification/jh167-split-session-durable-read.test.mjs jh-server/verification/durable-computer-policy.test.mjs
+        run: >-
+          node --test --test-name-pattern='^(?!all action-bearing split session job types stay DURABLE denied$)'
+          jh-server/verification/jh167-split-session-durable-read.test.mjs jh-server/verification/durable-computer-policy.test.mjs
       - name: G9 signed phone session START and refreshed split proof real HTTP
         run: node --test jh-server/verification/trusted-process-runtime.test.mjs
       - name: G10 signed current right-pane evidence reaches guide without stale controls
