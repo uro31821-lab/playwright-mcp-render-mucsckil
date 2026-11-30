@@ -20,6 +20,26 @@ const expectedUrl = (url, hosts) => safeHttpsUrl(url, hosts);
 const allowedBooking = ['booking.com'];
 const allowedSkyscanner = ['skyscnr.com','skyscanner.net'];
 
+// Only structured provider or transport errors determine access. Never expose raw error text.
+export function classifySupplierFailure(error) {
+  const http=error?.status ?? error?.statusCode ?? error?.code;
+  const reason=typeof error?.code==='string' ? error.code : '';
+  const status=String(http).replace(/^SKYSCANNER_HTTP_ERROR_/, '');
+  const httpCode=reason==='SKYSCANNER_HTTP_ERROR_'+status ? reason : 'PROVIDER_HTTP_'+status;
+  if (status==='401' || status==='403' || reason==='BOOKING_MCP_TOOL_NOT_ENABLED') {
+    return {access_level:'RED',search_access:'DENIED',code:reason==='BOOKING_MCP_TOOL_NOT_ENABLED' ?
+      reason : httpCode,next_action:'USER_MANUAL_HANDOFF'};
+  }
+  if (status==='429' || /^5\d\d$/.test(status) || reason==='PROVIDER_READ_TIMEOUT' || reason==='SKYSCANNER_SEARCH_FAILED') {
+    return {access_level:'YELLOW',search_access:'TEMPORARILY_UNAVAILABLE',
+      code:status==='429' || /^5\d\d$/.test(status) ? httpCode : reason,next_action:'USER_MANUAL_HANDOFF'};
+  }
+  const recognized=/^(?:BOOKING_MCP_|OFFICIAL_MCP_|SKYSCANNER_|INVALID_|AIRPORT_IATA_REQUIRED$|READ_ONLY_SCOPE_REQUIRED$)/;
+  return {access_level:'GRAY',search_access:'UNVERIFIED',
+    code:recognized.test(reason) && /^[A-Z0-9_]{1,64}$/.test(reason) ? reason : 'SUPPLIER_READ_FAILED',
+    next_action:'USER_MANUAL_HANDOFF'};
+}
+
 export function officialLiveSupplierStatus(env = process.env) {
   const booking = /^\d+$/.test(text(env.BOOKING_AFFILIATE_ID)) && Boolean(text(env.BOOKING_DEMAND_API_KEY));
   const flights = Boolean(text(env.SKYSCANNER_API_KEY));
@@ -95,11 +115,12 @@ export function createBookingDemandMcpSupplier({env=process.env,openClient=openB
         let cursor,tool=null;
         for(let i=0;i<5;i++){
           const page=await client.listTools(cursor?{cursor}:{});
+          if(!Array.isArray(page?.tools))throw code('BOOKING_MCP_RESPONSE_SCHEMA_CHANGED');
           tool=(page.tools||[]).find(t=>t.name==='accommodations_search')||tool;
           cursor=page.nextCursor;
           if(tool||!cursor) break;
         }
-        if(!tool)throw code('BOOKING_MCP_TOOL_NOT_ENABLED');
+        if(!tool)throw code(cursor?'BOOKING_MCP_CATALOG_INCOMPLETE':'BOOKING_MCP_TOOL_NOT_ENABLED');
         const args=accommodationArguments(tool.inputSchema,r,env);
         const result=unwrapMcpResult(await client.callTool({name:tool.name,arguments:args}));
         const hotels=result.accommodations??result.result?.accommodations;
@@ -151,7 +172,7 @@ function skyQuery(r,env){
 
 function normalizeSky(response, request, clock, cap=10) {
   const itineraries=response?.content?.results?.itineraries;
-  if(!itineraries||typeof itineraries!=='object'||Array.isArray(itineraries))return [];
+  if(!itineraries||typeof itineraries!=='object'||Array.isArray(itineraries))throw code('SKYSCANNER_RESPONSE_SCHEMA_CHANGED');
   const at=clock().toISOString(), req=immutable(request.requirements);
   const results=[];
   for(const [id,iti] of Object.entries(itineraries)){
@@ -188,10 +209,15 @@ export function createSkyscannerLiveSupplier({env=process.env,fetchImpl=globalTh
         const response=await fetchImpl(url,{method:'POST',headers:{'x-api-key':apiKey,'Content-Type':'application/json'},
           body:JSON.stringify(payload),signal:AbortSignal.timeout(14000),redirect:'error'});
         if(!response?.ok)throw code('SKYSCANNER_HTTP_ERROR_'+String(response?.status??'UNKNOWN'));
-        return response.json();
+        const body=await response.json();
+        if(body?.status==='RESULT_STATUS_FAILED')throw code('SKYSCANNER_SEARCH_FAILED');
+        if(!['RESULT_STATUS_COMPLETE','RESULT_STATUS_INCOMPLETE'].includes(body?.status))
+          throw code('SKYSCANNER_RESPONSE_SCHEMA_CHANGED');
+        return body;
       };
       let result=await fetchJSON(OFFICIAL_SKYSCANNER_API+'/create',body);
-      let offers=normalizeSky(result,request,clock);
+      // A create response may only open a session. Only an inventory envelope proves a search response.
+      let offers=result?.content?.results?.itineraries!==undefined ? normalizeSky(result,request,clock) : null;
       const token=result?.sessionToken;
       if(token&&/^[a-zA-Z0-9_\-]{1,600}$/.test(token)) {
         for(let i=0;i<pollLimit;i++){
@@ -199,11 +225,12 @@ export function createSkyscannerLiveSupplier({env=process.env,fetchImpl=globalTh
           result=await fetchJSON(OFFICIAL_SKYSCANNER_API+'/poll/'+encodeURIComponent(token),{});
           if(result?.action!=='RESULT_ACTION_NOT_MODIFIED'){
             const more=normalizeSky(result,request,clock);
-            if(result.action==='RESULT_ACTION_REPLACED')offers=more;
+            if(offers===null || result.action==='RESULT_ACTION_REPLACED')offers=more;
             else {const ids=new Set(offers.map(x=>x.offer_id));for(const o of more)if(!ids.has(o.offer_id))offers.push(o);}
           }
         }
       }
+      if(offers===null)throw code('SKYSCANNER_RESPONSE_SCHEMA_CHANGED');
       return offers.slice(0,10);
     }
   };
