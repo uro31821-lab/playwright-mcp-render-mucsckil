@@ -5,7 +5,7 @@
 import {BOOKING_KINDS,getMissingFields,safeHttpsUrl} from './index.mjs';
 import {renderBookingLinks} from './markdown.mjs';
 import {buildReadOnlyScreenGuide} from './screen-guide.mjs';
-import {createOfficialLiveSuppliers,officialLiveSupplierStatus,normalizeOfficialLiveForDisplay} from './providers/official-live.mjs';
+import {createOfficialLiveSuppliers,officialLiveSupplierStatus,normalizeOfficialLiveForDisplay,classifySupplierFailure} from './providers/official-live.mjs';
 import {koreanServiceHandoff,KOREAN_HANDOFF_KINDS,KOREAN_HANDOFF_SERVICES} from './providers/korean-service-handoff.mjs';
 
 const MAX_LINKS=12;
@@ -24,12 +24,24 @@ export function reviewDiscoveryLinks({kind,requirements={},links=[]}={}, allowed
   if(!Array.isArray(links)||links.length>MAX_LINKS)
     return {ok:false,code:'RESERVATION_LINK_COUNT_INVALID',external_effect_status:'NOT_EXECUTED'};
   const missing_fields=getMissingFields({kind,requirements});
-  const seen=new Set(),accepted=[],rejected=[];
+  const seen=new Set(),accepted=[],places=[],rejected=[];
   for (let i=0;i<links.length;i++){
     const hint=links[i];
     const title=clean(hint?.title).slice(0,160);
     const url=safeHttpsUrl(hint?.booking_url,allowedBookingHosts);
     if(!title||!url){rejected.push({index:i,reason:!allowedBookingHosts.length?'BOOKING_HOST_ALLOWLIST_NOT_CONFIGURED':'UNVERIFIED_BOOKING_URL'});continue;}
+    const page=new URL(url);
+    if (page.hostname==='openapi.naver.com') {
+      rejected.push({index:i,reason:'API_ENDPOINT_NOT_USER_PAGE'});
+      continue;
+    }
+    const isPlace=hint.source_kind==='NAVER_LOCAL_SEARCH' ||
+      ['map.naver.com','place.naver.com','m.place.naver.com','pcmap.place.naver.com'].includes(page.hostname);
+    if (isPlace) {
+      if (!places.some(place=>place.url===url)) places.push({title,url,source_kind:'PLACE_DISCOVERY',
+        availability:'UNKNOWN',booking_page_verified:false});
+      continue;
+    }
     if(seen.has(url))continue;
     seen.add(url);
     accepted.push({title,booking_url:url,status_label:'가능 여부 미확인 — 예약처에서 직접 확인',
@@ -37,13 +49,15 @@ export function reviewDiscoveryLinks({kind,requirements={},links=[]}={}, allowed
       deposit:'예약금 예약처 확인 필요',observed_at:null,
       availability:'UNKNOWN',external_effect_status:'NOT_EXECUTED'});
   }
-  const view={kind,requirements,available:[],check_on_site:accepted,other_dates:[],
+  const placeUrls=new Set(places.map(place=>place.url));
+  const bookingCandidates=accepted.filter(candidate=>!placeUrls.has(candidate.booking_url));
+  const view={kind,requirements,available:[],check_on_site:bookingCandidates,place_links:places,other_dates:[],
     availability_verified:false,provider_errors:[],
     headline:missing_fields.length?'조건 확인 필요 — 예약 가능 여부 미확인':
       '예약 가능 여부 미확인 — 예약 페이지에서 직접 확인',
     external_effect_status:'NOT_EXECUTED'};
   return {ok:true,kind,missing_fields,availability_verified:false,available:[],
-    check_on_site:accepted,other_dates:[],rejected,provider_connection:'NOT_CONNECTED',
+    check_on_site:bookingCandidates,place_links:places,other_dates:[],rejected,provider_connection:'NOT_CONNECTED',
     external_effect_status:'NOT_EXECUTED',manual_only:true,
     markdown:renderBookingLinks(view),
     note:'입력 후보는 실시간 공급자 조회 결과가 아닙니다. 정확한 예약 페이지인지 및 실제 잔여석은 사용자·기존 JH 검색/공급자 확인이 필요합니다.'};
@@ -75,9 +89,10 @@ export function registerReservationLinkTools({registerOAuthTool,z,textResult,get
     external_effect_status:'NOT_EXECUTED'});
   registerOAuthTool('life_reservation_link_assistant',{
     title:'예약 링크 비서 — 확인용 페이지 링크만 안내',
-    description:'가이드형 예약: 기존 검색 도구로 찾은 페이지 후보를 안전한 HTTPS/서버 승인 도메인 기준으로 점검하고 예약 가능 미확인 링크로 안내합니다. 실시간 공급자 API 미연결 상태이므로 빈자리·가격·예약을 확인했다고 표시하지 않습니다. 사용자가 직접 입력·예약·결제합니다. 새로운 앱 실행, 클릭, 결제, 저장을 수행하지 않습니다. 현재 JH 예약 검색은 life_choice_collect 등 기존 도구를 이용하고 링크 점검만 이 도구로 합니다.',
+    description:'가이드형 예약: 기존 검색 도구로 찾은 페이지 후보를 안전한 HTTPS/서버 승인 도메인 기준으로 점검하고 예약 가능 미확인 링크로 안내합니다. 실시간 공급자 API 미연결 상태이므로 빈자리·가격·예약을 확인했다고 표시하지 않습니다. 사용자가 직접 입력·예약·결제합니다. 새로운 앱 실행, 클릭, 결제, 저장을 수행하지 않습니다. 현재 JH 예약 검색은 life_choice_collect 등 기존 도구를 이용하고 링크 점검만 이 도구로 합니다. 네이버 지역검색 API에서 얻은 후보는 source_kind=NAVER_LOCAL_SEARCH로 전달해 장소 정보로 안내합니다.',
     inputSchema:{kind:z.enum(BOOKING_KINDS),requirements:req,
-      links:z.array(z.object({title:z.string().min(1).max(160),booking_url:z.string().max(2048)}).strict()).max(MAX_LINKS)},
+      links:z.array(z.object({title:z.string().min(1).max(160),booking_url:z.string().max(2048),
+        source_kind:z.enum(['NAVER_LOCAL_SEARCH']).optional()}).strict()).max(MAX_LINKS)},
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
   },async args=>{
     try{
@@ -126,8 +141,11 @@ export function registerReservationLinkTools({registerOAuthTool,z,textResult,get
   },async ()=>{
     try{const ctx=getHostContext();if(!ctx?.command_id)return textResult(fail({code:'HOST_COMMAND_REQUIRED'}));
       return textResult({ok:true,protocol_version:'1.0',command_id:ctx.command_id,
-        providers:providerStatus(),active_supplier_ids:activeSuppliers.map(x=>x.id),
-        note:'CREDENTIALS_CONFIGURED_NOT_LIVE_VERIFIED는 서버 실조회 성공을 의미하지 않습니다.',
+        providers:providerStatus().map(provider=>({...provider,access_scope:'SERVER_PARTNER_ACCOUNT',
+          access_level:'GRAY',search_access:'UNVERIFIED',observed_at:null,
+          next_action:provider.credentials_present===true?'VERIFY_VIA_REQUESTED_OFFICIAL_READ':'USER_MANUAL_HANDOFF'
+        })),active_supplier_ids:activeSuppliers.map(x=>x.id),
+        note:'이 목록은 서버 설정입니다. 계정별 조회 권한은 요청한 종류의 공식 조회 응답에서 확인하세요.',
         external_effect_status:'NOT_EXECUTED'});
     }catch(e){return textResult(fail(e));}
   });
@@ -141,32 +159,46 @@ export function registerReservationLinkTools({registerOAuthTool,z,textResult,get
       const ctx=getHostContext();if(!ctx?.command_id)return textResult(fail({code:'HOST_COMMAND_REQUIRED'}));
       const matches=activeSuppliers.filter(x=>x.kinds.includes(kind));
       if(!matches.length)return textResult({ok:true,protocol_version:'1.0',command_id:ctx.command_id,
-        kind,provider_connection:'NOT_CONNECTED',available:[],provider_errors:[],
-        note:'서버 제휴키 미설정. ChatGPT에 연결된 Booking.com/Trip.com 공급자 앱으로 검색은 별도 가능.',
+        kind,provider_connection:'NOT_CONNECTED',available:[],provider_errors:[],provider_access:[],
+        checked_requirements:requirements,
+        note:'서버에서 사용할 수 있는 공급자가 없습니다. 아래 공식 링크에서 요청 조건을 직접 확인하세요.',
         priority_handoff:koreanServiceHandoff({kind}),
         external_effect_status:'NOT_EXECUTED'});
       const request={kind,requirements};
       // Read-only supplier calls can still stall. Expire bounded results, never auto-replay.
-      const timeout=ms=>new Promise((_,reject)=>setTimeout(()=>reject(Object.assign(
-        new Error('PROVIDER_READ_TIMEOUT'),{code:'PROVIDER_READ_TIMEOUT'})),ms));
-      const settled=await Promise.allSettled(matches.map(x=>Promise.race([
-        x.search(structuredClone(request),{mode:'READ_AVAILABILITY_ONLY',command_id:ctx.command_id}),
-        timeout(25000)
-      ])));
+      const settled=await Promise.allSettled(matches.map(async supplier=>{
+        let timer;
+        try {
+          const deadline=new Promise((_,reject)=>{
+            timer=setTimeout(()=>reject(Object.assign(new Error('PROVIDER_READ_TIMEOUT'),
+              {code:'PROVIDER_READ_TIMEOUT'})),25000);
+          });
+          return await Promise.race([deadline,
+            supplier.search(structuredClone(request),{mode:'READ_AVAILABILITY_ONLY',command_id:ctx.command_id})]);
+        } finally { clearTimeout(timer); }
+      }));
       const current=getHostContext();
       if(current?.command_id!==ctx.command_id)return textResult({ok:false,code:'COMMAND_CHANGED',
         external_effect_status:'NOT_EXECUTED'});
-      const available=[],errors=[];
+      const available=[],errors=[],access=[];
       for(let i=0;i<settled.length;i++){
         const result=settled[i],supplier=matches[i];
-        if(result.status==='rejected') {errors.push({provider_id:supplier.id,
-          code:typeof result.reason?.code==='string'?result.reason.code:'SUPPLIER_READ_FAILED'});continue;}
+        const evidence={provider_id:supplier.id,kind,access_scope:'SERVER_PARTNER_ACCOUNT',
+          observed_at:new Date().toISOString()};
+        if(result.status==='rejected' || !Array.isArray(result.value)) {
+          const failure=classifySupplierFailure(result.reason);
+          errors.push({provider_id:supplier.id,code:failure.code});
+          access.push({...evidence,...failure});
+          continue;
+        }
+        access.push({...evidence,access_level:'GREEN',search_access:'OBSERVED_FOR_THIS_QUERY'});
         available.push(...normalizeOfficialLiveForDisplay(supplier,request,result.value));
       }
       return textResult({ok:true,protocol_version:'1.0',command_id:ctx.command_id,kind,
-        provider_connection:errors.length&&available.length===0?'QUERY_FAILED':'SOURCE_RESPONSE_RECEIVED',
-        available,provider_errors:errors,checked_requirements:requirements,
-        inventory_note:'조회 시점 공급자 판매 제안이며 실시간 좌석/객실과 총액은 예약처 결제 직전에 재확인.',
+        provider_connection:errors.length===matches.length?'QUERY_FAILED':'SOURCE_RESPONSE_RECEIVED',
+        available,provider_errors:errors,provider_access:access,checked_requirements:requirements,
+        inventory_note:available.length ? '조회 시점의 판매 제안입니다. 예약처에서 잔여 수량과 총액을 확인하세요.' :
+          '확인된 판매 제안이 없습니다. 요청 조건으로 공식 서비스에서 직접 확인할 수 있습니다.',
         priority_handoff:koreanServiceHandoff({kind}),
         confirmed_booking:false,external_effect_status:'NOT_EXECUTED'});
     }catch(e){return textResult(fail(e));}

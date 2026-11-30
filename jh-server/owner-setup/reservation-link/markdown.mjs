@@ -33,7 +33,12 @@ export function renderBookingLinks(view) {
     '아래는 예약 가능하다고 확인된 곳이 아닙니다. 예약처에서 날짜·인원과 잔여석을 직접 확인하세요.');
   section('해당 조건은 불가 확인 · 다른 날짜 확인용 링크', view.other_dates,
     '요청한 날짜·시간·인원에는 자리가 없다고 확인된 후보입니다. 링크에서 조건을 변경할 수 있습니다.');
-  if (!view.available?.length && !view.check_on_site?.length && !view.other_dates?.length) {
+  if (view.place_links?.length) {
+    lines.push('### 장소 정보 · 예약 가능 여부 미확인', '');
+    for (const place of view.place_links) lines.push(`- ${markdownLink(place.title,place.url)}`);
+    lines.push('');
+  }
+  if (!view.place_links?.length && !view.available?.length && !view.check_on_site?.length && !view.other_dates?.length) {
     lines.push('연결된 공급자에서 제공받은 예약 링크가 없습니다. 이를 전체 매진으로 해석할 수 없습니다.', '');
   }
   lines.push('**이후 진행:** 링크를 직접 열어 필요한 정보를 입력하고 예약·결제합니다.',
