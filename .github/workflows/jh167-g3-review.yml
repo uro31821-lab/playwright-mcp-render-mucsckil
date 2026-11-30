@@ -25,10 +25,12 @@ jobs:
         with:
           node-version: '22.16.0'
       - name: Verify base and allowed changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          BASE=cc31e14affbd2ea305f9f640c25eea0afd50df86
+          git merge-base --is-ancestor cc31e14affbd2ea305f9f640c25eea0afd50df86 "$BASE"
           git merge-base --is-ancestor "$BASE" HEAD
           git diff --name-only "$BASE" HEAD | while IFS= read -r f; do
             case "$f" in
@@ -77,6 +79,8 @@ jobs:
           npm install --prefix jh-server --ignore-scripts --no-audit --no-fund
           npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
           npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
+      - name: EPRS provider access and manual handoff
+        run: node --test jh-server/owner-setup/reservation-link/eprs-access.test.mjs
       - name: G3 durable and guide reservation review tests
         run: node --test jh-server/owner-setup/deployment/jh167-operational-guide-reservation-patch.test.mjs
       - name: G4 isolated MCP protocol and seven read-only calls
