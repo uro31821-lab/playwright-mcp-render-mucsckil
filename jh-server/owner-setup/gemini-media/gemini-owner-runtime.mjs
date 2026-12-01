@@ -31,7 +31,9 @@ function captureOpen(options, capture) {
 }
 
 export async function installConfiguredLifeRuntimeWithGemini(runtime, config, options, {env = process.env} = {}) {
-  if (!mediaRequested(env) || !objectLike(runtime)) return installConfiguredLifeRuntime(runtime, config, options);
+  const media = mediaRequested(env);
+  const station = env?.JH_STATION_STATUS_OAUTH === '1';
+  if ((!media && !station) || !objectLike(runtime)) return installConfiguredLifeRuntime(runtime, config, options);
 
   let resources, mediaAttempted = false;
   let initialization = Promise.resolve({ok: true});
@@ -53,9 +55,11 @@ export async function installConfiguredLifeRuntimeWithGemini(runtime, config, op
           const installMedia = runtime.installGeminiMediaStore56;
           if (typeof installMedia !== 'function' || typeof runtime.closeGeminiMedia56 !== 'function') throw slotError();
           mediaAttempted = true;
-          const result = Reflect.apply(installMedia, runtime, [{
-            store: resources.store, ownerDigest: config.accountDigest, clock: resources.clock ?? Date.now
-          }]);
+          const settings = {clock: resources.clock ?? Date.now};
+          if (media) Object.assign(settings, {store: resources.store, ownerDigest: config.accountDigest});
+          const args = [settings];
+          if (station) args.push(config);
+          const result = Reflect.apply(installMedia, runtime, args);
           // Consume a rejection immediately; the outer wrapper propagates it
           // after the original installer has acquired its cleanup handle.
           initialization = Promise.resolve(result).then(() => ({ok: true}), error => ({ok: false, error}));

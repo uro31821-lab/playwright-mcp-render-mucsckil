@@ -15,12 +15,149 @@ const PROBE = String.raw`
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {createRequire} from 'node:module';
+import {createHash, randomBytes} from 'node:crypto';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {CallToolResultSchema} from '@modelcontextprotocol/sdk/types.js';
 
 const ROOT = process.argv[1], data = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const imp = file => import(pathToFileURL(file).href);
+const stationEnabled = process.env.JH_STATION_STATUS_OAUTH === '1';
+
+async function checkStation(base, config) {
+  const metadata = '/.well-known/oauth-protected-resource/station/mcp';
+  const asMetadata = '/.well-known/oauth-authorization-server/station';
+  const resource = '/station/mcp';
+  const authorize = '/station/oauth/authorize';
+  const token = '/station/oauth/token';
+  if (!stationEnabled) {
+    for (const route of [metadata, asMetadata, resource, authorize, token]) {
+      const response = await fetch(base + route, {redirect: 'error'});
+      assert.equal(response.status, 404, 'disabled station route ' + route);
+      await response.body?.cancel();
+    }
+    return 'disabled';
+  }
+
+  const scope = 'jh.station.status';
+  const origin = config.serverOrigin;
+  const unauthenticated = await fetch(base + resource);
+  assert.equal(unauthenticated.status, 401);
+  assert(unauthenticated.headers.get('www-authenticate')?.includes('resource_metadata="' + origin + metadata + '"'));
+  await unauthenticated.body?.cancel();
+  const documents = await Promise.all([metadata, asMetadata].map(async route => {
+    const response = await fetch(base + route, {redirect: 'error'});
+    assert.equal(response.status, 200);
+    return response.json();
+  }));
+  const [resourceDoc, issuerDoc] = documents;
+  assert.equal(resourceDoc.resource, origin + resource);
+  assert.deepEqual(resourceDoc.authorization_servers, [origin + '/station']);
+  assert.deepEqual(resourceDoc.scopes_supported, [scope]);
+  assert.equal(issuerDoc.issuer, origin + '/station');
+  assert.equal(issuerDoc.authorization_endpoint, origin + authorize);
+  assert.equal(issuerDoc.token_endpoint, origin + token);
+  assert.deepEqual(issuerDoc.code_challenge_methods_supported, ['S256']);
+  assert.deepEqual(issuerDoc.scopes_supported, [scope]);
+
+  const clientId = 'https://antigravity.google/oauth/client-metadata.json';
+  const redirectUri = 'https://antigravity.google/oauth-callback';
+  const verifier = randomBytes(32).toString('base64url');
+  const state = randomBytes(32).toString('hex');
+  const authorizeParams = new URLSearchParams({response_type: 'code', client_id: clientId,
+    redirect_uri: redirectUri, scope, resource: resourceDoc.resource, state, code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url')});
+  async function openConsent(params) {
+    const screen = await fetch(base + authorize + '?' + params, {redirect: 'error'});
+    assert.equal(screen.status, 200);
+    const cookie = screen.headers.getSetCookie().find(header => header.startsWith('__Host-jh_station_consent='));
+    assert(cookie, 'owner consent must establish the secure nonce-bound cookie');
+    const html = await screen.text();
+    const nonce = html.match(/\bdata-nonce="([a-f0-9]{64})"/)?.[1];
+    const csrf = html.match(/\bname="csrf"\s+value="([a-f0-9]{64})"/)?.[1];
+    assert(nonce && csrf, 'the owner form must render the nonce and CSRF fields');
+    return {cookie, nonce, csrf};
+  }
+  // A cancellation hands control back to the registered app without signing in.
+  for (const originalState of [state, null]) {
+    const params = new URLSearchParams(authorizeParams);
+    if (originalState === null) params.delete('state');
+    const page = await openConsent(params);
+    const denied = await fetch(base + '/station/oauth/consent', {method: 'POST', redirect: 'manual',
+      headers: {Origin: origin, Cookie: page.cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin'},
+      body: new URLSearchParams({csrf: page.csrf, decision: 'deny'})});
+    assert.equal(denied.status, 302);
+    const callback = new URL(denied.headers.get('location'));
+    assert.equal(callback.origin + callback.pathname, redirectUri);
+    assert.equal(callback.searchParams.get('error'), 'access_denied');
+    assert.equal(callback.searchParams.get('iss'), issuerDoc.issuer);
+    assert.equal(callback.searchParams.get('state'), originalState);
+    assert.equal(callback.searchParams.has('code'), false);
+    await denied.body?.cancel();
+  }
+  const {cookie, nonce, csrf} = await openConsent(authorizeParams);
+
+  // Supply a local signing certificate only inside this isolated child. The
+  // actual Google library verifies the RSA signature, issuer, audience and time;
+  // the owner's production verifier checks its configured subject and nonce.
+  const {jwt, cert} = await imp(ROOT + '/owner-enrollment/integration-fixture.mjs');
+  const {OAuth2Client} = createRequire(ROOT + '/owner-enrollment/package.json')('google-auth-library');
+  const certsMethod = OAuth2Client.prototype.getFederatedSignonCertsAsync;
+  let keyLookups = 0, approved;
+  try {
+    OAuth2Client.prototype.getFederatedSignonCertsAsync = async () => {
+      keyLookups++;
+      return {certs: {fixture: cert}, format: 'PEM'};
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const credential = jwt({iss: 'https://accounts.google.com', aud: data.input.googleWebClientId,
+      azp: data.input.googleWebClientId, sub: data.input.ownerSubject, iat: now, exp: now + 180, nonce});
+    approved = await fetch(base + '/station/oauth/consent', {method: 'POST', redirect: 'manual',
+      headers: {Origin: origin, Cookie: cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin'},
+      body: new URLSearchParams({decision: 'approve', csrf, credential})});
+  } finally {
+    OAuth2Client.prototype.getFederatedSignonCertsAsync = certsMethod;
+  }
+  assert.equal(keyLookups, 1);
+  assert([302, 303].includes(approved.status), 'approved consent must redirect to registered client');
+  const callback = new URL(approved.headers.get('location'));
+  assert.equal(callback.origin + callback.pathname, redirectUri);
+  assert(callback.searchParams.get('state') === state, 'state must survive consent');
+  const code = callback.searchParams.get('code');
+  assert(code, 'client callback must receive the authorization code');
+  await approved.body?.cancel();
+  const exchanged = await fetch(base + token, {method: 'POST', redirect: 'error',
+    body: new URLSearchParams({grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
+      code, code_verifier: verifier, resource: resourceDoc.resource})});
+  assert.equal(exchanged.status, 200);
+  const grant = await exchanged.json();
+  assert.equal(grant.scope, scope);
+  assert.equal(String(grant.token_type).toLowerCase(), 'bearer');
+  assert.equal(typeof grant.access_token, 'string');
+  assert.equal(Object.hasOwn(grant, 'refresh_token'), false);
+
+  const station = new Client({name: 'jh-station-local-integration-test', version: '1.0'}, {capabilities: {}});
+  try {
+    await station.connect(new StreamableHTTPClientTransport(new URL(base + resource), {
+      requestInit: {headers: {Authorization: 'Bearer ' + grant.access_token}}
+    }));
+    const tools = await station.listTools();
+    assert.deepEqual(tools.tools.map(tool => tool.name), ['jh_gemini_media_status']);
+    const status = await station.callTool({name: tools.tools[0].name, arguments: {}});
+    assert.equal(CallToolResultSchema.safeParse(status).success, true);
+    assert.notEqual(status.isError, true);
+    assert.equal(status.content.length, 1);
+    assert.equal(status.content[0].type, 'text');
+    assert.deepEqual(JSON.parse(status.content[0].text), {
+      ok: true, features: {analysis: {enabled: process.env.JH_GEMINI_ANALYSIS_ENABLED === '1'},
+        generation: {enabled: process.env.JH_GEMINI_GENERATION_ENABLED === '1'}}, hardBillingCapGuaranteed: false
+    });
+    return 'owner_consent_and_scoped_status_received';
+  } finally {
+    await station.close();
+  }
+}
 const originalFetch = globalThis.fetch;
 let externalFetchAttempts = 0;
 globalThis.fetch = async (input, options) => {
@@ -35,10 +172,18 @@ assert.equal(process.env.GEMINI_API_KEY, undefined);
 const {buildCleanRestartRelease56} = await imp(ROOT + '/deployment/durable-clean-restart-news-review-entry.mjs');
 const releaseFile = buildCleanRestartRelease56().file;
 const release = await imp(releaseFile);
-const {buildGeminiMediaOwnerEntrypoint} = await imp(ROOT + '/gemini-media/gemini-owner-entry.mjs');
+const {buildGeminiMediaOwnerEntrypoint, main} = await imp(ROOT + '/gemini-media/gemini-owner-entry.mjs');
 const useMedia = process.env.JH_GEMINI_ANALYSIS_ENABLED === '1' || process.env.JH_GEMINI_GENERATION_ENABLED === '1';
-const built = useMedia ? await buildGeminiMediaOwnerEntrypoint(ROOT, process.env,
+if (stationEnabled && !useMedia) {
+  assert.equal(process.env.JH_GEMINI_OPERATOR_ENABLE, undefined);
+  assert.equal(process.env.JH_GEMINI_MEDIA_PROVISION, undefined);
+  await assert.rejects(main(), error => error.code === 'GEMINI_PRODUCTION_MAIN_FORBIDS_CI');
+}
+const built = useMedia || stationEnabled ? await buildGeminiMediaOwnerEntrypoint(ROOT, process.env,
   {baseMode: process.env.JH_GEMINI_TEST_BASE_MODE || 'durable'}) : release.buildDurableRoutedOperationalEntrypoint(ROOT);
+if (stationEnabled && !useMedia) {
+  assert.deepEqual(readFileSync(built.registeredBootstrapFile), readFileSync(ROOT + '/deployment/life-registered-bootstrap.mjs'));
+}
 const {validateOwnerConfiguration, loadOwnerKey} = await imp(ROOT + '/deployment/owner-config.mjs');
 const {takeStorageSecrets, materializeStorageKeys} = await imp(ROOT + '/deployment/storage-secret-bridge.mjs');
 const {prepareOperationalStorage} = await imp(ROOT + '/deployment/operational-service-entry.mjs');
@@ -60,6 +205,23 @@ try {
   running = await startUnifiedOwnerServer({config, key, lifeStorage: prepared.lifeStorage,
     storageObservations: data.observations, port: 0, bindAddress: '127.0.0.1'});
   const base = 'http://127.0.0.1:' + running.port;
+  const stationOutcome = await checkStation(base, config);
+  const legacyMetadata = '/.well-known/oauth-protected-resource';
+  const legacyResponse = await fetch(base + legacyMetadata);
+  assert.equal(legacyResponse.status, 200);
+  assert.deepEqual(await legacyResponse.json(), {resource:config.serverOrigin,
+    authorization_servers:[config.serverOrigin], scopes_supported:['jh.secure'],
+    resource_documentation:config.serverOrigin + '/health'});
+  const bareMetadata = await fetch(base + legacyMetadata + '/mcp', {redirect:'error'});
+  assert.equal(bareMetadata.status, 404);
+  await bareMetadata.body?.cancel();
+  for (const suffix of ['', '?catalog=103']) {
+    const reply = await fetch(base + '/mcp' + suffix);
+    assert.equal(reply.status, 401);
+    assert.equal(reply.headers.get('www-authenticate'), 'Bearer resource_metadata="' +
+      config.serverOrigin + legacyMetadata + '", scope="jh.secure", error="invalid_token", error_description="OAuth connection required"');
+    await reply.body?.cancel();
+  }
   const health = await fetch(base + '/health');
   const unauth = await fetch(base + '/mcp');
   const wrongBearer = await fetch(base + '/mcp', {headers: {Authorization: 'Bearer WRONG_SYNTHETIC_TOKEN'}});
@@ -165,7 +327,7 @@ try {
   assert.equal(externalFetchAttempts, 0);
   console.log('JH_GEMINI_OWNER_HTTP ' + JSON.stringify({health: health.status, noAuth: unauth.status,
     wrongBearer: wrongBearer.status, mediaTools: mediaNames.length, analysis, generation, outcomes,
-    externalFetchAttempts, legacyToolsPreserved: true, durable: running.durableCircuitInstalled,
+    stationOutcome, externalFetchAttempts, legacyToolsPreserved: true, durable: running.durableCircuitInstalled,
     lifeRuntime: running.lifeRuntimeInstalled, synthetic: true, phone: false, render: false}));
 } finally {
   try {await client?.close();} catch {}
@@ -177,6 +339,12 @@ try {
 const cases = [
   {name: 'default OFF', env: {}, analysis: false, generation: false},
   {name: 'analysis ON, generation OFF', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '0'}, analysis: true, generation: false},
+  {name: 'station-only without media operator, provision, API key or Gemini tools', env: {
+    JH_STATION_STATUS_OAUTH: '1'
+  }, analysis: false, generation: false, station: true},
+  {name: 'opted-in station owner consent and read-only OAuth status', env: {
+    JH_GEMINI_ANALYSIS_ENABLED: '1', JH_STATION_STATUS_OAUTH: '1'
+  }, analysis: true, generation: false, station: true},
   {name: 'generation ON, analysis OFF; pending approval parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '0', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'pending-approval'}, analysis: false, generation: true},
   {name: 'both ON; followup parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'followup'}, analysis: true, generation: true},
   {name: 'both ON; complete audio-camera-peer parent', env: {
@@ -214,8 +382,8 @@ for (const c of cases) test('real generated owner HTTP: ' + c.name, {timeout: 60
         CI: 'true', NODE_ENV: 'test',
         LIFE_HUB_TOKEN: 'GEMINI_SYNTHETIC_LOOPBACK_TOKEN_ONLY_20261127',
         JH_OWNER_DEFER_LISTEN: '1',
-        JH_GEMINI_OPERATOR_ENABLE: 'EXPLICIT_GEMINI_MEDIA_OWNER_V1',
-        JH_GEMINI_MEDIA_PROVISION: 'INITIALIZE_EXISTING_LIFE_DB_V1', ...c.env}
+        ...(c.analysis || c.generation ? {JH_GEMINI_OPERATOR_ENABLE: 'EXPLICIT_GEMINI_MEDIA_OWNER_V1',
+          JH_GEMINI_MEDIA_PROVISION: 'INITIALIZE_EXISTING_LIFE_DB_V1'} : {}), ...c.env}
     });
     assert.equal(run.status, 0, c.name + '\n' + run.stderr + '\n' + run.stdout);
     const line = run.stdout.split('\n').find(x => x.startsWith(LABEL));
@@ -227,6 +395,7 @@ for (const c of cases) test('real generated owner HTTP: ' + c.name, {timeout: 60
     assert.equal(receipt.mediaTools, c.analysis || c.generation ? 5 : 0);
     assert.equal(receipt.analysis, c.analysis); assert.equal(receipt.generation, c.generation);
     assert.equal(receipt.externalFetchAttempts, 0);
+    assert.equal(receipt.stationOutcome, c.station ? 'owner_consent_and_scoped_status_received' : 'disabled');
     assert.equal(receipt.legacyToolsPreserved, true);
     assert.equal(receipt.durable, true); assert.equal(receipt.lifeRuntime, true);
     assert.equal(receipt.synthetic, true); assert.equal(receipt.phone, false); assert.equal(receipt.render, false);

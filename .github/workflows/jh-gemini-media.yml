@@ -5,6 +5,7 @@ on:
     branches: ['jh-fix3-secure-server']
     paths:
       - 'jh-server/owner-setup/gemini-media/**'
+      - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
       - 'jh-server/owner-setup/deployment/**'
       - '.github/workflows/jh-gemini-media.yml'
@@ -12,6 +13,7 @@ on:
     branches: ['jh-fix3-secure-server']
     paths:
       - 'jh-server/owner-setup/gemini-media/**'
+      - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
       - 'jh-server/owner-setup/deployment/**'
       - '.github/workflows/jh-gemini-media.yml'
@@ -46,4 +48,4 @@ jobs:
           CI: 'true'
           JH_GEMINI_ANALYSIS_ENABLED: '0'
           JH_GEMINI_GENERATION_ENABLED: '0'
-        run: node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/*.test.mjs
+        run: node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/*.test.mjs jh-server/owner-setup/station-readonly/*.test.mjs
