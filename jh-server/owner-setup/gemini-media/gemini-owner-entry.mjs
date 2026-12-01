@@ -47,7 +47,12 @@ function features(env) {
   for (const name of ['JH_GEMINI_ANALYSIS_ENABLED', 'JH_GEMINI_GENERATION_ENABLED']) {
     if (![undefined, '', '0', '1'].includes(env?.[name])) fail('GEMINI_ENABLE_FLAG_INVALID');
   }
-  return {analysis: env?.JH_GEMINI_ANALYSIS_ENABLED === '1', generation: env?.JH_GEMINI_GENERATION_ENABLED === '1'};
+  if (![undefined, '', '0', '1'].includes(env?.JH_STATION_STATUS_OAUTH)) fail('STATION_ENABLE_FLAG_INVALID');
+  return {analysis: env?.JH_GEMINI_ANALYSIS_ENABLED === '1', generation: env?.JH_GEMINI_GENERATION_ENABLED === '1',
+    station: env?.JH_STATION_STATUS_OAUTH === '1'};
+}
+function sameFeatures(left, right) {
+  return left.analysis === right.analysis && left.generation === right.generation && left.station === right.station;
 }
 const synthetic = env => env?.CI === 'true' && env.NODE_ENV === 'test' &&
   env.JH_OWNER_DEFER_LISTEN === '1' && env.RENDER_SERVICE_ID === undefined &&
@@ -56,8 +61,9 @@ const synthetic = env => env?.CI === 'true' && env.NODE_ENV === 'test' &&
 /** No production identity or original operator flag is manufactured here. */
 function gate(env, requestedMode) {
   const selectedFeatures = features(env);
-  if (!selectedFeatures.analysis && !selectedFeatures.generation) fail('GEMINI_FEATURE_ENABLE_REQUIRED');
-  if (env?.JH_GEMINI_OPERATOR_ENABLE !== GEMINI_OPERATOR_ENABLE) fail('GEMINI_OPERATOR_EXPLICIT_ENABLE_REQUIRED');
+  const media = selectedFeatures.analysis || selectedFeatures.generation;
+  if (!media && !selectedFeatures.station) fail('GEMINI_FEATURE_ENABLE_REQUIRED');
+  if (media && env?.JH_GEMINI_OPERATOR_ENABLE !== GEMINI_OPERATOR_ENABLE) fail('GEMINI_OPERATOR_EXPLICIT_ENABLE_REQUIRED');
   const audioEnabled = env.JH_EBISEO_AUDIO_ENABLE !== undefined && env.JH_EBISEO_AUDIO_ENABLE !== '';
   if (audioEnabled && env.JH_EBISEO_AUDIO_ENABLE !== 'EXPLICIT_EBISEO_AUDIO_V05') fail('JH_EBISEO_AUDIO_FLAG_INVALID');
   if (!audioEnabled && [env.JH_KABISEO_CAMERA_ENABLE, env.JH_PEER_PREPARATION_NOTICE_JSON]
@@ -139,7 +145,7 @@ function outputPaths(root, baseMode) {
     provisionFile: path.join(root, 'deployment', 'life-storage-provision-gemini-' + baseMode + '-generated.mjs'),
     stampFile: path.join(root, 'gemini-media', 'owner-' + baseMode + '-attestation-generated.json')};
 }
-function linkRecipes(base, outputs, baseMode) {
+function linkRecipes(base, outputs, baseMode, media) {
   const parentSelector = {durable: 'buildDurableRoutedRuntime', 'pending-approval': 'selectPendingApprovalOperatorRuntime56',
     followup: 'selectStage25PendingOperatorRuntime56', audio: base.parentRuntimeSelector}[baseMode];
   const ownerArguments = baseMode === 'durable' ? 'root' : 'root,process.env';
@@ -153,8 +159,8 @@ function linkRecipes(base, outputs, baseMode) {
       ["from './life-storage-provision.mjs';", "from './" + path.basename(outputs.provisionFile) + "';"]],
     operational: [["from './" + path.basename(base.unifiedFile) + "';", "from './" + path.basename(outputs.unifiedFile) + "';"],
       ['const runtime=' + parentSelector + '(' + opArguments + ').file;', opSelector]],
-    registeredBootstrap: [["import {LifeCheckpointStore} from '../server-continuation/life-checkpoint-store.mjs';",
-      "import {GeminiLifeCheckpointStore as LifeCheckpointStore} from '../gemini-media/gemini-storage.mjs';"]],
+    registeredBootstrap: media ? [["import {LifeCheckpointStore} from '../server-continuation/life-checkpoint-store.mjs';",
+      "import {GeminiLifeCheckpointStore as LifeCheckpointStore} from '../gemini-media/gemini-storage.mjs';"]] : [],
     provision: [["import {createRegisteredLifeBootstrap} from './life-registered-bootstrap.mjs';",
       "import {createRegisteredLifeBootstrap} from './" + path.basename(outputs.registeredBootstrapFile) + "';"]]
   };
@@ -205,13 +211,13 @@ export function selectGeminiMediaRuntime56(root, env = process.env, {baseMode: r
   // In production the original published selector derives the parent. CI may
   // have multiple reviewed test profiles, so only a builder-issued record wins.
   const candidates = [...builtParents.values()].filter(record => record.root === root);
-  const selected = synthetic(env) ? candidates.filter(record =>
-    record.features.analysis === features(env).analysis && record.features.generation === features(env).generation) : candidates;
+  const current = features(env);
+  const selected = synthetic(env) ? candidates.filter(record => sameFeatures(record.features, current)) : candidates;
   if (!selected.length) fail('GEMINI_OWNER_BUILD_REQUIRED');
   const baseMode = synthetic(env) ? (requestedMode || selected.at(-1).baseMode) : gate(env, requestedMode).baseMode;
   const checked = gate(env, baseMode);
   const record = builtParents.get(cacheKey(root, baseMode));
-  if (!record || record.features.analysis !== checked.features.analysis || record.features.generation !== checked.features.generation) fail('GEMINI_OWNER_BUILD_REQUIRED');
+  if (!record || !sameFeatures(record.features, checked.features)) fail('GEMINI_OWNER_BUILD_REQUIRED');
   parentSelectors(record, root, env);
   const actual = snapshot(record.outputs);
   let stamp;
@@ -303,7 +309,7 @@ export async function buildGeminiMediaOwnerEntrypoint(root = ROOT, env = process
       const record = {root, baseMode: checked.baseMode, features: checked.features, base, parent, release, clean, outputs,
         parentSelect, audioLayer: selectedAudioLayer};
       parentSelectors(record, root, env);
-      const recipes = linkRecipes(base, outputs, checked.baseMode);
+      const recipes = linkRecipes(base, outputs, checked.baseMode, checked.features.analysis || checked.features.generation);
       const candidate = {runtime: patchGeminiMediaRuntime56(parent.runtime),
         owner: applyPairs(parent.owner, recipes.owner, SELECTOR_IMPORT),
         unified: applyPairs(parent.unified, recipes.unified),
@@ -337,12 +343,12 @@ export async function buildGeminiMediaOwnerEntrypoint(root = ROOT, env = process
 }
 
 /** Select with a separate explicit startup command; the original router and
- * package script are unchanged. Both features OFF delegates to that router.
+ * package script are unchanged. With no media or station opt-in it delegates to that router.
  */
 export async function main(env = process.env) {
   if (env !== process.env) fail('GEMINI_STARTUP_PROCESS_ENVIRONMENT_REQUIRED');
   const selected = features(env);
-  if (!selected.analysis && !selected.generation) return originalPublishedMain();
+  if (!selected.analysis && !selected.generation && !selected.station) return originalPublishedMain();
   if (synthetic(env)) fail('GEMINI_PRODUCTION_MAIN_FORBIDS_CI');
   const checked = gate(env);
   assertPublishedHost(path.dirname(ROOT), ROOT);

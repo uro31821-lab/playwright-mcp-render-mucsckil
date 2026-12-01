@@ -2,17 +2,27 @@
  * The signed Android catalog, original OAuth registrar and old tools are unchanged.
  */
 const IMPORT_ANCHOR = "import {registerJHEvidenceSearchTool} from '../evidence/perplexity-search.mjs';\n";
-const IMPORT = "import {installGeminiMediaService,registerGeminiMediaTools,geminiMediaRequested} from '../gemini-media/gemini-tools.mjs';\n";
+const IMPORT = "import {installGeminiMediaService,registerGeminiMediaTools,geminiMediaRequested} from '../gemini-media/gemini-tools.mjs';\n" +
+  "import {installStationStatusHost} from '../station-readonly/host.mjs';\n";
 // The existing ordinary-peer parent adds its authenticated request argument.
 const MCP_ANCHORS = ['function createMcp(){', 'function createMcp(peerRequest){'];
 const EVIDENCE_ANCHOR = '  // Evidence search: server-side OAuth tool only.';
+const HTTP_ANCHOR = '  const url=new URL(req.url||"/","http://localhost");\n';
+const STATION_ROUTE = '  if(jhStationStatusHandler56 && await jhStationStatusHandler56(req,res))return;\n';
 const SLOT = `let jhGeminiMediaService56=null;
-export function installGeminiMediaStore56(resources){
-  if(jhGeminiMediaService56)throw Error('GEMINI_RUNTIME_ALREADY_INSTALLED');
-  jhGeminiMediaService56=installGeminiMediaService(resources);
-  return !!jhGeminiMediaService56;
+let jhStationStatusHandler56=null;
+export function installGeminiMediaStore56(resources,stationOwnerConfig){
+  if(jhGeminiMediaService56 || jhStationStatusHandler56)throw Error('GEMINI_RUNTIME_ALREADY_INSTALLED');
+  if(geminiMediaRequested(process.env))jhGeminiMediaService56=installGeminiMediaService(resources);
+  if(stationOwnerConfig){
+    jhStationStatusHandler56=installStationStatusHost(stationOwnerConfig,resources.clock);
+  }
+  return !!(jhGeminiMediaService56 || jhStationStatusHandler56);
 }
-export async function closeGeminiMedia56(){await jhGeminiMediaService56?.close();}
+export async function closeGeminiMedia56(){
+  jhStationStatusHandler56?.close();
+  await jhGeminiMediaService56?.close();
+}
 `;
 const REGISTRATION = `  // Gemini media: existing owner OAuth only; both features default OFF.
   if(geminiMediaRequested(process.env)) {
@@ -22,7 +32,7 @@ const REGISTRATION = `  // Gemini media: existing owner OAuth only; both feature
 `;
 const count = (source, text) => source.split(text).length - 1;
 export function patchGeminiMediaRuntime56(source) {
-  if (typeof source !== 'string' || [IMPORT_ANCHOR, EVIDENCE_ANCHOR,
+  if (typeof source !== 'string' || [IMPORT_ANCHOR, EVIDENCE_ANCHOR, HTTP_ANCHOR,
     'const registerOAuthTool=(name,config,handler)=>{', 'const SECURE56_TOOL_CATALOG_DIGEST=']
     .some(anchor => count(source, anchor) !== 1) ||
     MCP_ANCHORS.reduce((total, anchor) => total + count(source, anchor), 0) !== 1 ||
@@ -31,18 +41,19 @@ export function patchGeminiMediaRuntime56(source) {
   }
   const mcpAnchor = MCP_ANCHORS.find(anchor => source.includes(anchor));
   const result = source.replace(IMPORT_ANCHOR, IMPORT_ANCHOR + IMPORT)
+    .replace(HTTP_ANCHOR, HTTP_ANCHOR + STATION_ROUTE)
     .replace(mcpAnchor, SLOT + mcpAnchor)
     .replace(EVIDENCE_ANCHOR, REGISTRATION + EVIDENCE_ANCHOR);
-  if (result.replace(IMPORT, '').replace(SLOT, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
+  if (result.replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
   return result;
 }
 
 /** The supplementary layer must reverse to the complete attested parent. */
 export function reverseGeminiMediaRuntime56(source) {
-  if (typeof source !== 'string' || [IMPORT, SLOT, REGISTRATION].some(part => count(source, part) !== 1)) {
+  if (typeof source !== 'string' || [IMPORT, SLOT, STATION_ROUTE, REGISTRATION].some(part => count(source, part) !== 1)) {
     throw Error('GEMINI_COMPOSITION_REVERSE_ANCHOR_CHANGED');
   }
-  const original = source.replace(IMPORT, '').replace(SLOT, '').replace(REGISTRATION, '');
+  const original = source.replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
   if (patchGeminiMediaRuntime56(original) !== source) throw Error('GEMINI_COMPOSITION_REVERSE_SCOPE_CHANGED');
   return original;
 }
