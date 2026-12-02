@@ -50,18 +50,53 @@ function audienceMatches(params, resource, client) {
   return single(params, 'resource') === resource;
 }
 
+// The browser only receives fixed labels. Never reflect the OAuth query or state.
+const requestIssues = Object.freeze({
+  registration: '등록된 클라이언트 ID와 돌아갈 주소 조합을 확인할 수 없습니다.',
+  audience: '요청 대상 서버 주소(resource)가 등록 주소와 일치하지 않습니다.',
+  response: '응답 방식(response_type)이 올바르지 않습니다.',
+  scopeEmpty: '조회 권한(scope)이 비어 있습니다.',
+  scope: '요청 권한(scope)이 등록된 상태 조회 권한과 일치하지 않습니다.',
+  proofMissing: '보안 확인값(code_challenge)이 없습니다.',
+  proofFormat: '보안 확인값(code_challenge)의 형식이 올바르지 않습니다.',
+  method: '보안 확인 방식(code_challenge_method)이 S256으로 지정되지 않았습니다.',
+  stateLength: '연결 상태값(state)이 서버에서 처리하는 길이를 넘었습니다.',
+  stateFormat: '연결 상태값(state)의 형식이 올바르지 않습니다.'
+});
+
 function authorization(params, resource, connectedApp) {
   const client = stationClient(single(params, 'client_id'), connectedApp);
   const redirectUri = single(params, 'redirect_uri');
-  if (!client?.redirectUris.includes(redirectUri)) return null;
+  if (!client?.redirectUris.includes(redirectUri)) return {issues: ['registration']};
   const state = params.has('state') ? single(params, 'state') : null;
   const scope = params.has('scope') ? single(params, 'scope') : STATION_SCOPE;
   const codeChallenge = single(params, 'code_challenge');
-  if (!audienceMatches(params, resource, client) || single(params, 'response_type') !== 'code' ||
-      scope !== STATION_SCOPE || single(params, 'code_challenge_method') !== 'S256' ||
-      !challengePattern.test(codeChallenge ?? '') || (state !== null && (
-        typeof state !== 'string' || state.length > 1024 || !/^[\x20-\x7e]*$/.test(state)))) return null;
-  return Object.freeze({clientId: client.clientId, redirectUri, resource, scope, codeChallenge, state});
+  const issues = [];
+  if (!audienceMatches(params, resource, client)) issues.push('audience');
+  if (single(params, 'response_type') !== 'code') issues.push('response');
+  if (scope !== STATION_SCOPE) issues.push(scope === '' ? 'scopeEmpty' : 'scope');
+  if (!challengePattern.test(codeChallenge ?? '')) issues.push(params.has('code_challenge') ? 'proofFormat' : 'proofMissing');
+  if (single(params, 'code_challenge_method') !== 'S256') issues.push('method');
+  if (state !== null) {
+    if (typeof state !== 'string' || !/^[\x20-\x7e]*$/.test(state)) issues.push('stateFormat');
+    else if (state.length > 1024) issues.push('stateLength');
+  }
+  if (issues.length) return {issues};
+  return {transaction: Object.freeze({clientId: client.clientId, redirectUri, resource, scope, codeChallenge, state})};
+}
+
+function rejectAuthorization(req, res, issues, reportBrowserIssues) {
+  res.setHeader('Vary', 'Accept');
+  if (!(req.headers.accept ?? '').split(',').some(part => part.trim().toLowerCase() === 'text/html')) {
+    return json(res, 400, {error: 'invalid_request'});
+  }
+  reportBrowserIssues(issues);
+  const labels = issues.map(issue => '<li>' + requestIssues[issue] + '</li>').join('');
+  res.writeHead(400, {'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+  res.end('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<title>JH 연결 확인</title><main><h1>JH 연결 확인</h1><p>계정 승인 전에 다음 항목에서 요청이 멈췄습니다.</p><ul>'
+    + labels + '</ul><p>도움이 필요하면 목록에 나온 문구만 알려주세요.</p></main></html>');
 }
 
 async function readForm(req) {
@@ -144,6 +179,14 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
   const codes = credentials(clock);
   const accessTokens = credentials(clock);
   let closed = false;
+  let nextDiagnosticAt = 0;
+  function reportBrowserIssues(issues) {
+    const now = clock();
+    if (now < nextDiagnosticAt) return;
+    nextDiagnosticAt = now + 10000;
+    // Only vocabulary from requestIssues; no URL, request values or owner identity.
+    console.info('JH_STATION_CONSENT_FIELDS', issues.join(','));
+  }
 
   function redirectDecision(transaction, res, result) {
     const callback = new URL(transaction.redirectUri);
@@ -207,9 +250,9 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
         if (req.method !== 'GET') method(res, 'GET');
         else {
           const params = new URL(req.url, origin).searchParams;
-          const transaction = authorization(params, resource, connectedApp);
-          if (!transaction) json(res, 400, {error: 'invalid_request'});
-          else await ownerGate.begin(req, res, transaction);
+          const result = authorization(params, resource, connectedApp);
+          if (result.issues) rejectAuthorization(req, res, result.issues, reportBrowserIssues);
+          else await ownerGate.begin(req, res, result.transaction);
         }
       } else if (path === CONSENT) {
         if (req.method !== 'POST') method(res, 'POST');

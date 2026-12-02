@@ -246,3 +246,21 @@ test('an installed private registration also preserves the original Antigravity 
   assert.deepEqual(JSON.parse(status.content[0].text),safe);
   assert.equal(f.state.calls,1);
 });
+
+test('browser consent errors list only fixed field diagnoses and API clients keep the OAuth error', async t => {
+  const f = await fixture(t);
+  const url = new URL('/station/oauth/authorize', f.origin);
+  url.search = new URLSearchParams({client_id: clientId, redirect_uri: redirectUri, response_type: 'code',
+    resource: f.resource, scope: '', state: 'private-state-marker'.repeat(60)}).toString();
+  const api = await fetch(url);
+  assert.equal(api.status, 400);
+  assert.deepEqual(await api.json(), {error: 'invalid_request'});
+  const page = await fetch(url, {headers: {Accept: 'text/html,application/xhtml+xml,*/*;q=0.8'}});
+  assert.equal(page.status, 400);
+  assert.match(page.headers.get('cache-control'), /no-store/);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  const html = await page.text();
+  for (const field of ['scope', 'code_challenge)', 'code_challenge_method', 'state']) assert.ok(html.includes(field));
+  for (const value of ['private-state-marker', redirectUri, clientId]) assert.equal(html.includes(value), false);
+  assert.equal(f.state.calls, 0);
+});
