@@ -74,7 +74,8 @@ test('Chrome follows a consent form, return link and two distinct callback and a
   const profile = await mkdtemp(join(tmpdir(),'jh-browser-return-'));
   const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', ['--headless=new','--no-sandbox','--disable-gpu',
     '--disable-background-networking','--disable-component-update','--no-first-run','--disable-dev-shm-usage',
-    '--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost','--user-data-dir=' + profile,app + '/connect'],
+    '--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+    '--user-data-dir=' + profile,app + '/connect'],
     {stdio:'ignore'});
   chrome.on('error', finished.reject);
   chrome.once('exit', () => finished.reject(new Error('Chrome exited before navigation completed')));
