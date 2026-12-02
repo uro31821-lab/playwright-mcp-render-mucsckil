@@ -87,7 +87,7 @@ async function checkStation(base, config) {
   async function openConsent(params) {
     const screen = await fetch(base + authorize + '?' + params, {redirect: 'error'});
     assert.equal(screen.status, 200);
-    const cookie = screen.headers.getSetCookie().find(header => header.startsWith('__Host-jh_station_consent='));
+    const cookie = screen.headers.getSetCookie().find(header => /^__Host-jh_station_consent(?:_[a-f0-9]{32})?=[a-f0-9]{64};/.test(header));
     assert(cookie, 'owner consent must establish the secure nonce-bound cookie');
     const html = await screen.text();
     assert.ok(html.includes((app ? 'Gemini' : 'Antigravity') + '에서 JH 연결 상태를 조회할까요?'));

@@ -62,7 +62,14 @@ export function stationStateIssue(clientId, state) {
 
 const cookieName = '__Host-jh_station_consent';
 const cookieOptions = '; Path=/; Secure; HttpOnly; SameSite=Lax';
-const lifetimeMs = 180_000;
+const personalWindowMs = 600_000;
+const antigravityWindowMs = 180_000;
+const windowMessages = {
+  inactive: '이 승인 요청은 이미 처리됐거나 더 이상 열려 있지 않습니다. 연결을 시작한 앱에서 등록 상태를 확인해 주세요.',
+  expired: '승인 시간이 지났습니다. 연결을 시작한 앱에서 새 승인 창을 열어주세요.',
+  cookie: '이 승인 창의 쿠키를 확인하지 못했습니다. 이 화면과 같은 브라우저에서 열린 최신 승인 창을 사용해 주세요.',
+  binding: '이 화면이 시작한 승인 요청과 브라우저 정보가 맞지 않습니다. 가장 최근에 연 승인 창을 사용해 주세요.'
+};
 const random = () => randomBytes(32).toString('hex');
 const noStore = {'Cache-Control':'no-store', 'Referrer-Policy':'strict-origin', 'X-Content-Type-Options':'nosniff',
   'X-Frame-Options':'DENY'};
@@ -82,10 +89,17 @@ function consentPage(label, googleWebClientId, nonce, csrf, scriptNonce) {
 <div class="g_id_signin" data-type="standard"></div>
 <form method="post" action="/station/oauth/consent">
 <input type="hidden" name="csrf" value="${csrf}"><input id="identity" type="hidden" name="credential" value="">
-<p><button id="allow" type="submit" name="decision" value="approve" disabled>상태 조회 허용</button>
+<p role="status" id="progress"></p><p><button id="allow" type="submit" name="decision" value="approve" disabled>상태 조회 허용</button>
 <button type="submit" name="decision" value="deny">취소</button></p></form>
 <noscript>Google 소유자 확인을 사용하려면 브라우저에서 자바스크립트를 켜 주세요.</noscript>
-<script nonce="${scriptNonce}">window.jhStationIdentity=function(result){
+<script nonce="${scriptNonce}">const form=document.querySelector('form');
+form.addEventListener('submit',function(event){
+  if(form.dataset.submitting){event.preventDefault();return;}
+  form.dataset.submitting='1';
+  document.getElementById('progress').textContent='요청을 처리하고 있습니다.';
+});
+window.addEventListener('pageshow',function(){delete form.dataset.submitting;document.getElementById('progress').textContent='';});
+window.jhStationIdentity=function(result){
   if(typeof result.credential==="string" && result.credential.length>0){
     document.getElementById("identity").value=result.credential;
     document.getElementById("allow").disabled=false;
@@ -93,10 +107,15 @@ function consentPage(label, googleWebClientId, nonce, csrf, scriptNonce) {
 };</script><script async src="https://accounts.google.com/gsi/client"></script></main></body></html>`;
 }
 
-function requestCookie(req) {
-  const cookies = String(req.headers.cookie ?? '').split(';').map(value => value.trim())
-    .filter(value => value.startsWith(cookieName + '='));
-  return cookies.length === 1 ? cookies[0].slice(cookieName.length + 1) : null;
+function sessionCookies(req) {
+  const cookies = new Map();
+  for (const part of String(req.headers.cookie ?? '').split(';')) {
+    const match = /^(__Host-jh_station_consent(?:_[a-f0-9]{32})?)=(.*)$/.exec(part.trim());
+    if (!match) continue;
+    const valid = !cookies.has(match[1]) && /^[a-f0-9]{64}$/.test(match[2]);
+    cookies.set(match[1], valid ? match[2] : null);
+  }
+  return cookies;
 }
 
 async function consentForm(req) {
@@ -128,6 +147,18 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
   let closed = false;
   let checking = 0;
 
+  const lastReports = new Map();
+  function report(event) {
+    const now = clock();
+    if (now < (lastReports.get(event) ?? -Infinity) + 10_000) return;
+    lastReports.set(event, now);
+    console.info('JH_STATION_CONSENT_WINDOW', event);
+  }
+  function refuseWindow(res, reason) {
+    report(reason);
+    return message(res, 403, windowMessages[reason]);
+  }
+
   function begin(req, res, transaction) {
     if (closed) return message(res, 503, '상태 조회 연결이 종료되었습니다.');
     const {clientId, redirectUri, resource, scope, codeChallenge, state} = transaction;
@@ -139,20 +170,33 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
       return message(res, 400, '상태 조회 요청을 확인할 수 없습니다.');
     }
     const now = clock();
-    for (const [id, entry] of pending) {
-      if (entry.expires <= now) pending.delete(id);
+    const personal = clientId !== STATION_CLIENT_ID;
+    const cookies = sessionCookies(req);
+    const siblingForms = [];
+    for (const [key, entry] of pending) {
+      if (entry.expires <= now) pending.delete(key);
+      else if (personal && entry.name !== cookieName && cookies.get(entry.name) === entry.session) siblingForms.push(key);
+    }
+    const setCookies = [];
+    // Keep the newest six personal windows in this browser; never clear another browser's cookie.
+    for (const key of siblingForms.slice(0, Math.max(0, siblingForms.length - 5))) {
+      setCookies.push(pending.get(key).name + '=' + cookieOptions + '; Max-Age=0');
+      pending.delete(key);
     }
     if (pending.size >= 256) return message(res, 429, '잠시 후 다시 연결해 주세요.');
     const session = random(), nonce = random(), csrf = random(), scriptNonce = random();
-    pending.set(session, {nonce, csrf, expires:now + lifetimeMs,
+    const name = personal ? cookieName + '_' + randomBytes(16).toString('hex') : cookieName;
+    const lifetime = personal ? personalWindowMs : antigravityWindowMs;
+    pending.set(csrf, {name, session, nonce, expires:now + lifetime,
       transaction:Object.freeze({clientId, redirectUri, resource, scope, codeChallenge, state})});
+    setCookies.push(name + '=' + session + cookieOptions + '; Max-Age=' + lifetime / 1000);
     const cspCallback = clientId === STATION_CLIENT_ID ? STATION_REDIRECT_URI : new URL(redirectUri).origin;
     const policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + cspCallback +
       "; script-src 'nonce-" + scriptNonce + "' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; " +
       "connect-src https://accounts.google.com/gsi/; style-src https://accounts.google.com/gsi/style 'unsafe-inline'; img-src data: https://accounts.google.com";
     res.writeHead(200, {...noStore, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':policy,
       'Cross-Origin-Opener-Policy':'same-origin-allow-popups',
-      'Set-Cookie':cookieName + '=' + session + cookieOptions + '; Max-Age=' + lifetimeMs / 1000})
+      'Set-Cookie':setCookies})
       .end(consentPage(client.label, googleWebClientId, nonce, csrf, scriptNonce));
   }
 
@@ -167,8 +211,9 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
       return message(res, 415, '연결 양식을 확인할 수 없습니다.');
     }
     if (Number(req.headers['content-length']) > 12288) return message(res, 413, '연결 양식이 너무 큽니다.');
-    const cookie = requestCookie(req);
-    if (!cookie || !pending.has(cookie)) return message(res, 403, '연결 요청이 끝났습니다. 다시 연결해 주세요.');
+    const cookies = sessionCookies(req);
+    if (!cookies.size) return refuseWindow(res, 'cookie');
+    if (![...pending.values()].some(entry => cookies.get(entry.name) === entry.session)) return refuseWindow(res, 'inactive');
     if (checking >= 8) return message(res, 429, '잠시 후 다시 연결해 주세요.');
     checking++;
     try {
@@ -177,17 +222,23 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
       catch { return message(res, 400, '연결 양식을 확인할 수 없습니다.'); }
       // Read after the last await and remove synchronously, so duplicate submits
       // cannot both start verification or commit the same authorization.
-      const entry = pending.get(cookie);
-      if (!entry || entry.expires <= clock() || form.get('csrf') !== entry.csrf) {
-        return message(res, 403, '연결 요청이 끝났습니다. 다시 연결해 주세요.');
+      const csrf = form.get('csrf');
+      const entry = pending.get(csrf);
+      if (!entry) return refuseWindow(res, 'inactive');
+      if (entry.expires <= clock()) {
+        pending.delete(csrf);
+        return refuseWindow(res, 'expired');
       }
-      pending.delete(cookie);
-      res.setHeader('Set-Cookie', cookieName + '=' + cookieOptions + '; Max-Age=0');
+      if (!cookies.has(entry.name)) return refuseWindow(res, 'cookie');
+      if (cookies.get(entry.name) !== entry.session) return refuseWindow(res, 'binding');
+      pending.delete(csrf);
+      res.setHeader('Set-Cookie', entry.name + '=' + cookieOptions + '; Max-Age=0');
       if (form.get('decision') === 'deny') return onDenied(entry.transaction);
       if (form.get('decision') !== 'approve') return message(res, 400, '상태 조회 허용 여부를 선택해 주세요.');
       try { await verifier.verify(form.get('credential'), entry.nonce); }
       catch { return message(res, 403, '등록된 소유자를 확인하지 못했습니다. 다시 연결해 주세요.'); }
-      if (closed || res.destroyed || entry.expires <= clock()) return message(res, 403, '연결 요청이 끝났습니다. 다시 연결해 주세요.');
+      if (closed || res.destroyed || entry.expires <= clock()) return refuseWindow(res, 'expired');
+      if (entry.transaction.clientId !== STATION_CLIENT_ID) report('personalOwnerApproved');
       return onApproved(entry.transaction);
     } finally {
       checking--;
