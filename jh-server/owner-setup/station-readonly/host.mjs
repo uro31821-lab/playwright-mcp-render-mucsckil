@@ -1,5 +1,5 @@
 import {assertConfig} from '../deployment/owner-config.mjs';
-import {createStationOwnerConsent} from '../gemini-media/station-owner-consent.mjs';
+import {createStationOwnerConsent, parseConnectedApp} from '../gemini-media/station-owner-consent.mjs';
 import {createStationReadonlyHandler} from './handler.mjs';
 
 // Called once from the owner host after its storage and account checks.
@@ -12,6 +12,10 @@ export function installStationStatusHost(config, clock) {
   const readStatus = () => ({ok: true, features: {analysis: {enabled: analysis}, generation: {enabled: generation}},
     hardBillingCapGuaranteed: false});
   const {serverOrigin, googleWebClientId, ownerSubject} = config;
-  const ownerGate = createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, clock});
-  return createStationReadonlyHandler({origin: serverOrigin, ownerGate, readStatus, clock});
+  const rawApp = process.env.JH_STATION_GOOGLE_CONNECTED_APP_JSON;
+  const connectedApp = parseConnectedApp(rawApp, googleWebClientId, process.env.JH_STATION_GEMINI_CLIENT_SECRET);
+  if (rawApp && !connectedApp) process.emitWarning('Private Gemini station connection configuration is invalid and was disabled.');
+  const ownerGate = createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, connectedApp, clock});
+  return createStationReadonlyHandler({origin: serverOrigin, ownerGate, readStatus, connectedApp, clock,
+    googleDomainProofJson: process.env.JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON});
 }

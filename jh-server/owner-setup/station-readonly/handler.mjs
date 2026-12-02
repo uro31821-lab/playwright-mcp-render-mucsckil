@@ -1,11 +1,12 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {
-  STATION_CLIENT_ID, STATION_REDIRECT_URI, STATION_RESOURCE_PATH, STATION_SCOPE
+  stationClient, STATION_CLIENT_ID, STATION_RESOURCE_PATH, STATION_SCOPE
 } from '../gemini-media/station-owner-consent.mjs';
 import {handleStatusMcp} from './status-mcp.mjs';
 
 const PRM = '/.well-known/oauth-protected-resource' + STATION_RESOURCE_PATH;
 const ASM = '/.well-known/oauth-authorization-server/station';
+const GOOGLE_DOMAIN_PROOF = '/.well-known/google-connected-apps';
 const AUTHORIZE = '/station/oauth/authorize';
 const TOKEN = '/station/oauth/token';
 const CONSENT = '/station/oauth/consent';
@@ -26,21 +27,41 @@ function method(res, allowed) {
   json(res, 405, {error: 'method_not_allowed'});
 }
 
+function publicGoogleDomainProof(raw) {
+  if (!raw) return null;
+  try {
+    const document = JSON.parse(raw);
+    const tokens = document?.verification_tokens;
+    if (!Array.isArray(tokens) || Object.keys(document).length !== 1 || !tokens.length ||
+        !tokens.every(token => typeof token === 'string' && token.length > 0 && !/\s/u.test(token))) return null;
+    return {verification_tokens: tokens};
+  } catch {
+    return null;
+  }
+}
+
 function single(params, name) {
   const values = params.getAll(name);
   return values.length === 1 ? values[0] : undefined;
 }
 
-function authorization(params, resource) {
+function audienceMatches(params, resource, client) {
+  if (!params.has('resource')) return client.clientId !== STATION_CLIENT_ID;
+  return single(params, 'resource') === resource;
+}
+
+function authorization(params, resource, connectedApp) {
+  const client = stationClient(single(params, 'client_id'), connectedApp);
+  const redirectUri = single(params, 'redirect_uri');
+  if (!client?.redirectUris.includes(redirectUri)) return null;
   const state = params.has('state') ? single(params, 'state') : null;
   const scope = params.has('scope') ? single(params, 'scope') : STATION_SCOPE;
   const codeChallenge = single(params, 'code_challenge');
-  if (single(params, 'client_id') !== STATION_CLIENT_ID || single(params, 'redirect_uri') !== STATION_REDIRECT_URI ||
-      single(params, 'resource') !== resource || single(params, 'response_type') !== 'code' ||
+  if (!audienceMatches(params, resource, client) || single(params, 'response_type') !== 'code' ||
       scope !== STATION_SCOPE || single(params, 'code_challenge_method') !== 'S256' ||
       !challengePattern.test(codeChallenge ?? '') || (state !== null && (
         typeof state !== 'string' || state.length > 1024 || !/^[\x20-\x7e]*$/.test(state)))) return null;
-  return Object.freeze({clientId: STATION_CLIENT_ID, redirectUri: STATION_REDIRECT_URI, resource, scope, codeChallenge, state});
+  return Object.freeze({clientId: client.clientId, redirectUri, resource, scope, codeChallenge, state});
 }
 
 async function readForm(req) {
@@ -55,6 +76,35 @@ async function readForm(req) {
     chunks.push(Buffer.from(chunk));
   }
   return new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+}
+
+function secretMatches(client, secret) {
+  return Boolean(client?.secretDigest) && typeof secret === 'string' &&
+    timingSafeEqual(Buffer.from(digest(secret)), Buffer.from(client.secretDigest));
+}
+
+function tokenClient(form, header, connectedApp) {
+  let id = single(form, 'client_id');
+  let secret = single(form, 'client_secret');
+  if (header !== undefined) {
+    const basic = /^Basic ([a-z\d+/]+=*)$/i.exec(header);
+    if (!basic || form.has('client_id') || form.has('client_secret')) return null;
+    try {
+      const value = Buffer.from(basic[1], 'base64').toString('utf8');
+      const colon = value.indexOf(':');
+      if (colon < 0) return null;
+      // Some pre-registered SDK clients use the literal Basic username and password.
+      const literal = stationClient(value.slice(0, colon), connectedApp);
+      if (secretMatches(literal, value.slice(colon + 1))) return literal;
+      const decode = s => decodeURIComponent(s.replace(/\+/g, ' '));
+      id = decode(value.slice(0, colon));
+      secret = decode(value.slice(colon + 1));
+    } catch { return null; }
+  }
+  const client = stationClient(id, connectedApp);
+  if (!client) return null;
+  if (!client.secretDigest) return header === undefined && !form.has('client_secret') ? client : null;
+  return secretMatches(client, secret) ? client : null;
 }
 
 // Both maps belong only to this issuer and are discarded on restart or close.
@@ -82,7 +132,7 @@ function credentials(clock) {
   };
 }
 
-export function createStationReadonlyHandler({origin, ownerGate, readStatus, clock = Date.now}) {
+export function createStationReadonlyHandler({origin, ownerGate, readStatus, googleDomainProofJson, connectedApp, clock = Date.now}) {
   const base = new URL(origin);
   const loopback = base.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(base.hostname);
   if (base.origin !== origin || (!loopback && base.protocol !== 'https:') ||
@@ -90,13 +140,14 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, clo
       typeof readStatus !== 'function' || typeof clock !== 'function') throw new Error('Invalid station configuration');
   const issuer = origin + '/station';
   const resource = origin + STATION_RESOURCE_PATH;
+  const domainProof = publicGoogleDomainProof(googleDomainProofJson);
   const codes = credentials(clock);
   const accessTokens = credentials(clock);
   let closed = false;
 
   function redirectDecision(transaction, res, result) {
-    const callback = new URL(STATION_REDIRECT_URI);
-    callback.search = new URLSearchParams(result).toString();
+    const callback = new URL(transaction.redirectUri);
+    for (const [key, value] of Object.entries(result)) callback.searchParams.set(key, value);
     callback.searchParams.set('iss', issuer);
     if (transaction.state !== null) callback.searchParams.set('state', transaction.state);
     res.writeHead(302, {Location: callback.href});
@@ -114,14 +165,13 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, clo
     const form = await readForm(req);
     if (!form) return json(res, 400, {error: 'invalid_request'});
     if (single(form, 'grant_type') !== 'authorization_code') return json(res, 400, {error: 'unsupported_grant_type'});
-    if (single(form, 'client_id') !== STATION_CLIENT_ID || req.headers.authorization || form.has('client_secret')) {
-      return json(res, 400, {error: 'invalid_client'});
-    }
+    const client = tokenClient(form, req.headers.authorization, connectedApp);
+    if (!client) return json(res, 400, {error: 'invalid_client'});
     const code = single(form, 'code');
     const stored = codes.get(code);
     const verifier = single(form, 'code_verifier');
-    if (!stored || stored.clientId !== single(form, 'client_id') || stored.redirectUri !== single(form, 'redirect_uri') ||
-        stored.resource !== single(form, 'resource') || (form.has('scope') && single(form, 'scope') !== stored.scope) ||
+    if (!stored || stored.clientId !== client.clientId || stored.redirectUri !== single(form, 'redirect_uri') ||
+        !audienceMatches(form, stored.resource, client) || (form.has('scope') && single(form, 'scope') !== stored.scope) ||
         !verifierPattern.test(verifier ?? '') || !timingSafeEqual(Buffer.from(digest(verifier)), Buffer.from(stored.codeChallenge))) {
       return json(res, 400, {error: 'invalid_grant'});
     }
@@ -134,25 +184,30 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, clo
 
   async function handle(req, res) {
     const path = req.url.split('?', 1)[0];
-    if (path !== PRM && path !== ASM && path !== '/station' && !path.startsWith('/station/')) return false;
+    const issuerMetadata = path === ASM || (connectedApp && path === '/station/.well-known/oauth-authorization-server');
+    if (path !== PRM && path !== ASM && path !== GOOGLE_DOMAIN_PROOF && path !== '/station' && !path.startsWith('/station/')) return false;
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (closed) { json(res, 503, {error: 'temporarily_unavailable'}); return true; }
     try {
-      if (path === PRM || path === ASM) {
+      if (path === GOOGLE_DOMAIN_PROOF) {
+        if (!domainProof) json(res, 404, {error: 'not_found'});
+        else if (req.method !== 'GET') method(res, 'GET');
+        else json(res, 200, domainProof);
+      } else if (path === PRM || issuerMetadata) {
         if (req.method !== 'GET') method(res, 'GET');
         else if (path === PRM) json(res, 200, {resource, authorization_servers: [issuer],
           scopes_supported: [STATION_SCOPE], bearer_methods_supported: ['header']});
         else json(res, 200, {issuer, authorization_endpoint: origin + AUTHORIZE, token_endpoint: origin + TOKEN,
           response_types_supported: ['code'], grant_types_supported: ['authorization_code'], scopes_supported: [STATION_SCOPE],
-          code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'],
+          code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: connectedApp?.secretDigest ? ['none','client_secret_basic','client_secret_post'] : ['none'],
           client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true});
       } else if (path === AUTHORIZE) {
         if (req.method !== 'GET') method(res, 'GET');
         else {
           const params = new URL(req.url, origin).searchParams;
-          const transaction = authorization(params, resource);
+          const transaction = authorization(params, resource, connectedApp);
           if (!transaction) json(res, 400, {error: 'invalid_request'});
           else await ownerGate.begin(req, res, transaction);
         }
@@ -165,15 +220,18 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, clo
         else await exchange(req, res);
       } else if (path === STATION_RESOURCE_PATH) {
         const browserOrigin = req.headers.origin;
-        if (browserOrigin && browserOrigin !== origin && browserOrigin !== new URL(STATION_CLIENT_ID).origin) {
+        const googleOrigin = connectedApp && browserOrigin === 'https://gemini.google.com';
+        if (browserOrigin && browserOrigin !== origin && browserOrigin !== new URL(STATION_CLIENT_ID).origin && !googleOrigin) {
           json(res, 403, {error: 'invalid_origin'});
         } else {
           const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization ?? '');
           const token = accessTokens.get(bearer?.[1]);
-          if (!token || token.resource !== resource || token.scope !== STATION_SCOPE || token.clientId !== STATION_CLIENT_ID) {
+          if (!token || token.resource !== resource || token.scope !== STATION_SCOPE || !stationClient(token.clientId, connectedApp)) {
             res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + origin + PRM + '", scope="' + STATION_SCOPE + '"');
             json(res, 401, {error: 'invalid_token'});
-          } else if (req.method !== 'POST') method(res, 'POST');
+          } else if (browserOrigin && browserOrigin !== origin &&
+              (token.clientId === STATION_CLIENT_ID ? googleOrigin : !googleOrigin)) json(res, 403, {error:'invalid_origin'});
+          else if (req.method !== 'POST') method(res, 'POST');
           else await handleStatusMcp(req, res, readStatus);
         }
       } else json(res, 404, {error: 'not_found'});

@@ -6,13 +6,16 @@ import {auth} from '@modelcontextprotocol/sdk/client/auth.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {createStationReadonlyHandler} from './handler.mjs';
+import {parseConnectedApp} from '../gemini-media/station-owner-consent.mjs';
 
 const clientId = 'https://antigravity.google/oauth/client-metadata.json';
 const redirectUri = 'https://antigravity.google/oauth-callback';
 const scope = 'jh.station.status';
 const safe = {ok: true, features: {analysis: {enabled: true}, generation: {enabled: false}}, hardBillingCapGuaranteed: false};
 
-async function fixture(t) {
+async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, hostApp = app) {
+  const activeId = app?.clientId ?? clientId;
+  const activeRedirect = selectedCallback ?? app?.redirectUris[0] ?? redirectUri;
   let handler;
   const server = createServer(async (req, res) => {
     if (!await handler(req, res)) res.writeHead(404).end();
@@ -32,38 +35,42 @@ async function fixture(t) {
       approve(transaction);
     }
   };
-  handler = createStationReadonlyHandler({origin, ownerGate: gate, clock: () => state.now, readStatus: () => {
+  handler = createStationReadonlyHandler({origin, ownerGate: gate, googleDomainProofJson, connectedApp:parseConnectedApp(JSON.stringify(hostApp)), clock: () => state.now, readStatus: () => {
     state.calls++;
     return state.status;
   }});
   t.after(async () => { handler.close(); await new Promise(resolve => server.close(resolve)); });
   const provider = {
-    clientMetadata: {redirect_uris: [redirectUri], token_endpoint_auth_method: 'none'},
-    redirectUrl: redirectUri, clientMetadataUrl: clientId,
+    clientMetadata: {redirect_uris: [activeRedirect], token_endpoint_auth_method: mode ?? 'none'},
+    redirectUrl: activeRedirect, ...(app ? {} : {clientMetadataUrl:clientId}),
     clientInformation: () => state.clientInfo,
     saveClientInformation(value) { state.clientInfo = value; },
     tokens: () => state.tokens, saveTokens(value) { state.tokens = value; },
     codeVerifier: () => state.verifier, saveCodeVerifier(value) { state.verifier = value; },
     state: () => 'state-from-test-client', redirectToAuthorization(url) { state.authorizeUrl = url; }
   };
+  if (app) state.clientInfo = {client_id:activeId, token_endpoint_auth_method:mode,
+    ...(app.clientSecret === undefined ? {} : {client_secret:app.clientSecret})};
   const options = {serverUrl: resource};
-  async function begin() {
+  async function begin(omitResource = false) {
     assert.equal(await auth(provider, options), 'REDIRECT');
     assert.equal(state.authorizeUrl.pathname, '/station/oauth/authorize');
     assert.equal(state.authorizeUrl.searchParams.get('resource'), resource);
-    const prompt = await fetch(state.authorizeUrl);
+    const authorize = new URL(state.authorizeUrl);
+    if (omitResource) authorize.searchParams.delete('resource');
+    const prompt = await fetch(authorize);
     assert.equal(prompt.status, 200);
   }
   async function consent() {
     return fetch(origin + '/station/oauth/consent', {method: 'POST', redirect: 'manual'});
   }
-  async function approved() {
-    await begin();
+  async function approved(omitResource = false) {
+    await begin(omitResource);
     state.ownerApproved = true;
     const response = await consent();
     assert.equal(response.status, 302);
     const url = new URL(response.headers.get('location'));
-    assert.equal(url.origin + url.pathname, redirectUri);
+    assert.equal(url.origin + url.pathname, new URL(activeRedirect).origin + new URL(activeRedirect).pathname);
     assert.equal(url.searchParams.get('state'), provider.state());
     assert.equal(url.searchParams.get('iss'), origin + '/station');
     return url.searchParams.get('code');
@@ -127,4 +134,115 @@ test('codes expire, station close stops issuing grants, and unrelated paths fall
   f.close();
   assert.equal((await f.consent()).status, 503);
   assert.equal((await fetch(f.resource)).status, 503);
+});
+
+const domainProofPath = '/.well-known/google-connected-apps';
+
+test('serves only the configured public Google verification document without a redirect', async t => {
+  const document = {verification_tokens: ['public-fixture-A', 'public-fixture-B']};
+  const f = await fixture(t, JSON.stringify(document));
+  const url = f.origin + domainProofPath;
+  const response = await fetch(url, {redirect: 'manual'});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('location'), null);
+  assert.match(response.headers.get('content-type'), /^application\/json/);
+  assert.deepEqual(await response.json(), document);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const submit = await fetch(url, {method: 'POST'});
+  assert.equal(submit.status, 405);
+  assert.equal(submit.headers.get('allow'), 'GET');
+  assert.equal((await fetch(f.resource, {method: 'POST'})).status, 401);
+  assert.equal(f.state.calls, 0);
+});
+
+test('missing or malformed operator configuration keeps the proof unavailable', async t => {
+  for (const raw of [undefined, '', 'broken', 'null', '{"verification_tokens":[]}',
+    '{"verification_tokens":[null]}', '{"verification_tokens":[" "]}',
+    '{"verification_tokens":["public-fixture"],"client_secret":"never-publish-fixture"}']) {
+    const f = await fixture(t, raw);
+    const r = await fetch(f.origin + domainProofPath + '?verification_tokens=from-request');
+    assert.equal(r.status, 404);
+    assert.deepEqual(await r.json(), {error: 'not_found'});
+  }
+});
+
+const consoleCallback = 'https://oauth-redirect-sandbox.googleusercontent.com/r/local-test-fixture';
+const alternateCallback = 'https://oauth-redirect-test.googleusercontent.com/a/local-test-fixture';
+
+for (const mode of ['none','client_secret_basic','client_secret_post']) {
+  test('private pre-registered ' + mode + ' client discovers, authorizes and calls read-only status once', async t => {
+    const app = {clientId:'jh-local-test-fixture', redirectUris:[consoleCallback, alternateCallback],
+      ...(mode === 'none' ? {} : {clientSecret:'local+fixture%value'})};
+    const f = await fixture(t, undefined, app, mode, mode === 'none' ? consoleCallback : alternateCallback);
+    const [standard, google] = await Promise.all([
+      '/.well-known/oauth-authorization-server/station','/station/.well-known/oauth-authorization-server'
+    ].map(async path => {
+      const r=await fetch(f.origin+path, {redirect:'error'});assert.equal(r.status,200);return r.json();
+    }));
+    assert.deepEqual(google,standard);
+    assert.deepEqual(google.scopes_supported,[scope]);
+    assert.ok(google.token_endpoint_auth_methods_supported.includes(mode));
+    assert.ok(!JSON.stringify(google).includes('local+fixture'));
+    const code = await f.approved();
+    assert.equal(await auth(f.provider,{...f.options,authorizationCode:code}),'AUTHORIZED');
+    assert.equal(f.state.tokens.scope,scope);
+    const client = new Client({name:'local-private-app-fixture',version:'1.0'});
+    t.after(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(f.resource),{
+      requestInit:{headers:{Authorization:'Bearer '+f.state.tokens.access_token}}}));
+    const listed=await client.listTools();
+    assert.deepEqual(listed.tools.map(t=>t.name),['jh_gemini_media_status']);
+    assert.equal(listed.tools[0].annotations.readOnlyHint,true);
+    assert.equal(f.state.calls,0);
+    const reply=await client.callTool({name:listed.tools[0].name,arguments:{}});
+    assert.deepEqual(JSON.parse(reply.content[0].text),safe);
+    assert.equal(f.state.calls,1);
+  });
+}
+test('unconfigured or incomplete private profile leaves Antigravity discovery and Google domain proof independent', async t => {
+  const f = await fixture(t, JSON.stringify({verification_tokens:['local-fixture']}));
+  assert.equal((await fetch(f.origin+'/station/.well-known/oauth-authorization-server')).status,404);
+  assert.equal((await fetch(f.origin+'/.well-known/google-connected-apps')).status,200);
+  const good = {clientId:'local-fixture',redirectUris:[consoleCallback]};
+  for(const config of [null,{}, {...good,redirectUris:[]},{...good,redirectUris:[consoleCallback.replace('local-test-fixture','*')]},
+      {...good,clientId}, {...good,clientId:'owner-login-id'}, {...good,redirectUris:[redirectUri]}, {...good,clientSecret:''}])
+    assert.equal(parseConnectedApp(JSON.stringify(config),'owner-login-id'),null);
+  assert.ok(parseConnectedApp(JSON.stringify(good)));
+});
+
+test('a confidential Gemini profile can use a standalone secret and fails closed on missing or conflicting input', () => {
+  const profile = {clientId: 'test-personal-gemini', redirectUris: [consoleCallback], clientSecretSource: 'environment'};
+  const parse = (config, value) => parseConnectedApp(JSON.stringify(config), 'owner-login', value);
+  const fixture = 'test-environment-secret';
+  assert.ok(parse(profile, fixture)?.secretDigest);
+  for (const value of [undefined, '', 'two words']) assert.equal(parse(profile, value), null);
+  assert.equal(parse({...profile, clientSecret: fixture}, fixture), null);
+  assert.equal(parse({...profile, clientSecretSource: 'other'}, fixture), null);
+});
+
+test('one pre-registered account-linking client can omit resource on its single dedicated audience', async t => {
+  const app={clientId:'local-only-account-linking', redirectUris:[consoleCallback]};
+  const f=await fixture(t,undefined,app,'none');
+  const code=await f.approved(true);
+  const response=await fetch(f.origin+'/station/oauth/token',{method:'POST',body:new URLSearchParams({
+    grant_type:'authorization_code',client_id:app.clientId,redirect_uri:consoleCallback,
+    code_verifier:f.state.verifier,code})});
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).scope,scope);
+  assert.equal(f.state.calls,0);
+});
+
+test('an installed private registration also preserves the original Antigravity SDK session', async t => {
+  const privateRegistration={clientId:'local-coexistence',clientSecret:'local-fixture',redirectUris:[consoleCallback]};
+  const f=await fixture(t,undefined,undefined,undefined,undefined,privateRegistration);
+  const code=await f.approved();
+  assert.equal(await auth(f.provider,{...f.options,authorizationCode:code}),'AUTHORIZED');
+  const client=new Client({name:'local-original-registration',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(f.resource),{
+    requestInit:{headers:{Authorization:'Bearer '+f.state.tokens.access_token}}}));
+  assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name),['jh_gemini_media_status']);
+  const status=await client.callTool({name:'jh_gemini_media_status',arguments:{}});
+  assert.deepEqual(JSON.parse(status.content[0].text),safe);
+  assert.equal(f.state.calls,1);
 });
