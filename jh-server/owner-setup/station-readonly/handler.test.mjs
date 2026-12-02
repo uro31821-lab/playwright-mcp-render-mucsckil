@@ -6,7 +6,7 @@ import {auth} from '@modelcontextprotocol/sdk/client/auth.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {createStationReadonlyHandler} from './handler.mjs';
-import {parseConnectedApp} from '../gemini-media/station-owner-consent.mjs';
+import {parseConnectedApp, stationStateIssue} from '../gemini-media/station-owner-consent.mjs';
 
 const clientId = 'https://antigravity.google/oauth/client-metadata.json';
 const redirectUri = 'https://antigravity.google/oauth-callback';
@@ -263,4 +263,16 @@ test('browser consent errors list only fixed field diagnoses and API clients kee
   for (const field of ['scope', 'code_challenge)', 'code_challenge_method', 'state']) assert.ok(html.includes(field));
   for (const value of ['private-state-marker', redirectUri, clientId]) assert.equal(html.includes(value), false);
   assert.equal(f.state.calls, 0);
+});
+
+
+test('opaque OAuth state has a bounded per-client length and rejects duplicate or non-printable input', () => {
+  const personal = 'test-personal-gemini';
+  assert.equal(stationStateIssue(personal, 'A'.repeat(16384)), null);
+  assert.equal(stationStateIssue(personal, 'A'.repeat(16385)), 'stateLength');
+  assert.equal(stationStateIssue(clientId, 'A'.repeat(1024)), null);
+  assert.equal(stationStateIssue(clientId, 'A'.repeat(1025)), 'stateLength');
+  assert.equal(stationStateIssue(personal, undefined), 'stateFormat');
+  assert.equal(stationStateIssue(personal, 'line\nbreak'), 'stateFormat');
+  assert.equal(stationStateIssue(personal, null), null);
 });

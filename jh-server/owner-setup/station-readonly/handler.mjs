@@ -1,6 +1,6 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {
-  stationClient, STATION_CLIENT_ID, STATION_RESOURCE_PATH, STATION_SCOPE
+  stationClient, stationStateIssue, STATION_CLIENT_ID, STATION_RESOURCE_PATH, STATION_SCOPE
 } from '../gemini-media/station-owner-consent.mjs';
 import {handleStatusMcp} from './status-mcp.mjs';
 
@@ -77,10 +77,8 @@ function authorization(params, resource, connectedApp) {
   if (scope !== STATION_SCOPE) issues.push(scope === '' ? 'scopeEmpty' : 'scope');
   if (!challengePattern.test(codeChallenge ?? '')) issues.push(params.has('code_challenge') ? 'proofFormat' : 'proofMissing');
   if (single(params, 'code_challenge_method') !== 'S256') issues.push('method');
-  if (state !== null) {
-    if (typeof state !== 'string' || !/^[\x20-\x7e]*$/.test(state)) issues.push('stateFormat');
-    else if (state.length > 1024) issues.push('stateLength');
-  }
+  const stateIssue = stationStateIssue(client.clientId, state);
+  if (stateIssue) issues.push(stateIssue);
   if (issues.length) return {issues};
   return {transaction: Object.freeze({clientId: client.clientId, redirectUri, resource, scope, codeChallenge, state})};
 }

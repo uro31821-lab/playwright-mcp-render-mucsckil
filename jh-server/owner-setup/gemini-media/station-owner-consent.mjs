@@ -51,6 +51,15 @@ export function stationClient(id, connectedApp) {
   return connectedApp && id === connectedApp.clientId ? connectedApp : null;
 }
 
+// Gemini's personal account-linking flow sends an opaque state longer than 1 KiB.
+export function stationStateIssue(clientId, state) {
+  if (state === null) return null;
+  const maxLength = clientId === STATION_CLIENT_ID ? 1024 : 16 * 1024;
+  if (typeof state !== 'string') return 'stateFormat';
+  if (state.length > maxLength) return 'stateLength';
+  return /[^\x20-\x7e]/.test(state) ? 'stateFormat' : null;
+}
+
 const cookieName = '__Host-jh_station_consent';
 const cookieOptions = '; Path=/; Secure; HttpOnly; SameSite=Lax';
 const lifetimeMs = 180_000;
@@ -126,7 +135,7 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
     if (req.method !== 'GET' || !client?.redirectUris.includes(redirectUri) ||
         resource !== serverOrigin + STATION_RESOURCE_PATH || scope !== STATION_SCOPE ||
         typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) ||
-        (state !== null && (typeof state !== 'string' || state.length > 2048))) {
+        stationStateIssue(clientId, state)) {
       return message(res, 400, '상태 조회 요청을 확인할 수 없습니다.');
     }
     const now = clock();
