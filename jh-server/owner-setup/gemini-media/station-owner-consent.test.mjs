@@ -11,7 +11,7 @@ const {OAuth2Client} = createRequire(new URL('../owner-enrollment/package.json',
 const transaction = {clientId:STATION_CLIENT_ID, redirectUri:STATION_REDIRECT_URI, scope:STATION_SCOPE,
   resource:origin + STATION_RESOURCE_PATH, codeChallenge:'a'.repeat(43), state:'example-state'};
 
-async function fixture(t, beforeVerify = () => {}) {
+async function fixture(t, beforeVerify = () => {}, connectedApp) {
   let now = Date.now();
   const oauthClient = new OAuth2Client();
   oauthClient.getFederatedSignonCertsAsync = async () => {
@@ -19,7 +19,7 @@ async function fixture(t, beforeVerify = () => {}) {
     return {certs:{fixture:cert}, format:'PEM'};
   };
   const gate = createStationOwnerConsent({serverOrigin:origin, ownerSubject:subject,
-    googleWebClientId:clientId, oauthClient, clock:() => now});
+    googleWebClientId:clientId, oauthClient, connectedApp, clock:() => now});
   const approved = [], denied = [];
   let request = {...transaction};
   const http = createServer(async (req, res) => {
@@ -40,13 +40,12 @@ async function fixture(t, beforeVerify = () => {}) {
     return new Promise(resolve => http.close(resolve));
   });
   const base = 'http://127.0.0.1:' + http.address().port;
-  async function open() {
-    const response = await fetch(base + '/station/oauth/authorize');
+  async function open(cookies = '') {
+    const response = await fetch(base + '/station/oauth/authorize', {headers: {cookie: cookies}});
     const text = await response.text();
     const csrf = text.match(/name="csrf" value="([a-f0-9]{64})"/)?.[1];
     const nonce = text.match(/data-nonce="([a-f0-9]{64})"/)?.[1];
-    const setCookie = response.headers.get('set-cookie');
-    return {response, text, csrf, nonce, cookie:setCookie?.split(';')[0]};
+    return {response, text, csrf, nonce, cookie:response.headers.getSetCookie().at(-1)?.split(';')[0]};
   }
   function proof(page, overrides = {}) {
     const seconds = Math.floor(now / 1000);
@@ -121,4 +120,41 @@ test('verification and completion are disabled after closing or for wider scopes
   f.gate.close();
   assert.equal((await f.decide(page, 'approve', f.proof(page))).status, 503);
   assert.deepEqual(f.approved, []);
+});
+
+test('two personal approval windows share a browser without overwriting or consuming each other', async t => {
+  const app = {clientId:'test-gemini', label:'Gemini', redirectUris:['https://oauth-redirect.googleusercontent.com/r/test']};
+  const f = await fixture(t, undefined, app);
+  const google = {...transaction, clientId:app.clientId, redirectUri:app.redirectUris[0]};
+  f.setRequest({...google, state:'one'});
+  const first = await f.open();
+  f.setRequest({...google, state:'two'});
+  const second = await f.open(first.cookie);
+  const jar = first.cookie + '; ' + second.cookie;
+  assert.notEqual(first.cookie.split('=')[0],second.cookie.split('=')[0]);
+  assert.match(first.response.headers.get('set-cookie'),/Max-Age=600/);
+  assert.equal((await f.decide({...first,cookie:second.cookie}, 'approve', f.proof(first))).status,403);
+  assert.equal((await f.decide({...first,cookie:''}, 'approve', f.proof(first))).status,403);
+  f.advance(240_000);
+  assert.equal((await f.decide({...first,cookie:jar}, 'approve', f.proof(first))).status,204);
+  assert.equal((await f.decide(second,'approve',f.proof(second))).status,204);
+  assert.deepEqual(f.approved.map(x=>x.state),['one','two']);
+  assert.equal((await f.decide(first,'approve',f.proof(first))).status,403);
+  const late=await f.open();
+  f.advance(600_001);
+  assert.equal((await f.decide(late,'approve',f.proof(late))).status,403);
+});
+
+test('personal window cookies are bounded per browser and unrelated cookies are preserved', async t => {
+  const app={clientId:'test-gemini',label:'Gemini',redirectUris:['https://oauth-redirect.googleusercontent.com/r/test']};
+  const f=await fixture(t,undefined,app);
+  f.setRequest({...transaction,clientId:app.clientId,redirectUri:app.redirectUris[0]});
+  const pages=[];
+  for(let i=0;i<7;i++) pages.push(await f.open(pages.map(p=>p.cookie).join('; ')));
+  const headers=pages[6].response.headers.getSetCookie();
+  assert.equal(headers.length,2);
+  assert.ok(headers[0].startsWith(pages[0].cookie.split('=')[0]+'=;'));
+  assert.match(headers[0],/Max-Age=0/);
+  assert.equal((await f.decide(pages[0],'deny')).status,403);
+  assert.equal((await f.decide(pages[1],'deny')).status,204);
 });
