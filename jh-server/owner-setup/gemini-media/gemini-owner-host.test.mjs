@@ -80,7 +80,7 @@ async function checkStation(base, config) {
     assert.deepEqual(await nested.json(),issuerDoc);
   } else assert.equal(nested.status,404);
   const verifier = randomBytes(32).toString('base64url');
-  const state = randomBytes(32).toString('hex');
+  const state = app ? randomBytes(4093).toString('hex') + '+/%=&?' : randomBytes(32).toString('hex');
   const authorizeParams = new URLSearchParams({response_type: 'code', client_id: clientId,
     redirect_uri: redirectUri, scope, resource: resourceDoc.resource, state, code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url')});
