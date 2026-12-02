@@ -25,15 +25,22 @@ test('Chrome follows a consent form, return link and two distinct callback and a
   const state = randomBytes(4096).toString('hex') + '+/%=&?';
   const verifier = randomBytes(32).toString('base64url');
   const finished = Promise.withResolvers();
-  let received, handler, transaction;
+  const stages = [];
+  let received, handler, transaction, authorizePath;
   const app = await listen(t, (req, res) => {
+    if (req.url === '/connect') {
+      stages.push('app-connect');
+      return res.writeHead(302, {Location:station + authorizePath}).end();
+    }
     if (req.url !== '/complete') return res.writeHead(404).end();
+    stages.push('app-complete');
     res.writeHead(200).end('Connected');
     finished.resolve();
   });
   const callback = await listen(t, (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname !== '/callback') return res.writeHead(404).end();
+    stages.push('callback');
     received = url.searchParams;
     if (req.headers.referer) {
       res.writeHead(400).end();
@@ -43,6 +50,11 @@ test('Chrome follows a consent form, return link and two distinct callback and a
     res.writeHead(302, {Location:app + '/complete'}).end();
   });
   const station = await listen(t, async (req, res) => {
+    const path = req.url.split('?',1)[0];
+    if (path === '/station/oauth/authorize' || path === '/station/oauth/consent') {
+      stages.push(path.endsWith('/consent') ? 'consent' : 'authorize');
+      res.once('finish', () => stages.push('http-' + res.statusCode));
+    }
     if (!await handler(req, res)) res.writeHead(404).end();
   });
   const client = {clientId:'browser-return-fixture', redirectUris:[callback + '/callback']};
@@ -58,14 +70,15 @@ test('Chrome follows a consent form, return link and two distinct callback and a
   t.after(() => handler.close());
   const params = new URLSearchParams({client_id:client.clientId,redirect_uri:client.redirectUris[0],response_type:'code',
     scope:'jh.station.status',state,code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')});
+  authorizePath = '/station/oauth/authorize?' + params;
   const profile = await mkdtemp(join(tmpdir(),'jh-browser-return-'));
   const chrome = spawn(process.env.CHROME_BIN || 'google-chrome', ['--headless=new','--no-sandbox','--disable-gpu',
     '--disable-background-networking','--disable-component-update','--no-first-run','--disable-dev-shm-usage',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost','--user-data-dir=' + profile,station + '/station/oauth/authorize?' + params],
+    '--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost','--user-data-dir=' + profile,app + '/connect'],
     {stdio:'ignore'});
   chrome.on('error', finished.reject);
   chrome.once('exit', () => finished.reject(new Error('Chrome exited before navigation completed')));
-  const timer = setTimeout(() => finished.reject(new Error('Browser did not reach the final loopback app')), 22_000);
+  const timer = setTimeout(() => finished.reject(new Error('Browser did not return; reached ' + (stages.join(', ') || 'no local server'))), 22_000);
   try {
     await finished.promise;
     assert.equal(received.get('state'),state);
