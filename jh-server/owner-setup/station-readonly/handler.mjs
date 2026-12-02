@@ -186,40 +186,76 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
     console.info('JH_STATION_CONSENT_FIELDS', issues.join(','));
   }
 
-  function redirectDecision(transaction, res, result) {
+  const lastLinkEvent = new Map();
+  function recordLinkEvent(event) {
+    const now = clock();
+    if (now < (lastLinkEvent.get(event) ?? -Infinity) + 5_000) return;
+    lastLinkEvent.set(event, now);
+    // Fixed event names only. Never record callback addresses, state, credentials or token material.
+    console.info('JH_STATION_PERSONAL_LINK', event);
+  }
+
+  function redirectDecision(transaction, req, res, result) {
     const callback = new URL(transaction.redirectUri);
     for (const [key, value] of Object.entries(result)) callback.searchParams.set(key, value);
     callback.searchParams.set('iss', issuer);
     if (transaction.state !== null) callback.searchParams.set('state', transaction.state);
-    res.writeHead(302, {Location: callback.href});
-    res.end();
+    const personal = connectedApp && transaction.clientId === connectedApp.clientId;
+    const browserNavigation = req.headers['sec-fetch-mode'] === 'navigate' ||
+      (req.headers.accept ?? '').split(',').some(part => part.trim().toLowerCase() === 'text/html');
+    if (!personal || !browserNavigation) {
+      res.writeHead(302, {Location: callback.href});
+      return res.end();
+    }
+    // Finish the same-origin form POST. The new document returns to the exact registered callback
+    // by an ordinary GET so further Google redirects are not part of the consent form submission.
+    const nonce = randomBytes(24).toString('base64');
+    const link = callback.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const heading = result.code ? 'JH 상태 조회를 허용했습니다' : 'JH 연결을 취소했습니다';
+    res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Referrer-Policy':'no-referrer',
+      'Cache-Control':'no-store', 'X-Frame-Options':'DENY',
+      'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'nonce-" + nonce + "'"});
+    res.end('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+      + '<title>Gemini로 돌아가기</title><main><h1>' + heading + '</h1>'
+      + '<p>Google로 이동합니다. 이 화면에 머물면 아래 링크를 눌러주세요.</p>'
+      + '<p><a id="return-link" rel="noreferrer" href="' + link + '">Gemini로 돌아가기</a></p></main>'
+      + '<script nonce="' + nonce + '">location.replace(document.getElementById("return-link").href);</script></html>');
+    recordLinkEvent(result.code ? 'returnPageSent' : 'cancelPageSent');
   }
 
-  function grantApproved(transaction, res) {
+  function grantApproved(transaction, req, res) {
     if (closed) return json(res, 503, {error: 'temporarily_unavailable'});
     const code = codes.create(transaction, CODE_SECONDS);
     if (!code) return json(res, 503, {error: 'temporarily_unavailable'});
-    redirectDecision(transaction, res, {code});
+    redirectDecision(transaction, req, res, {code});
   }
 
   async function exchange(req, res) {
     const form = await readForm(req);
     if (!form) return json(res, 400, {error: 'invalid_request'});
     if (single(form, 'grant_type') !== 'authorization_code') return json(res, 400, {error: 'unsupported_grant_type'});
-    const client = tokenClient(form, req.headers.authorization, connectedApp);
-    if (!client) return json(res, 400, {error: 'invalid_client'});
     const code = single(form, 'code');
     const stored = codes.get(code);
+    const personalCode = connectedApp && stored?.clientId === connectedApp.clientId;
+    if (personalCode) recordLinkEvent('codePresented');
+    const client = tokenClient(form, req.headers.authorization, connectedApp);
+    if (!client) {
+      if (personalCode) recordLinkEvent('clientRejected');
+      return json(res, 400, {error: 'invalid_client'});
+    }
     const verifier = single(form, 'code_verifier');
     if (!stored || stored.clientId !== client.clientId || stored.redirectUri !== single(form, 'redirect_uri') ||
         !audienceMatches(form, stored.resource, client) || (form.has('scope') && single(form, 'scope') !== stored.scope) ||
         !verifierPattern.test(verifier ?? '') || !timingSafeEqual(Buffer.from(digest(verifier)), Buffer.from(stored.codeChallenge))) {
+      if (connectedApp && client.clientId === connectedApp.clientId) recordLinkEvent(stored ? 'grantRejected' : 'codeUnavailable');
       return json(res, 400, {error: 'invalid_grant'});
     }
     // There is no yield between the lookup, issuance and removal.
     const token = accessTokens.create({clientId: stored.clientId, resource, scope: stored.scope}, ACCESS_SECONDS);
     if (!token) return json(res, 503, {error: 'temporarily_unavailable'});
     codes.remove(code);
+    if (personalCode) recordLinkEvent('tokenIssued');
     return json(res, 200, {access_token: token, token_type: 'Bearer', scope: stored.scope, expires_in: ACCESS_SECONDS});
   }
 
@@ -254,8 +290,8 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
         }
       } else if (path === CONSENT) {
         if (req.method !== 'POST') method(res, 'POST');
-        else await ownerGate.finish(req, res, approved => grantApproved(approved, res),
-          denied => redirectDecision(denied, res, {error: 'access_denied'}));
+        else await ownerGate.finish(req, res, approved => grantApproved(approved, req, res),
+          denied => redirectDecision(denied, req, res, {error: 'access_denied'}));
       } else if (path === TOKEN) {
         if (req.method !== 'POST') method(res, 'POST');
         else await exchange(req, res);
@@ -273,7 +309,10 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
           } else if (browserOrigin && browserOrigin !== origin &&
               (token.clientId === STATION_CLIENT_ID ? googleOrigin : !googleOrigin)) json(res, 403, {error:'invalid_origin'});
           else if (req.method !== 'POST') method(res, 'POST');
-          else await handleStatusMcp(req, res, readStatus);
+          else {
+            const report = connectedApp && token.clientId === connectedApp.clientId ? recordLinkEvent : undefined;
+            await handleStatusMcp(req, res, readStatus, report);
+          }
         }
       } else json(res, 404, {error: 'not_found'});
     } catch {

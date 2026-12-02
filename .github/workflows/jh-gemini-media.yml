@@ -40,6 +40,7 @@ jobs:
           node-version: '22'
       - name: Install existing dependencies without lifecycle scripts
         run: |
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           npm install --prefix jh-server --ignore-scripts --no-audit --no-fund --package-lock=false
           npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
           npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
