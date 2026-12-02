@@ -276,3 +276,26 @@ test('opaque OAuth state has a bounded per-client length and rejects duplicate o
   assert.equal(stationStateIssue(personal, 'line\nbreak'), 'stateFormat');
   assert.equal(stationStateIssue(personal, null), null);
 });
+
+test('personal consent returns an exact, usable callback link on browser navigation with no referrer', async t => {
+  const app = {clientId:'test-browser-link', redirectUris:[consoleCallback]};
+  const f = await fixture(t, undefined, app, 'none');
+  await f.begin();
+  f.state.ownerApproved = true;
+  const response = await fetch(f.origin + '/station/oauth/consent', {
+    method: 'POST', headers: {Accept: 'text/html'}, redirect: 'manual'
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const html = await response.text();
+  const nonce = html.match(/<script nonce="([^"]+)">/)?.[1];
+  assert.ok(nonce && response.headers.get('content-security-policy').includes("'nonce-" + nonce + "'"));
+  const href = html.match(/id="return-link"[^>]+href="([^"]+)"/)?.[1];
+  assert.ok(href && href.includes('&amp;'));
+  const target = new URL(href.replaceAll('&amp;', '&'));
+  assert.equal(target.origin + target.pathname, consoleCallback);
+  assert.equal(target.searchParams.get('state'), f.provider.state());
+  assert.equal(await auth(f.provider, {...f.options, authorizationCode:target.searchParams.get('code')}), 'AUTHORIZED');
+  assert.equal(f.state.tokens.scope, scope);
+});

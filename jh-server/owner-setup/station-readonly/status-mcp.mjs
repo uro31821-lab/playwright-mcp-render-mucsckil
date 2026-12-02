@@ -18,18 +18,22 @@ async function readPublicStatus(readStatus) {
   throw new McpError(ErrorCode.InternalError, 'Station status is unavailable.');
 }
 
-export async function handleStatusMcp(req, res, readStatus) {
+export async function handleStatusMcp(req, res, readStatus, report) {
   const server = new Server({name: 'jh-station-readonly', version: '1.0.0'}, {capabilities: {tools: {}}});
-  server.setRequestHandler(ListToolsRequestSchema, () => ({tools: [{
-    name: STATUS_TOOL, description: 'Read Gemini feature status on this station.',
-    annotations: {readOnlyHint: true, openWorldHint: false},
-    inputSchema: {type: 'object', properties: {}, additionalProperties: false}
-  }]}));
+  server.setRequestHandler(ListToolsRequestSchema, () => {
+    report?.('toolsListed');
+    return {tools: [{
+      name: STATUS_TOOL, description: 'Read Gemini feature status on this station.',
+      annotations: {readOnlyHint: true, openWorldHint: false},
+      inputSchema: {type: 'object', properties: {}, additionalProperties: false}
+    }]};
+  });
   server.setRequestHandler(CallToolRequestSchema, async ({params}) => {
     if (params.name !== STATUS_TOOL || Object.keys(params.arguments ?? {}).length !== 0) {
       throw new McpError(ErrorCode.InvalidParams, 'Expected the station status tool with empty arguments.');
     }
     const result = await readPublicStatus(readStatus);
+    report?.('statusRead');
     return {content: [{type: 'text', text: JSON.stringify(result)}]};
   });
   const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
