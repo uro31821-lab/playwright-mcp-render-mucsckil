@@ -31,6 +31,14 @@ async function checkStation(base, config) {
   const resource = '/station/mcp';
   const authorize = '/station/oauth/authorize';
   const token = '/station/oauth/token';
+  const proof = await fetch(base + '/.well-known/google-connected-apps', {redirect: 'error'});
+  if (stationEnabled && process.env.JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON) {
+    assert.equal(proof.status, 200);
+    assert.deepEqual(await proof.json(), {verification_tokens: ['public-host-fixture']});
+  } else {
+    assert.equal(proof.status, 404);
+    await proof.body?.cancel();
+  }
   if (!stationEnabled) {
     for (const route of [metadata, asMetadata, resource, authorize, token]) {
       const response = await fetch(base + route, {redirect: 'error'});
@@ -61,8 +69,16 @@ async function checkStation(base, config) {
   assert.deepEqual(issuerDoc.code_challenge_methods_supported, ['S256']);
   assert.deepEqual(issuerDoc.scopes_supported, [scope]);
 
-  const clientId = 'https://antigravity.google/oauth/client-metadata.json';
-  const redirectUri = 'https://antigravity.google/oauth-callback';
+  const app = process.env.JH_STATION_GOOGLE_CONNECTED_APP_JSON ?
+    JSON.parse(process.env.JH_STATION_GOOGLE_CONNECTED_APP_JSON) : null;
+  const clientSecret = app?.clientSecretSource === 'environment' ? process.env.JH_STATION_GEMINI_CLIENT_SECRET : app?.clientSecret;
+  const clientId = app?.clientId ?? 'https://antigravity.google/oauth/client-metadata.json';
+  const redirectUri = app?.redirectUris[0] ?? 'https://antigravity.google/oauth-callback';
+  const nested = await fetch(base + '/station/.well-known/oauth-authorization-server', {redirect:'error'});
+  if (app) {
+    assert.equal(nested.status,200);
+    assert.deepEqual(await nested.json(),issuerDoc);
+  } else assert.equal(nested.status,404);
   const verifier = randomBytes(32).toString('base64url');
   const state = randomBytes(32).toString('hex');
   const authorizeParams = new URLSearchParams({response_type: 'code', client_id: clientId,
@@ -74,6 +90,7 @@ async function checkStation(base, config) {
     const cookie = screen.headers.getSetCookie().find(header => header.startsWith('__Host-jh_station_consent='));
     assert(cookie, 'owner consent must establish the secure nonce-bound cookie');
     const html = await screen.text();
+    assert.ok(html.includes((app ? 'Gemini' : 'Antigravity') + '에서 JH 연결 상태를 조회할까요?'));
     const nonce = html.match(/\bdata-nonce="([a-f0-9]{64})"/)?.[1];
     const csrf = html.match(/\bname="csrf"\s+value="([a-f0-9]{64})"/)?.[1];
     assert(nonce && csrf, 'the owner form must render the nonce and CSRF fields');
@@ -129,7 +146,7 @@ async function checkStation(base, config) {
   await approved.body?.cancel();
   const exchanged = await fetch(base + token, {method: 'POST', redirect: 'error',
     body: new URLSearchParams({grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
-      code, code_verifier: verifier, resource: resourceDoc.resource})});
+      code, code_verifier: verifier, resource: resourceDoc.resource, ...(clientSecret ? {client_secret:clientSecret} : {})})});
   assert.equal(exchanged.status, 200);
   const grant = await exchanged.json();
   assert.equal(grant.scope, scope);
@@ -340,11 +357,23 @@ const cases = [
   {name: 'default OFF', env: {}, analysis: false, generation: false},
   {name: 'analysis ON, generation OFF', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '0'}, analysis: true, generation: false},
   {name: 'station-only without media operator, provision, API key or Gemini tools', env: {
-    JH_STATION_STATUS_OAUTH: '1'
+    JH_STATION_STATUS_OAUTH: '1',
+    JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON: '{"verification_tokens":["public-host-fixture"]}'
   }, analysis: false, generation: false, station: true},
   {name: 'opted-in station owner consent and read-only OAuth status', env: {
     JH_GEMINI_ANALYSIS_ENABLED: '1', JH_STATION_STATUS_OAUTH: '1'
   }, analysis: true, generation: false, station: true},
+  {name: 'private Connected Console profile, owner approval, read-only tool list and one status call', env: {
+    JH_STATION_STATUS_OAUTH:'1', JH_STATION_GOOGLE_CONNECTED_APP_JSON:JSON.stringify({
+      clientId:'jh-private-host-fixture',clientSecret:'local-fixture-value',
+      redirectUris:['https://oauth-redirect-sandbox.googleusercontent.com/r/local-test-fixture']})
+  }, analysis:false,generation:false,station:true},
+  {name: 'personal Gemini profile with a separately stored secret can read status', env: {
+    JH_STATION_STATUS_OAUTH: '1', JH_STATION_GEMINI_CLIENT_SECRET: 'private-test-fixture',
+    JH_STATION_GOOGLE_CONNECTED_APP_JSON: JSON.stringify({
+      clientId: 'personal-host-fixture', clientSecretSource: 'environment',
+      redirectUris: ['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture']})
+  }, analysis:false, generation:false, station:true},
   {name: 'generation ON, analysis OFF; pending approval parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '0', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'pending-approval'}, analysis: false, generation: true},
   {name: 'both ON; followup parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'followup'}, analysis: true, generation: true},
   {name: 'both ON; complete audio-camera-peer parent', env: {

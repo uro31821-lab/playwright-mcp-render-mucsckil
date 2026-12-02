@@ -1,10 +1,55 @@
-import {randomBytes} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 
 export const STATION_CLIENT_ID = 'https://antigravity.google/oauth/client-metadata.json';
 export const STATION_REDIRECT_URI = 'https://antigravity.google/oauth-callback';
 export const STATION_SCOPE = 'jh.station.status';
 export const STATION_RESOURCE_PATH = '/station/mcp';
+
+const antigravity = Object.freeze({clientId:STATION_CLIENT_ID,
+  redirectUris:Object.freeze([STATION_REDIRECT_URI]), label:'Antigravity'});
+const googleRedirectHosts = new Set(['oauth-redirect.googleusercontent.com',
+  'oauth-redirect-sandbox.googleusercontent.com','oauth-redirect-test.googleusercontent.com']);
+
+function googleRedirect(raw) {
+  try {
+    if (typeof raw !== 'string' || raw.length > 2048 || /[\s*]/.test(raw)) return false;
+    const u = new URL(raw);
+    return u.href === raw && u.protocol === 'https:' && googleRedirectHosts.has(u.hostname) &&
+      !u.port && !u.username && !u.password && !u.hash && /^\/(?:a|r)\/.+/.test(u.pathname) &&
+      !['state', 'code', 'error', 'iss'].some(key => u.searchParams.has(key));
+  } catch { return false; }
+}
+
+// Exact application callbacks come from the private Console. Only the reviewed
+// Google callback hosts are eligible; a wildcard supplied by an operator is not a callback.
+export function parseConnectedApp(raw, ownerLoginClientId, environmentSecret) {
+  if (typeof raw !== 'string' || raw.length > 20000) return null;
+  try {
+    const config = JSON.parse(raw);
+    if (!config || Array.isArray(config) ||
+        Object.keys(config).some(k => !['clientId','redirectUris','clientSecret','clientSecretSource'].includes(k)) ||
+        typeof config.clientId !== 'string' || !/^[\x21-\x7e]{1,255}$/.test(config.clientId) ||
+        config.clientId === STATION_CLIENT_ID || config.clientId === ownerLoginClientId ||
+        !Array.isArray(config.redirectUris) || !config.redirectUris.length || config.redirectUris.length > 12 ||
+        new Set(config.redirectUris).size !== config.redirectUris.length ||
+        !config.redirectUris.every(googleRedirect)) return null;
+    let secret = config.clientSecret;
+    if (Object.hasOwn(config, 'clientSecretSource')) {
+      if (config.clientSecretSource !== 'environment' || Object.hasOwn(config, 'clientSecret')) return null;
+      secret = environmentSecret;
+    }
+    const confidential = Object.hasOwn(config, 'clientSecret') || Object.hasOwn(config, 'clientSecretSource');
+    if (confidential && (typeof secret !== 'string' || !/^[\x21-\x7e]{1,1024}$/.test(secret))) return null;
+    return Object.freeze({clientId: config.clientId, redirectUris:Object.freeze([...config.redirectUris]),
+      label:'Gemini', secretDigest: confidential ? createHash('sha256').update(secret).digest('base64url') : null});
+  } catch { return null; }
+}
+
+export function stationClient(id, connectedApp) {
+  if (id === STATION_CLIENT_ID) return antigravity;
+  return connectedApp && id === connectedApp.clientId ? connectedApp : null;
+}
 
 const cookieName = '__Host-jh_station_consent';
 const cookieOptions = '; Path=/; Secure; HttpOnly; SameSite=Lax';
@@ -18,11 +63,11 @@ function message(res, status, text) {
   res.writeHead(status, {...noStore, 'Content-Type':'text/plain; charset=utf-8'}).end(text);
 }
 
-function consentPage(googleWebClientId, nonce, csrf, scriptNonce) {
+function consentPage(label, googleWebClientId, nonce, csrf, scriptNonce) {
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>JH 상태 조회 허용</title></head>
-<body><main><h1>Antigravity에서 JH 연결 상태를 조회할까요?</h1>
-<p>허용하면 Antigravity에서 Gemini 분석·생성 기능의 설정 상태를 확인할 수 있습니다. 이 연결에는 파일 열기, 분석 실행, 이미지 생성, 결제 권한이 없습니다.</p>
+<body><main><h1>${label}에서 JH 연결 상태를 조회할까요?</h1>
+<p>허용하면 ${label}에서 Gemini 분석·생성 기능의 설정 상태를 확인할 수 있습니다. 이 연결에는 파일 열기, 분석 실행, 이미지 생성, 결제 권한이 없습니다.</p>
 <p>등록된 소유자 계정으로 로그인한 다음, 아래에서 허용 여부를 선택하세요.</p>
 <div id="g_id_onload" data-client_id="${googleWebClientId}" data-nonce="${nonce}" data-callback="jhStationIdentity" data-auto_prompt="false"></div>
 <div class="g_id_signin" data-type="standard"></div>
@@ -65,7 +110,7 @@ async function consentForm(req) {
 // This factory takes server-owned, already provisioned identity configuration. It
 // never enrolls an account. oauthClient is the Google library adapter, not a
 // successful identity decision. A web credential must pass GoogleOwnerVerifier.
-export function createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, oauthClient, clock = Date.now}) {
+export function createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, oauthClient, connectedApp, clock = Date.now}) {
   const origin = new URL(serverOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== serverOrigin) throw new Error('station_origin_invalid');
   const verifier = new GoogleOwnerVerifier({clientId:googleWebClientId, allowedSubjects:[ownerSubject],
@@ -77,7 +122,8 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
   function begin(req, res, transaction) {
     if (closed) return message(res, 503, '상태 조회 연결이 종료되었습니다.');
     const {clientId, redirectUri, resource, scope, codeChallenge, state} = transaction;
-    if (req.method !== 'GET' || clientId !== STATION_CLIENT_ID || redirectUri !== STATION_REDIRECT_URI ||
+    const client = stationClient(clientId, connectedApp);
+    if (req.method !== 'GET' || !client?.redirectUris.includes(redirectUri) ||
         resource !== serverOrigin + STATION_RESOURCE_PATH || scope !== STATION_SCOPE ||
         typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) ||
         (state !== null && (typeof state !== 'string' || state.length > 2048))) {
@@ -91,13 +137,14 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
     const session = random(), nonce = random(), csrf = random(), scriptNonce = random();
     pending.set(session, {nonce, csrf, expires:now + lifetimeMs,
       transaction:Object.freeze({clientId, redirectUri, resource, scope, codeChallenge, state})});
-    const policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + STATION_REDIRECT_URI +
+    const cspCallback = clientId === STATION_CLIENT_ID ? STATION_REDIRECT_URI : new URL(redirectUri).origin;
+    const policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + cspCallback +
       "; script-src 'nonce-" + scriptNonce + "' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; " +
       "connect-src https://accounts.google.com/gsi/; style-src https://accounts.google.com/gsi/style 'unsafe-inline'; img-src data: https://accounts.google.com";
     res.writeHead(200, {...noStore, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':policy,
       'Cross-Origin-Opener-Policy':'same-origin-allow-popups',
       'Set-Cookie':cookieName + '=' + session + cookieOptions + '; Max-Age=' + lifetimeMs / 1000})
-      .end(consentPage(googleWebClientId, nonce, csrf, scriptNonce));
+      .end(consentPage(client.label, googleWebClientId, nonce, csrf, scriptNonce));
   }
 
   async function finish(req, res, onApproved, onDenied) {

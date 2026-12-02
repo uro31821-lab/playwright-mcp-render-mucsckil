@@ -287,6 +287,10 @@ The examples below describe integration behavior for the existing callers. They 
 4. Submit once within the current request's authorization. Extra variants, retries or regenerations require a new explicit user request with a new reviewed plan; do not infer permission from dissatisfaction alone.
 5. Retrieve the existing result. State file availability and verification level separately. No automatic posting, external messaging, or public sharing is included.
 
+## Google Connected Console domain verification
+
+On the existing STATION status host, set `JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON` to the contents of the public `google-connected-apps.json` downloaded for this domain from Google Connected Console. After a reviewed restart, the exact path `/.well-known/google-connected-apps` serves the configured `verification_tokens` array as JSON. The file is public, so use only the dedicated verification document. Clear the setting and restart to remove the proof. OAuth credentials and permitted clients are configured separately. [Google's domain verification steps](https://developers.google.com/connected-apps/gpc/perform-the-steps)
+
 ## Validation and operational activation
 
 From the repository root, run the focused local tests with the runtime required by the existing owner store, including support for `node:sqlite`:
@@ -328,3 +332,24 @@ Use the service's graceful close path before closing the owner store. Preserve i
 - [Gemini API billing](https://aistudio.google.com/docs/billing)
 
 Provider contracts and prices can change. Review their current official documentation and the actual operator account before enabling use; do not infer readiness from this runbook alone.
+
+### Private Gemini read-only OAuth (owner-operated development)
+
+The existing `/station/mcp` resource can also serve a privately pre-registered client. The station host must be enabled with `JH_STATION_STATUS_OAUTH=1`. Until the operator supplies the dedicated registration, only Antigravity can authorize. The public Google domain verification file remains separately configured.
+
+For the separate Connected Console registration path, select **User-delegated (Authorization Code) → Pre-registered**. The JH OAuth operator supplies a dedicated static client ID and, for a confidential registration, the matching secret. Google Connected Console shows the exact redirect URIs for the selected app. Use only these literal URIs. Do not use the Antigravity client ID, the Google sign-in web client ID, or an app name as the client ID.
+
+The operator's private runtime configuration `JH_STATION_GOOGLE_CONNECTED_APP_JSON` is one JSON object with the string `clientId`, a nonempty `redirectUris` array and optionally a string `clientSecret`. If omitted, the secret must be omitted from both ends. For Basic authentication, URI-unreserved characters are the most portable choice for the operator-issued ID and secret. Missing or invalid configuration disables the additional client. Keep operator configuration outside the repository. The issuer is `/station`, the user authorization and token endpoints are `/station/oauth/authorize` and `/station/oauth/token`. When enabled, both the standard path `/.well-known/oauth-authorization-server/station` and Google's issuer-relative path `/station/.well-known/oauth-authorization-server` return the same discovery document.
+
+For a personal Gemini connection, copy the exact redirect URI shown in Gemini. To keep the secret separately copyable in Render, set `clientSecretSource` to `"environment"` in the registration JSON and put the secret alone in `JH_STATION_GEMINI_CLIENT_SECRET`. This profile requires a nonempty secret and rejects conflicting inline and environment sources.
+
+The owner consents to `jh.station.status` using the existing owner identity check and S256 PKCE. The pre-registered registration is bound to this one resource even if an account-linking request omits the resource parameter. An explicit resource must match the station. A confidential client uses Basic or form-post authentication at token exchange. The resource exposes only `jh_gemini_media_status`. Access tokens expire after 15 minutes; this initial read-only flow does not issue refresh tokens. Future live Console acceptance, account eligibility, tool sync, the general Gemini web/mobile call and longer session continuity each require their own observation.
+
+[Google private app registration](https://developers.google.com/connected-apps/gpc/perform-the-steps) · [Google OAuth requirements and discovery](https://developers.google.com/connected-apps/mcp/oauth)
+
+
+For a personal custom MCP app, Gemini Apps Developer Mode also documents direct HTTPS entry through **+ Create new → Additional settings → Show more** before Console registration. In regular Gemini web, **Connected Apps → Custom apps** can show **Advanced features** for a server without dynamic registration. The pre-registered ID/secret, S256 code flow and status-only scope can be reused when the live surface uses the same contract. These instructions do not publish the exact private callback for this user's direct connection. Confirm its actual URI from the relevant Google setup flow before configuring it. A Console app's URI and a developer-mode preview are separate evidence from a general Gemini chat.
+
+Google's personal custom-app help currently lists a personal account, age 18+, presence in the US, History enabled, and English availability. Availability on the owner's Korean account, the actual callback, web/mobile use, Samsung glasses and access to the 41 assistants remain unverified.
+
+[Direct developer-mode setup](https://developers.google.com/connected-apps/mcp/dev-mode/usage) · [Personal custom apps and availability](https://support.google.com/gemini/answer/17209137?hl=en)
