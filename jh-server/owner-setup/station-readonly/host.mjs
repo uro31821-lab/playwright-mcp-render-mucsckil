@@ -15,7 +15,14 @@ export function installStationStatusHost(config, clock) {
   const rawApp = process.env.JH_STATION_GOOGLE_CONNECTED_APP_JSON;
   const connectedApp = parseConnectedApp(rawApp, googleWebClientId, process.env.JH_STATION_GEMINI_CLIENT_SECRET);
   if (rawApp && !connectedApp) process.emitWarning('Private Gemini station connection configuration is invalid and was disabled.');
-  const ownerGate = createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, connectedApp, clock});
-  return createStationReadonlyHandler({origin: serverOrigin, ownerGate, readStatus, connectedApp, clock,
+  const configForGate = {serverOrigin, googleWebClientId, ownerSubject, connectedApp, clock};
+  const ownerGate = createStationOwnerConsent(configForGate);
+  const status = createStationReadonlyHandler({origin: serverOrigin, ownerGate, readStatus, connectedApp, clock,
     googleDomainProofJson: process.env.JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON});
+  if (!connectedApp?.secretDigest) return status;
+  const revenue = createStationReadonlyHandler({origin: serverOrigin, connectedApp, readStatus, clock, revenue: true,
+    ownerGate: createStationOwnerConsent({...configForGate, revenue: true})});
+  const handle = async (req, res) => await revenue(req, res) || status(req, res);
+  handle.close = () => { revenue.close(); status.close(); };
+  return handle;
 }
