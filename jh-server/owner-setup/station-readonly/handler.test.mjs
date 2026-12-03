@@ -6,6 +6,8 @@ import {auth} from '@modelcontextprotocol/sdk/client/auth.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {createStationReadonlyHandler} from './handler.mjs';
+import {createMediaMcpHandler} from './media-mcp.mjs';
+import {MEDIA_BASE, MEDIA_SCOPE} from './media-permission.mjs';
 import {parseConnectedApp, stationStateIssue} from '../gemini-media/station-owner-consent.mjs';
 
 const clientId = 'https://antigravity.google/oauth/client-metadata.json';
@@ -13,7 +15,7 @@ const redirectUri = 'https://antigravity.google/oauth-callback';
 const scope = 'jh.station.status';
 const safe = {ok: true, features: {analysis: {enabled: true}, generation: {enabled: false}}, hardBillingCapGuaranteed: false};
 
-async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, hostApp = app) {
+async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, hostApp = app, mediaHandler = null) {
   const activeId = app?.clientId ?? clientId;
   const activeRedirect = selectedCallback ?? app?.redirectUris[0] ?? redirectUri;
   let handler;
@@ -23,7 +25,8 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const resource = origin + '/station/mcp';
+  const prefix = mediaHandler ? MEDIA_BASE : '/station';
+  const resource = origin + prefix + '/mcp';
   const state = {now: 100_000, calls: 0, ownerApproved: false, status: {...safe, privateDiagnostics: 'omitted'}};
   let opened;
   const gate = {
@@ -35,7 +38,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
       approve(transaction);
     }
   };
-  handler = createStationReadonlyHandler({origin, ownerGate: gate, googleDomainProofJson, connectedApp:parseConnectedApp(JSON.stringify(hostApp)), clock: () => state.now, readStatus: () => {
+  handler = createStationReadonlyHandler({origin, mediaHandler, ownerGate: gate, googleDomainProofJson, connectedApp:parseConnectedApp(JSON.stringify(hostApp)), clock: () => state.now, readStatus: () => {
     state.calls++;
     return state.status;
   }});
@@ -54,7 +57,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
   const options = {serverUrl: resource};
   async function begin(omitResource = false) {
     assert.equal(await auth(provider, options), 'REDIRECT');
-    assert.equal(state.authorizeUrl.pathname, '/station/oauth/authorize');
+    assert.equal(state.authorizeUrl.pathname, prefix + '/oauth/authorize');
     assert.equal(state.authorizeUrl.searchParams.get('resource'), resource);
     const authorize = new URL(state.authorizeUrl);
     if (omitResource) authorize.searchParams.delete('resource');
@@ -62,7 +65,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
     assert.equal(prompt.status, 200);
   }
   async function consent() {
-    return fetch(origin + '/station/oauth/consent', {method: 'POST', redirect: 'manual'});
+    return fetch(origin + prefix + '/oauth/consent', {method: 'POST', redirect: 'manual'});
   }
   async function approved(omitResource = false) {
     await begin(omitResource);
@@ -72,7 +75,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
     const url = new URL(response.headers.get('location'));
     assert.equal(url.origin + url.pathname, new URL(activeRedirect).origin + new URL(activeRedirect).pathname);
     assert.equal(url.searchParams.get('state'), provider.state());
-    assert.equal(url.searchParams.get('iss'), origin + '/station');
+    assert.equal(url.searchParams.get('iss'), origin + prefix);
     return url.searchParams.get('code');
   }
   const exchange = (code, extra = {}) => fetch(origin + '/station/oauth/token', {method: 'POST',
@@ -298,4 +301,38 @@ test('personal consent returns an exact, usable callback link on browser navigat
   assert.equal(target.searchParams.get('state'), f.provider.state());
   assert.equal(await auth(f.provider, {...f.options, authorizationCode:target.searchParams.get('code')}), 'AUTHORIZED');
   assert.equal(f.state.tokens.scope, scope);
+});
+
+test('Gemini media consent is separate; both assistants quote through MCP and the legacy token cannot call either', async t => {
+  const app = {clientId:'personal-media-fixture', redirectUris:[consoleCallback], clientSecret:'fixture-secret'};
+  const quotes = [];
+  const service = {preview(request) { quotes.push(request); return {ok:true, kind:request.kind, paidRequestSent:false}; }};
+  const media = createMediaMcpHandler(service, {JH_GEMINI_ANALYSIS_ENABLED:'1', JH_GEMINI_GENERATION_ENABLED:'1'});
+  const f = await fixture(t, undefined, app, 'client_secret_post', consoleCallback, app, media);
+  const legacy = await fixture(t, undefined, app, 'client_secret_post', consoleCallback, app);
+  const code = await f.approved(true);
+  assert.equal(await auth(f.provider, {...f.options, authorizationCode:code}), 'AUTHORIZED');
+  assert.equal(f.state.tokens.scope, MEDIA_SCOPE);
+  const oldCode = await legacy.approved(true);
+  assert.equal(await auth(legacy.provider, {...legacy.options, authorizationCode:oldCode}), 'AUTHORIZED');
+  for (const [endpoint, otherToken] of [[f,legacy.state.tokens],[legacy,f.state.tokens]]) {
+    const denied = await fetch(endpoint.resource, {method:'POST',headers:{Authorization:'Bearer ' + otherToken.access_token}});
+    assert.equal(denied.status,401);
+  }
+  const client = new Client({name:'gemini-media-fixture', version:'1.0'});
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(f.resource), {
+    requestInit:{headers:{Authorization:'Bearer ' + f.state.tokens.access_token}}
+  }));
+  const names = (await client.listTools()).tools.map(tool => tool.name).sort();
+  assert.deepEqual(names, ['cancel','preview','result','status','submit'].map(x=>'jh_gemini_media_'+x));
+  const cases = [
+    {kind:'analysis',taskRef:'test-video',requestId:'fixture-analysis',sourceUrl:'https://www.youtube.com/watch?v=HajzDPwzCxc',startSeconds:20,endSeconds:30,userRequest:'이 구간 조명을 분석해줘',prompt:'조명의 위치'},
+    {kind:'generation',taskRef:'test-photo',requestId:'fixture-generation',durationSeconds:5,userRequest:'제주 파도 5초 영상 만들어 줘',prompt:'제주 파도'}
+  ];
+  for (const request of cases) {
+    const reply = await client.callTool({name:'jh_gemini_media_preview', arguments:{request}});
+    assert.deepEqual(JSON.parse(reply.content[0].text), {ok:true,kind:request.kind,paidRequestSent:false});
+  }
+  assert.deepEqual(quotes,cases);
 });

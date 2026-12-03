@@ -15,7 +15,7 @@ export function installGeminiMediaStore56(resources,stationOwnerConfig){
   if(jhGeminiMediaService56 || jhStationStatusHandler56)throw Error('GEMINI_RUNTIME_ALREADY_INSTALLED');
   if(geminiMediaRequested(process.env))jhGeminiMediaService56=installGeminiMediaService(resources);
   if(stationOwnerConfig){
-    jhStationStatusHandler56=installStationStatusHost(stationOwnerConfig,resources.clock);
+    jhStationStatusHandler56=installStationStatusHost(stationOwnerConfig,resources.clock,jhGeminiMediaService56);
   }
   return !!(jhGeminiMediaService56 || jhStationStatusHandler56);
 }
