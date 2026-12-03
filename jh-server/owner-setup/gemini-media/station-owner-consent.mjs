@@ -1,4 +1,5 @@
 import {createHash, randomBytes} from 'node:crypto';
+import {REVENUE_BASE, REVENUE_SCOPE} from '../station-readonly/revenue-tool.mjs';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 
 export const STATION_CLIENT_ID = 'https://antigravity.google/oauth/client-metadata.json';
@@ -79,17 +80,22 @@ function message(res, status, text) {
   res.writeHead(status, {...noStore, 'Content-Type':'text/plain; charset=utf-8'}).end(text);
 }
 
-function consentPage(label, googleWebClientId, nonce, csrf, scriptNonce) {
+function consentPage(label, googleWebClientId, nonce, csrf, scriptNonce, revenue) {
+  const action = revenue ? '매출 계산 허용' : '상태 조회 허용';
+  const heading = revenue ? '매출비서로 월말 예상 매출을 계산할까요?' : 'JH 연결 상태를 조회할까요?';
+  const description = revenue
+    ? 'Gemini가 지정한 누적 매출, 근무일 수와 선택한 전년 금액을 JH 매출비서에 보내 일평균과 월말 예상 매출을 계산합니다. 환자 정보는 입력하지 마세요. 매출 장부를 조회하거나 수정하지 않습니다.'
+    : '허용하면 ' + label + '에서 Gemini 분석·생성 기능의 설정 상태를 확인할 수 있습니다. 이 연결에는 파일 열기, 분석 실행, 이미지 생성, 결제 권한이 없습니다.';
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>JH 상태 조회 허용</title></head>
-<body><main><h1>${label}에서 JH 연결 상태를 조회할까요?</h1>
-<p>허용하면 ${label}에서 Gemini 분석·생성 기능의 설정 상태를 확인할 수 있습니다. 이 연결에는 파일 열기, 분석 실행, 이미지 생성, 결제 권한이 없습니다.</p>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>JH ${action}</title></head>
+<body><main><h1>${label}에서 ${heading}</h1>
+<p>${description}</p>
 <p>등록된 소유자 계정으로 로그인한 다음, 아래에서 허용 여부를 선택하세요.</p>
 <div id="g_id_onload" data-client_id="${googleWebClientId}" data-nonce="${nonce}" data-callback="jhStationIdentity" data-auto_prompt="false"></div>
 <div class="g_id_signin" data-type="standard"></div>
-<form method="post" action="/station/oauth/consent">
+<form method="post" action="${revenue ? REVENUE_BASE : '/station'}/oauth/consent">
 <input type="hidden" name="csrf" value="${csrf}"><input id="identity" type="hidden" name="credential" value="">
-<p role="status" id="progress"></p><p><button id="allow" type="submit" name="decision" value="approve" disabled>상태 조회 허용</button>
+<p role="status" id="progress"></p><p><button id="allow" type="submit" name="decision" value="approve" disabled>${action}</button>
 <button type="submit" name="decision" value="deny">취소</button></p></form>
 <noscript>Google 소유자 확인을 사용하려면 브라우저에서 자바스크립트를 켜 주세요.</noscript>
 <script nonce="${scriptNonce}">const form=document.querySelector('form');
@@ -138,7 +144,7 @@ async function consentForm(req) {
 // This factory takes server-owned, already provisioned identity configuration. It
 // never enrolls an account. oauthClient is the Google library adapter, not a
 // successful identity decision. A web credential must pass GoogleOwnerVerifier.
-export function createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, oauthClient, connectedApp, clock = Date.now}) {
+export function createStationOwnerConsent({serverOrigin, googleWebClientId, ownerSubject, oauthClient, connectedApp, revenue = false, clock = Date.now}) {
   const origin = new URL(serverOrigin);
   if (origin.protocol !== 'https:' || origin.origin !== serverOrigin) throw new Error('station_origin_invalid');
   const verifier = new GoogleOwnerVerifier({clientId:googleWebClientId, allowedSubjects:[ownerSubject],
@@ -164,7 +170,9 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
     const {clientId, redirectUri, resource, scope, codeChallenge, state} = transaction;
     const client = stationClient(clientId, connectedApp);
     if (req.method !== 'GET' || !client?.redirectUris.includes(redirectUri) ||
-        resource !== serverOrigin + STATION_RESOURCE_PATH || scope !== STATION_SCOPE ||
+        (revenue && (!connectedApp || client !== connectedApp)) ||
+        resource !== serverOrigin + (revenue ? REVENUE_BASE + '/mcp' : STATION_RESOURCE_PATH) ||
+        scope !== (revenue ? REVENUE_SCOPE : STATION_SCOPE) ||
         typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) ||
         stationStateIssue(clientId, state)) {
       return message(res, 400, '상태 조회 요청을 확인할 수 없습니다.');
@@ -197,7 +205,7 @@ export function createStationOwnerConsent({serverOrigin, googleWebClientId, owne
     res.writeHead(200, {...noStore, 'Content-Type':'text/html; charset=utf-8', 'Content-Security-Policy':policy,
       'Cross-Origin-Opener-Policy':'same-origin-allow-popups',
       'Set-Cookie':setCookies})
-      .end(consentPage(client.label, googleWebClientId, nonce, csrf, scriptNonce));
+      .end(consentPage(client.label, googleWebClientId, nonce, csrf, scriptNonce, revenue));
   }
 
   async function finish(req, res, onApproved, onDenied) {
