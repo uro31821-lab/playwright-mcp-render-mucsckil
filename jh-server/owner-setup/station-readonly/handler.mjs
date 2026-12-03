@@ -2,14 +2,10 @@ import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {
   stationClient, stationStateIssue, STATION_CLIENT_ID, STATION_RESOURCE_PATH, STATION_SCOPE
 } from '../gemini-media/station-owner-consent.mjs';
-import {handleStatusMcp} from './status-mcp.mjs';
+import {handleStatusMcp, handleRevenueMcp} from './status-mcp.mjs';
+import {REVENUE_BASE, REVENUE_SCOPE} from './revenue-tool.mjs';
 
-const PRM = '/.well-known/oauth-protected-resource' + STATION_RESOURCE_PATH;
-const ASM = '/.well-known/oauth-authorization-server/station';
 const GOOGLE_DOMAIN_PROOF = '/.well-known/google-connected-apps';
-const AUTHORIZE = '/station/oauth/authorize';
-const TOKEN = '/station/oauth/token';
-const CONSENT = '/station/oauth/consent';
 const ACCESS_SECONDS = 900;
 const CODE_SECONDS = 60;
 const LIMIT = 256;
@@ -56,7 +52,7 @@ const requestIssues = Object.freeze({
   audience: '요청 대상 서버 주소(resource)가 등록 주소와 일치하지 않습니다.',
   response: '응답 방식(response_type)이 올바르지 않습니다.',
   scopeEmpty: '조회 권한(scope)이 비어 있습니다.',
-  scope: '요청 권한(scope)이 등록된 상태 조회 권한과 일치하지 않습니다.',
+  scope: '요청 권한(scope)이 이 연결에 등록된 권한과 일치하지 않습니다.',
   proofMissing: '보안 확인값(code_challenge)이 없습니다.',
   proofFormat: '보안 확인값(code_challenge)의 형식이 올바르지 않습니다.',
   method: '보안 확인 방식(code_challenge_method)이 S256으로 지정되지 않았습니다.',
@@ -64,17 +60,17 @@ const requestIssues = Object.freeze({
   stateFormat: '연결 상태값(state)의 형식이 올바르지 않습니다.'
 });
 
-function authorization(params, resource, connectedApp) {
+function authorization(params, resource, connectedApp, requiredScope) {
   const client = stationClient(single(params, 'client_id'), connectedApp);
   const redirectUri = single(params, 'redirect_uri');
-  if (!client?.redirectUris.includes(redirectUri)) return {issues: ['registration']};
+  if (!client?.redirectUris.includes(redirectUri) || (requiredScope === REVENUE_SCOPE && client !== connectedApp)) return {issues: ['registration']};
   const state = params.has('state') ? single(params, 'state') : null;
-  const scope = params.has('scope') ? single(params, 'scope') : STATION_SCOPE;
+  const scope = params.has('scope') ? single(params, 'scope') : requiredScope;
   const codeChallenge = single(params, 'code_challenge');
   const issues = [];
   if (!audienceMatches(params, resource, client)) issues.push('audience');
   if (single(params, 'response_type') !== 'code') issues.push('response');
-  if (scope !== STATION_SCOPE) issues.push(scope === '' ? 'scopeEmpty' : 'scope');
+  if (scope !== requiredScope) issues.push(scope === '' ? 'scopeEmpty' : 'scope');
   if (!challengePattern.test(codeChallenge ?? '')) issues.push(params.has('code_challenge') ? 'proofFormat' : 'proofMissing');
   if (single(params, 'code_challenge_method') !== 'S256') issues.push('method');
   const stateIssue = stationStateIssue(client.clientId, state);
@@ -165,14 +161,22 @@ function credentials(clock) {
   };
 }
 
-export function createStationReadonlyHandler({origin, ownerGate, readStatus, googleDomainProofJson, connectedApp, clock = Date.now}) {
+export function createStationReadonlyHandler({origin, ownerGate, readStatus, googleDomainProofJson, connectedApp, revenue = false, clock = Date.now}) {
   const base = new URL(origin);
   const loopback = base.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(base.hostname);
   if (base.origin !== origin || (!loopback && base.protocol !== 'https:') ||
       typeof ownerGate?.begin !== 'function' || typeof ownerGate?.finish !== 'function' ||
       typeof readStatus !== 'function' || typeof clock !== 'function') throw new Error('Invalid station configuration');
-  const issuer = origin + '/station';
-  const resource = origin + STATION_RESOURCE_PATH;
+  const prefix = revenue ? REVENUE_BASE : '/station';
+  const resourcePath = revenue ? prefix + '/mcp' : STATION_RESOURCE_PATH;
+  const requiredScope = revenue ? REVENUE_SCOPE : STATION_SCOPE;
+  const issuer = origin + prefix;
+  const resource = origin + resourcePath;
+  const PRM = '/.well-known/oauth-protected-resource' + resourcePath;
+  const ASM = '/.well-known/oauth-authorization-server' + prefix;
+  const AUTHORIZE = prefix + '/oauth/authorize';
+  const TOKEN = prefix + '/oauth/token';
+  const CONSENT = prefix + '/oauth/consent';
   const domainProof = publicGoogleDomainProof(googleDomainProofJson);
   const codes = credentials(clock);
   const accessTokens = credentials(clock);
@@ -212,7 +216,8 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
     const nonce = randomBytes(24).toString('base64');
     const link = callback.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
       .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    const heading = result.code ? 'JH 상태 조회를 허용했습니다' : 'JH 연결을 취소했습니다';
+    const grantedHeading = revenue ? 'JH 매출 계산을 허용했습니다' : 'JH 상태 조회를 허용했습니다';
+    const heading = result.code ? grantedHeading : 'JH 연결을 취소했습니다';
     res.writeHead(200, {'Content-Type':'text/html; charset=utf-8', 'Referrer-Policy':'no-referrer',
       'Cache-Control':'no-store', 'X-Frame-Options':'DENY',
       'Content-Security-Policy':"default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'nonce-" + nonce + "'"});
@@ -261,8 +266,8 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
 
   async function handle(req, res) {
     const path = req.url.split('?', 1)[0];
-    const issuerMetadata = path === ASM || (connectedApp && path === '/station/.well-known/oauth-authorization-server');
-    if (path !== PRM && path !== ASM && path !== GOOGLE_DOMAIN_PROOF && path !== '/station' && !path.startsWith('/station/')) return false;
+    const issuerMetadata = path === ASM || (connectedApp && path === prefix + '/.well-known/oauth-authorization-server');
+    if (path !== PRM && path !== ASM && (revenue || path !== GOOGLE_DOMAIN_PROOF) && path !== prefix && !path.startsWith(prefix + '/')) return false;
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -275,16 +280,16 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
       } else if (path === PRM || issuerMetadata) {
         if (req.method !== 'GET') method(res, 'GET');
         else if (path === PRM) json(res, 200, {resource, authorization_servers: [issuer],
-          scopes_supported: [STATION_SCOPE], bearer_methods_supported: ['header']});
+          scopes_supported: [requiredScope], bearer_methods_supported: ['header']});
         else json(res, 200, {issuer, authorization_endpoint: origin + AUTHORIZE, token_endpoint: origin + TOKEN,
-          response_types_supported: ['code'], grant_types_supported: ['authorization_code'], scopes_supported: [STATION_SCOPE],
+          response_types_supported: ['code'], grant_types_supported: ['authorization_code'], scopes_supported: [requiredScope],
           code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: connectedApp?.secretDigest ? ['none','client_secret_basic','client_secret_post'] : ['none'],
           client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true});
       } else if (path === AUTHORIZE) {
         if (req.method !== 'GET') method(res, 'GET');
         else {
           const params = new URL(req.url, origin).searchParams;
-          const result = authorization(params, resource, connectedApp);
+          const result = authorization(params, resource, connectedApp, requiredScope);
           if (result.issues) rejectAuthorization(req, res, result.issues, reportBrowserIssues);
           else await ownerGate.begin(req, res, result.transaction);
         }
@@ -295,7 +300,7 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
       } else if (path === TOKEN) {
         if (req.method !== 'POST') method(res, 'POST');
         else await exchange(req, res);
-      } else if (path === STATION_RESOURCE_PATH) {
+      } else if (path === resourcePath) {
         const browserOrigin = req.headers.origin;
         const googleOrigin = connectedApp && browserOrigin === 'https://gemini.google.com';
         if (browserOrigin && browserOrigin !== origin && browserOrigin !== new URL(STATION_CLIENT_ID).origin && !googleOrigin) {
@@ -303,15 +308,16 @@ export function createStationReadonlyHandler({origin, ownerGate, readStatus, goo
         } else {
           const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.headers.authorization ?? '');
           const token = accessTokens.get(bearer?.[1]);
-          if (!token || token.resource !== resource || token.scope !== STATION_SCOPE || !stationClient(token.clientId, connectedApp)) {
-            res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + origin + PRM + '", scope="' + STATION_SCOPE + '"');
+          if (!token || token.resource !== resource || token.scope !== requiredScope || !stationClient(token.clientId, connectedApp)) {
+            res.setHeader('WWW-Authenticate', 'Bearer resource_metadata="' + origin + PRM + '", scope="' + requiredScope + '"');
             json(res, 401, {error: 'invalid_token'});
           } else if (browserOrigin && browserOrigin !== origin &&
               (token.clientId === STATION_CLIENT_ID ? googleOrigin : !googleOrigin)) json(res, 403, {error:'invalid_origin'});
           else if (req.method !== 'POST') method(res, 'POST');
           else {
             const report = connectedApp && token.clientId === connectedApp.clientId ? recordLinkEvent : undefined;
-            await handleStatusMcp(req, res, readStatus, report);
+            if (revenue) await handleRevenueMcp(req, res, report);
+            else await handleStatusMcp(req, res, readStatus, report);
           }
         }
       } else json(res, 404, {error: 'not_found'});

@@ -6,6 +6,7 @@ import {auth} from '@modelcontextprotocol/sdk/client/auth.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {createStationReadonlyHandler} from './handler.mjs';
+import {REVENUE_BASE, REVENUE_SCOPE} from './revenue-tool.mjs';
 import {parseConnectedApp, stationStateIssue} from '../gemini-media/station-owner-consent.mjs';
 
 const clientId = 'https://antigravity.google/oauth/client-metadata.json';
@@ -13,7 +14,7 @@ const redirectUri = 'https://antigravity.google/oauth-callback';
 const scope = 'jh.station.status';
 const safe = {ok: true, features: {analysis: {enabled: true}, generation: {enabled: false}}, hardBillingCapGuaranteed: false};
 
-async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, hostApp = app) {
+async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, hostApp = app, revenue = false) {
   const activeId = app?.clientId ?? clientId;
   const activeRedirect = selectedCallback ?? app?.redirectUris[0] ?? redirectUri;
   let handler;
@@ -23,7 +24,8 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const resource = origin + '/station/mcp';
+  const prefix = revenue ? REVENUE_BASE : '/station';
+  const resource = origin + prefix + '/mcp';
   const state = {now: 100_000, calls: 0, ownerApproved: false, status: {...safe, privateDiagnostics: 'omitted'}};
   let opened;
   const gate = {
@@ -35,7 +37,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
       approve(transaction);
     }
   };
-  handler = createStationReadonlyHandler({origin, ownerGate: gate, googleDomainProofJson, connectedApp:parseConnectedApp(JSON.stringify(hostApp)), clock: () => state.now, readStatus: () => {
+  handler = createStationReadonlyHandler({origin, revenue, ownerGate: gate, googleDomainProofJson, connectedApp:parseConnectedApp(JSON.stringify(hostApp)), clock: () => state.now, readStatus: () => {
     state.calls++;
     return state.status;
   }});
@@ -54,7 +56,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
   const options = {serverUrl: resource};
   async function begin(omitResource = false) {
     assert.equal(await auth(provider, options), 'REDIRECT');
-    assert.equal(state.authorizeUrl.pathname, '/station/oauth/authorize');
+    assert.equal(state.authorizeUrl.pathname, prefix + '/oauth/authorize');
     assert.equal(state.authorizeUrl.searchParams.get('resource'), resource);
     const authorize = new URL(state.authorizeUrl);
     if (omitResource) authorize.searchParams.delete('resource');
@@ -62,7 +64,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
     assert.equal(prompt.status, 200);
   }
   async function consent() {
-    return fetch(origin + '/station/oauth/consent', {method: 'POST', redirect: 'manual'});
+    return fetch(origin + prefix + '/oauth/consent', {method: 'POST', redirect: 'manual'});
   }
   async function approved(omitResource = false) {
     await begin(omitResource);
@@ -72,7 +74,7 @@ async function fixture(t, googleDomainProofJson, app, mode, selectedCallback, ho
     const url = new URL(response.headers.get('location'));
     assert.equal(url.origin + url.pathname, new URL(activeRedirect).origin + new URL(activeRedirect).pathname);
     assert.equal(url.searchParams.get('state'), provider.state());
-    assert.equal(url.searchParams.get('iss'), origin + '/station');
+    assert.equal(url.searchParams.get('iss'), origin + prefix);
     return url.searchParams.get('code');
   }
   const exchange = (code, extra = {}) => fetch(origin + '/station/oauth/token', {method: 'POST',
@@ -298,4 +300,25 @@ test('personal consent returns an exact, usable callback link on browser navigat
   assert.equal(target.searchParams.get('state'), f.provider.state());
   assert.equal(await auth(f.provider, {...f.options, authorizationCode:target.searchParams.get('code')}), 'AUTHORIZED');
   assert.equal(f.state.tokens.scope, scope);
+});
+
+
+test('Gemini revenue consent opens a separate resource and runs the registered forecast', async t => {
+  const app = {clientId:'personal-forecast-fixture', redirectUris:[consoleCallback], clientSecret:'fixture-secret'};
+  const f = await fixture(t, undefined, app, 'client_secret_post', consoleCallback, app, true);
+  const code = await f.approved(true);
+  assert.equal(await auth(f.provider, {...f.options, authorizationCode:code}), 'AUTHORIZED');
+  assert.equal(f.state.tokens.scope, REVENUE_SCOPE);
+  const client = new Client({name:'forecast-fixture', version:'1.0'});
+  t.after(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(f.resource), {
+    requestInit:{headers:{Authorization:'Bearer ' + f.state.tokens.access_token}}
+  }));
+  assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ['jh_revenue_forecast']);
+  const reply = await client.callTool({name:'jh_revenue_forecast',
+    arguments:{cumulativeRevenue:12000000,actualWorkdays:4,totalWorkdays:20,previousYearRevenue:50000000}});
+  const result = JSON.parse(reply.content[0].text);
+  assert.equal(result.dailyAverage, 3000000);
+  assert.equal(result.estimatedMonthRevenue, 60000000);
+  assert.equal(result.estimatedYearOverYearPercent, 20);
 });

@@ -2,6 +2,8 @@ import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {CallToolRequestSchema, ListToolsRequestSchema, ErrorCode, McpError} from '@modelcontextprotocol/sdk/types.js';
 
+import {forecast, forecastTool} from './revenue-tool.mjs';
+
 const STATUS_TOOL = 'jh_gemini_media_status';
 
 async function readPublicStatus(readStatus) {
@@ -36,6 +38,30 @@ export async function handleStatusMcp(req, res, readStatus, report) {
     report?.('statusRead');
     return {content: [{type: 'text', text: JSON.stringify(result)}]};
   });
+  return serve(server, req, res);
+}
+
+export async function handleRevenueMcp(req, res, report) {
+  const server = new Server({name: 'jh-revenue-assistant', version: '1.0.0'}, {capabilities: {tools: {}}});
+  server.setRequestHandler(ListToolsRequestSchema, () => {
+    report?.('revenueToolsListed');
+    return {tools: [forecastTool]};
+  });
+  server.setRequestHandler(CallToolRequestSchema, ({params}) => {
+    if (params.name !== forecastTool.name) throw new McpError(ErrorCode.InvalidParams, 'Unknown revenue assistant action.');
+    let result;
+    try { result = forecast(params.arguments); }
+    catch (error) {
+      if (error instanceof RangeError) throw new McpError(ErrorCode.InvalidParams, error.message);
+      throw error;
+    }
+    report?.('revenueForecastComputed');
+    return {content: [{type: 'text', text: JSON.stringify(result)}]};
+  });
+  return serve(server, req, res);
+}
+
+async function serve(server, req, res) {
   const transport = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: true});
   res.once('close', () => { void server.close().catch(() => {}); });
   await server.connect(transport);
