@@ -25,12 +25,13 @@ const ROOT = process.argv[1], data = JSON.parse(readFileSync(process.argv[2], 'u
 const imp = file => import(pathToFileURL(file).href);
 const stationEnabled = process.env.JH_STATION_STATUS_OAUTH === '1';
 
-async function checkStation(base, config) {
-  const metadata = '/.well-known/oauth-protected-resource/station/mcp';
-  const asMetadata = '/.well-known/oauth-authorization-server/station';
-  const resource = '/station/mcp';
-  const authorize = '/station/oauth/authorize';
-  const token = '/station/oauth/token';
+async function checkStation(base, config, media = false) {
+  const prefix = media ? '/station/media' : '/station';
+  const resource = prefix + '/mcp';
+  const metadata = '/.well-known/oauth-protected-resource' + resource;
+  const asMetadata = '/.well-known/oauth-authorization-server' + prefix;
+  const authorize = prefix + '/oauth/authorize';
+  const token = prefix + '/oauth/token';
   const proof = await fetch(base + '/.well-known/google-connected-apps', {redirect: 'error'});
   if (stationEnabled && process.env.JH_GOOGLE_CONNECTED_APPS_VERIFICATION_JSON) {
     assert.equal(proof.status, 200);
@@ -48,7 +49,7 @@ async function checkStation(base, config) {
     return 'disabled';
   }
 
-  const scope = 'jh.station.status';
+  const scope = media ? 'jh.station.media' : 'jh.station.status';
   const origin = config.serverOrigin;
   const unauthenticated = await fetch(base + resource);
   assert.equal(unauthenticated.status, 401);
@@ -61,9 +62,9 @@ async function checkStation(base, config) {
   }));
   const [resourceDoc, issuerDoc] = documents;
   assert.equal(resourceDoc.resource, origin + resource);
-  assert.deepEqual(resourceDoc.authorization_servers, [origin + '/station']);
+  assert.deepEqual(resourceDoc.authorization_servers, [origin + prefix]);
   assert.deepEqual(resourceDoc.scopes_supported, [scope]);
-  assert.equal(issuerDoc.issuer, origin + '/station');
+  assert.equal(issuerDoc.issuer, origin + prefix);
   assert.equal(issuerDoc.authorization_endpoint, origin + authorize);
   assert.equal(issuerDoc.token_endpoint, origin + token);
   assert.deepEqual(issuerDoc.code_challenge_methods_supported, ['S256']);
@@ -74,7 +75,7 @@ async function checkStation(base, config) {
   const clientSecret = app?.clientSecretSource === 'environment' ? process.env.JH_STATION_GEMINI_CLIENT_SECRET : app?.clientSecret;
   const clientId = app?.clientId ?? 'https://antigravity.google/oauth/client-metadata.json';
   const redirectUri = app?.redirectUris[0] ?? 'https://antigravity.google/oauth-callback';
-  const nested = await fetch(base + '/station/.well-known/oauth-authorization-server', {redirect:'error'});
+  const nested = await fetch(base + prefix + '/.well-known/oauth-authorization-server', {redirect:'error'});
   if (app) {
     assert.equal(nested.status,200);
     assert.deepEqual(await nested.json(),issuerDoc);
@@ -90,7 +91,8 @@ async function checkStation(base, config) {
     const cookie = screen.headers.getSetCookie().find(header => /^__Host-jh_station_consent(?:_[a-f0-9]{32})?=[a-f0-9]{64};/.test(header));
     assert(cookie, 'owner consent must establish the secure nonce-bound cookie');
     const html = await screen.text();
-    assert.ok(html.includes((app ? 'Gemini' : 'Antigravity') + '에서 JH 연결 상태를 조회할까요?'));
+    if (media) assert.ok(html.includes('API 요금') && html.includes('영비서와 편비서'));
+    else assert.ok(html.includes((app ? 'Gemini' : 'Antigravity') + '에서 JH 연결 상태를 조회할까요?'));
     const nonce = html.match(/\bdata-nonce="([a-f0-9]{64})"/)?.[1];
     const csrf = html.match(/\bname="csrf"\s+value="([a-f0-9]{64})"/)?.[1];
     assert(nonce && csrf, 'the owner form must render the nonce and CSRF fields');
@@ -101,7 +103,7 @@ async function checkStation(base, config) {
     const params = new URLSearchParams(authorizeParams);
     if (originalState === null) params.delete('state');
     const page = await openConsent(params);
-    const denied = await fetch(base + '/station/oauth/consent', {method: 'POST', redirect: 'manual',
+    const denied = await fetch(base + prefix + '/oauth/consent', {method: 'POST', redirect: 'manual',
       headers: {Origin: origin, Cookie: page.cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin'},
       body: new URLSearchParams({csrf: page.csrf, decision: 'deny'})});
     assert.equal(denied.status, 302);
@@ -130,7 +132,7 @@ async function checkStation(base, config) {
     const now = Math.floor(Date.now() / 1000);
     const credential = jwt({iss: 'https://accounts.google.com', aud: data.input.googleWebClientId,
       azp: data.input.googleWebClientId, sub: data.input.ownerSubject, iat: now, exp: now + 180, nonce});
-    approved = await fetch(base + '/station/oauth/consent', {method: 'POST', redirect: 'manual',
+    approved = await fetch(base + prefix + '/oauth/consent', {method: 'POST', redirect: 'manual',
       headers: {Origin: origin, Cookie: cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin'},
       body: new URLSearchParams({decision: 'approve', csrf, credential})});
   } finally {
@@ -160,6 +162,21 @@ async function checkStation(base, config) {
       requestInit: {headers: {Authorization: 'Bearer ' + grant.access_token}}
     }));
     const tools = await station.listTools();
+    if (media) {
+      assert.deepEqual(tools.tools.map(tool => tool.name).sort(),
+        ['cancel','preview','result','status','submit'].map(key => 'jh_gemini_media_' + key));
+      for (const request of [
+        {kind:'analysis', requestId:'personal-analysis', taskRef:'sample-a', userRequest:'지정 구간 분석', prompt:'조명을 설명해줘', sourceUrl:'https://www.youtube.com/watch?v=HajzDPwzCxc', startSeconds:20,endSeconds:30},
+        {kind:'generation',requestId:'personal-generation',taskRef:'sample-b', userRequest:'제주 파도 5초 영상 만들어 줘', prompt:'제주 파도', durationSeconds:5}
+      ]) {
+        const response = await station.callTool({name:'jh_gemini_media_preview',arguments:{request}});
+        const quote = JSON.parse(response.content[0].text);
+        assert.equal(quote.state,'PLANNED',JSON.stringify(quote));
+        assert.equal(quote.paidRequestSent,false);
+        assert.ok(quote.quoteId);
+      }
+      return 'owner_consent_and_both_media_quotes_received';
+    }
     assert.deepEqual(tools.tools.map(tool => tool.name), ['jh_gemini_media_status']);
     const status = await station.callTool({name: tools.tools[0].name, arguments: {}});
     assert.equal(CallToolResultSchema.safeParse(status).success, true);
@@ -223,6 +240,9 @@ try {
     storageObservations: data.observations, port: 0, bindAddress: '127.0.0.1'});
   const base = 'http://127.0.0.1:' + running.port;
   const stationOutcome = await checkStation(base, config);
+  if (stationEnabled && process.env.JH_STATION_GOOGLE_CONNECTED_APP_JSON && useMedia) {
+    assert.equal(await checkStation(base, config, true),'owner_consent_and_both_media_quotes_received');
+  }
   const legacyMetadata = '/.well-known/oauth-protected-resource';
   const legacyResponse = await fetch(base + legacyMetadata);
   assert.equal(legacyResponse.status, 200);
@@ -374,6 +394,11 @@ const cases = [
       clientId: 'personal-host-fixture', clientSecretSource: 'environment',
       redirectUris: ['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture']})
   }, analysis:false, generation:false, station:true},
+  {name: 'personal Gemini uses separate owner consent to quote both media assistants', env: {
+    JH_STATION_STATUS_OAUTH:'1', JH_GEMINI_ANALYSIS_ENABLED:'1', JH_GEMINI_GENERATION_ENABLED:'1',
+    JH_STATION_GOOGLE_CONNECTED_APP_JSON: JSON.stringify({clientId:'personal-media-fixture',clientSecret:'personal-test-fixture',
+      redirectUris:['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture']})
+  }, analysis:true,generation:true,station:true},
   {name: 'generation ON, analysis OFF; pending approval parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '0', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'pending-approval'}, analysis: false, generation: true},
   {name: 'both ON; followup parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'followup'}, analysis: true, generation: true},
   {name: 'both ON; complete audio-camera-peer parent', env: {
