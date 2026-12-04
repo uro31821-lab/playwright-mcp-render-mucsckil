@@ -1,0 +1,21 @@
+# Private NotebookLM PDF requests
+
+In an ordinary ChatGPT conversation, select the JH connector, attach one PDF, name the existing private notebook or give its official NotebookLM URL, and ask the question. For example, “이 PDF를 내 NotebookLM ‘독서 기록’에서 읽고, 결론을 한 문장으로 알려 줘. 출처도 보여 줘.” The client submits the attachment using `jh_notebooklm_submit_pdf` and reads the answer and clicked-source quotations with `jh_notebooklm_status` and its returned `jobId`. A queued or claimed job still needs a reply.
+
+The ordinary OAuth MCP advertises `_meta["openai/fileParams"] = ["file"]`. The required members of `file` are the host-provided `file_id` and `download_url`. A PDF filename can come from `file_name` or the download's Content-Disposition. The server accepts a single HTTPS download from `files.oaiusercontent.com` or an `sdmntpr…oaiusercontent.com` host under the same domain, without redirects, cookies or forwarded authorization. Other origins, a missing filename, an invalid PDF or more than 64 MiB return an attachment error. Only the downloaded original is hashed and dispatched. One acquisition may be in flight at a time.
+
+The owner confirmation in the existing OAuth flow binds each job to that single authorization grant and the host-provided anonymous ChatGPT conversation ID (`_meta["openai/session"]`). When present, the host's anonymous subject is also bound. A different conversation or grant cannot read its response. The MCP SDK supplies these host fields separately from tool arguments. A missing conversation ID returns `chat_session_required` before any download. A legacy owner grant issued before grant identifiers were added is scoped to its current access token. The ordinary fallback grant without verified Google owner identity cannot submit. The server acquires the attachment only when its configured private worker has reported readiness within 60 seconds.
+
+## Private worker
+
+Register the SHA-256 hex digest of the local worker's high-entropy bearer in `JH_NOTEBOOKLM_WORKER_TOKEN_SHA256`. The bearer itself belongs only on the private worker. The operator and worker must use the same verified owner. A worker posts JSON to `/station/notebooklm/worker` using its bearer in the HTTP Authorization header.
+
+1. Claim with `{"operation":"claim"}` only while the owner's official browser profile is ready. A claim returns `idle` or one `claimed` job carrying the selected PDF bytes in `pdfBase64`, `fileName`, length, SHA-256, notebook target, original question, job ID and single-use assignment lease. A lost claim is never redelivered automatically.
+2. Verify the owner and notebook's restricted sharing in the browser. Match the exact target and selected source. Upload or reuse only the byte-verified PDF. Ask once. Read the actual answer, open its citations, and match the selected PDF text.
+3. Report `operation: "complete"` with `jobId`, `lease`, `outcome: "completed"`, `ownerMatched: true`, `restricted: true`, resolved `notebookTitle` and `notebookUrl`, original `question`, `sourceSha256`, `sourceTitle`, `answer` (up to 24,000 characters) and 1–30 `citations` (each with the PDF's exact `title` and an actual `quote` of up to 2,048 characters). Use `outcome: "unverified"` when evidence cannot be obtained. Rotating the configured worker token cannot transfer existing assignments to another worker.
+
+The owner volume retains job payloads and responses encrypted for one hour, then deletes them on startup, on access or in a one-minute cleanup cycle. Terminal reporting releases the PDF immediately. Only keyed retry fingerprints remain after expiration to prevent ambiguous re-submission. A retry with the same attachment reference and request reuses the same job. A new reference with identical bytes, target and question is recognized after verification. Asking a different question is a new job. Source reuse on Google requires the worker's own verified original-source association.
+
+## Local verification
+
+From the repository root, run `node --test jh-server/owner-setup/notebooklm/notebook.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs` and `node --test jh-server/owner-setup/gemini-media/gemini-owner-host.test.mjs`. The latter runs the generated server and actual MCP SDK at `/mcp?catalog=103` using isolated OAuth grants, a synthetic attachment and local worker replies.

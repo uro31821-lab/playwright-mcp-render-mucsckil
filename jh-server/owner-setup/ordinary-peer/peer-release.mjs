@@ -15,14 +15,22 @@ function read(file){
 }
 export function composePeer(source){
   let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
-    'let peerChannel;\nexport function installOwnerPeer(config){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);}\n'+source;
+    'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
+    'let peerChannel,notebookBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);httpServer.once("close",()=>notebookBridge.close());}\n'+source;
+  const route='  const url=new URL(req.url||"/","http://localhost");\n';
+  out=one(out,route,route+'  if(notebookBridge && await notebookBridge.worker(req,res))return;\n');
   out=one(out,'function createMcp(){','function createMcp(peerRequest){');
   out=one(out,'const server=createMcp();','const server=createMcp(req);');
   const registration='  jhAudioHost56.register({z,registerOAuthTool});';
   out=one(out,registration,registration+`
-  if(peerChannel)peerChannel.register(z,(name,options,handler)=>server.registerTool(name,{
-    ...options,securitySchemes:oauthSchemes56,_meta:{securitySchemes:oauthSchemes56}
-  },handler),()=>peerChannel.current(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56));`);
+  if(peerChannel){
+    const register=(name,options,handler)=>server.registerTool(name,{
+      ...options,securitySchemes:oauthSchemes56,_meta:{...options._meta,securitySchemes:oauthSchemes56}
+    },handler);
+    peerChannel.register(z,register,()=>peerChannel.current(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56));
+    registerNotebookTools({z,register,service:()=>notebookBridge,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
+  }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
   out=one(out,html,'    if(peerChannel){peerChannel.page(res,p,validChatGptRedirect56);return;}\n'+html);
   const code='    const code="ac56_"+token56(24);';
@@ -63,7 +71,7 @@ function sources(root,env){
   let ownerSource=one(read(owner),importOriginal,importRelease);
   ownerSource=one(ownerSource,selector+'(root,process.env).file','selectPeerRuntime(root,process.env).file');
   const install='    host=installConfiguredOwnerHost(runtime,hostOptions(config,key));';
-  ownerSource=one(ownerSource,install,install+'\n    runtime.installOwnerPeer(config);');
+  ownerSource=one(ownerSource,install,install+'\n    runtime.installOwnerPeer(config,key);');
   const unifiedSource=one(read(unified),path.basename(owner),'owner-service-ordinary-peer.mjs');
   let entrySource=one(read(entry),importOriginal,importRelease);
   entrySource=one(entrySource,path.basename(unified),'unified-service-ordinary-peer.mjs');

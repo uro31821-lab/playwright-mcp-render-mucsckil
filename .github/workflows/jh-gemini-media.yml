@@ -5,6 +5,10 @@ on:
     branches: ['jh-fix3-secure-server']
     paths:
       - 'jh-server/owner-setup/gemini-media/**'
+      - 'jh-server/owner-setup/notebooklm/**'
+      - 'jh-server/owner-setup/notebooklm-worker/**'
+      - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
+      - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
       - 'jh-server/owner-setup/deployment/**'
@@ -13,6 +17,10 @@ on:
     branches: ['jh-fix3-secure-server']
     paths:
       - 'jh-server/owner-setup/gemini-media/**'
+      - 'jh-server/owner-setup/notebooklm/**'
+      - 'jh-server/owner-setup/notebooklm-worker/**'
+      - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
+      - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
       - 'jh-server/owner-setup/deployment/**'
@@ -50,3 +58,8 @@ jobs:
           JH_GEMINI_ANALYSIS_ENABLED: '0'
           JH_GEMINI_GENERATION_ENABLED: '0'
         run: node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/*.test.mjs jh-server/owner-setup/station-readonly/*.test.mjs
+      - name: Verify private NotebookLM intake, worker and existing owner authorization
+        env:
+          CI: 'true'
+        run: |
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/*.test.mjs jh-server/owner-setup/notebooklm-worker/*.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs

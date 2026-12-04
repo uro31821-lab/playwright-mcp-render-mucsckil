@@ -1,0 +1,136 @@
+import {timingSafeEqual,createHmac} from 'node:crypto';
+import {existsSync} from 'node:fs';
+import {join} from 'node:path';
+import {assertConfig} from '../deployment/owner-config.mjs';
+import {hash,line,block,MAX_PDF,openNotebookQueue,target} from './queue.mjs';
+
+const path='/station/notebooklm/worker';
+const isId=x=>typeof x==='string'&&/^[0-9a-f-]{36}$/.test(x);
+const result=value=>({content:[{type:'text',text:JSON.stringify(value)}],structuredContent:value});
+const fileName=x=>line(x,255)&&/^[^/\\]+\.pdf$/iu.test(x);
+function advertisedName(header){
+  // UTF-8 filenames are normally sent in filename*, including Korean filenames.
+  const encoded=/(?:^|;)\s*filename\*=UTF-8'[^']*'([^;\s]+)/iu.exec(header)?.[1];
+  if(encoded){try{return decodeURIComponent(encoded);}catch{return null;}}
+  return /(?:^|;)\s*filename="([^"]+)"/iu.exec(header)?.[1] ??
+    /(?:^|;)\s*filename=([\w.-]+)(?:;|$)/iu.exec(header)?.[1];
+}
+const unavailable=()=>({status:'worker_not_connected'});
+const safeOrigin=raw=>{
+  try{
+    const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||u.href.length>8192)return false;
+    return u.hostname==='files.oaiusercontent.com'||/^sdmntpr[a-z0-9-]+\.oaiusercontent\.com$/.test(u.hostname);
+  }catch{return false;}
+};
+
+function selectedFile(file){
+  return !!file && line(file.file_id,255) && safeOrigin(file.download_url) &&
+    (file.mime_type==null||file.mime_type==='application/pdf') && (file.file_name==null||fileName(file.file_name));
+}
+export async function fetchSelectedPdf(file,fetchOriginal=fetch){
+  if(!selectedFile(file))throw Error('attachment_invalid');
+  const response=await fetchOriginal(file.download_url,{method:'GET',redirect:'error',credentials:'omit',
+    headers:{accept:'application/pdf, application/octet-stream'},signal:AbortSignal.timeout(12000)});
+  if(response.status!==200||response.redirected||!response.body){await response.body?.cancel();throw Error('attachment_unavailable');}
+  const name=file.file_name??advertisedName(response.headers.get('content-disposition')??'');
+  const mime=(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
+  const length=response.headers.get('content-length');
+  if(!fileName(name)||!['application/pdf','application/octet-stream'].includes(mime)||
+      (length!==null&&(!/^\d+$/.test(length)||+length>MAX_PDF))){await response.body.cancel();throw Error('attachment_invalid');}
+  const reader=response.body.getReader(),chunks=[];let size=0;
+  try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
+      if(size>MAX_PDF){await reader.cancel();throw Error('attachment_invalid');}chunks.push(Buffer.from(value));}
+    const bytes=Buffer.concat(chunks);
+    if((length!==null && !response.headers.get('content-encoding') && bytes.length!==Number(length)) ||
+       !bytes.subarray(0,5).equals(Buffer.from('%PDF-'))||!bytes.subarray(-2048).includes(Buffer.from('%%EOF'))){
+      bytes.fill(0);throw Error('attachment_invalid');}
+    return {fileName:name,bytes};
+  }finally{reader.releaseLock();for(const chunk of chunks)chunk.fill(0);}
+}
+
+export function createNotebookBridge({config,queueFor,workerHash=()=>process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256,
+  fetchOriginal=fetch}){
+  const registered=()=>typeof workerHash()==='string'&&/^[0-9a-f]{64}$/.test(workerHash());
+  const sameSession=(first,second)=>!!first&&first===second;
+  const scope=claims=>claims?.owner===config.accountDigest&&claims?.aud===config.serverOrigin&&[config.serverOrigin,config.serverOrigin+'/mcp',config.serverOrigin+'/mcp?catalog=103'].includes(claims?.resource)&&line(claims?.client,512)&&
+    line(claims?.notebookGrant,128)?JSON.stringify([claims.owner,claims.client,claims.resource,claims.notebookGrant]):null;
+  function chatBinding(grant,metadata){
+    const chat=metadata?.['openai/session'],subject=metadata?.['openai/subject'];
+    if(!line(chat,512)||(subject!=null&&!line(subject,512)))return null;
+    return JSON.stringify([grant,chat,subject??null]);
+  }
+  let fetching=false;
+  async function submit(args,session,metadata){
+    const first=scope(session());if(!first)return {status:'owner_authorization_required'};
+    if(!registered())return unavailable();
+    const worker=workerHash(),queue=queueFor();if(!queue.ready(worker))return unavailable();
+    const binding=chatBinding(first,metadata);if(!binding)return {status:'chat_session_required'};
+    const notebook=target(args.notebook);if(!notebook||!block(args.question,2000))return {status:'invalid_notebook_request'};
+    if(!selectedFile(args.file))return {status:'attachment_unavailable'};
+    const prior=queue.locate(binding,args.file.file_id,notebook,args.question);
+    if(prior)return prior;
+    if(fetching)return {status:'attachment_busy'};
+    fetching=true;let pdf;
+    try{
+      pdf=await fetchSelectedPdf(args.file,fetchOriginal);
+      if(!sameSession(first,scope(session())))return {status:'owner_authorization_required'};
+      if(worker!==workerHash()||!queue.ready(worker))return unavailable();
+      return queue.enqueue(binding,pdf,notebook,args.question,pdf.bytes,args.file.file_id,worker);
+    }catch{return {status:'attachment_unavailable'};}finally{pdf?.bytes.fill(0);fetching=false;}
+  }
+  function status(args,session,metadata){
+    const current=scope(session());if(!current)return {status:'owner_authorization_required'};
+    const binding=chatBinding(current,metadata);if(!binding)return {status:'chat_session_required'};
+    return registered()&&isId(args.jobId)?queueFor().status(binding,args.jobId):{status:'job_unavailable'};
+  }
+  async function worker(req,res){
+    if(req.url!==path)return false;
+    const send=(code,data)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store',
+      'x-content-type-options':'nosniff'}).end(JSON.stringify(data));return true;};
+    const auth=req.headers.authorization??'';
+    const authorized=()=>registered()&&/^Bearer [A-Za-z0-9_-]{32,256}$/.test(auth)&&
+      timingSafeEqual(Buffer.from(hash(auth.slice(7)),'hex'),Buffer.from(workerHash(),'hex'));
+    if(!authorized())return send(401,{status:'worker_unauthorized'});
+    if(req.method!=='POST'||req.headers.origin||req.headers.cookie||req.headers['content-encoding']||
+       req.headers['content-type']?.split(';')[0]!=='application/json')return send(400,{status:'invalid_worker_request'});
+    const chunks=[];let size=0;
+    const timer=setTimeout(()=>req.destroy(),15000);timer.unref();
+    try{
+      for await (const chunk of req){size+=chunk.length;if(size>128*1024)return send(413,{status:'invalid_worker_request'});chunks.push(chunk);}
+      if(!authorized())return send(401,{status:'worker_unauthorized'});
+      const msg=JSON.parse(Buffer.concat(chunks).toString());
+      if(msg?.operation==='claim'&&Object.keys(msg).length===1)return send(200,queueFor().claim(workerHash()));
+      if(msg?.operation==='complete'&&isId(msg.jobId)&&typeof msg.lease==='string'&&/^[a-f0-9]{64}$/.test(msg.lease)&&
+          ['completed','unverified'].includes(msg.outcome))return send(200,queueFor().complete(msg,workerHash()));
+      return send(400,{status:'invalid_worker_request'});
+    }catch{return send(400,{status:'invalid_worker_request'});}finally{clearTimeout(timer);}
+  }
+  return {submit,status,worker};
+}
+
+export function installNotebookBridge(config,ownerKey){
+  assertConfig(config);
+  if(!Buffer.isBuffer(ownerKey)||ownerKey.length!==32)throw Error('notebook_owner_key_required');
+  const key=createHmac('sha256',ownerKey).update('JH notebooklm queue key v1').digest();
+  let queue;
+  const queueFor=()=>queue??=openNotebookQueue(config,key);
+  if(existsSync(join(config.stateDir,'private-notebooklm.sqlite')))queueFor();
+  const bridge=createNotebookBridge({config,queueFor});
+  return {...bridge,close(){queue?.close();key.fill(0);}};
+}
+
+export function registerNotebookTools({z,register,session,service}){
+  const invoke=(action,args,extra)=>Promise.resolve().then(()=>service()?.[action](args,session,extra?._meta)??unavailable())
+    .then(result,()=>result({status:'service_unavailable'}));
+  register('jh_notebooklm_submit_pdf',{title:'개인 NotebookLM에 첨부 PDF로 질문',
+    description:'사용자가 이번 대화에서 지정한 PDF 한 개로 지정된 소유자 비공개 NotebookLM 노트북에 질문합니다. 접수 상태와 조회 번호를 반환합니다.',
+    inputSchema:{file:z.object({download_url:z.string(),file_id:z.string(),mime_type:z.string().optional(),file_name:z.string().optional()}).strict(),
+      notebook:z.object({title:z.string().max(240).optional(),url:z.string().max(2048).optional()}).strict(),question:z.string().min(1).max(2000)},
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},_meta:{'openai/fileParams':['file']}},
+    (args,extra)=>invoke('submit',args,extra));
+  register('jh_notebooklm_status',{title:'개인 NotebookLM 답과 인용 확인',
+    description:'같은 소유자 연결에서 접수한 작업의 상태를 읽습니다. 확인된 답과 실제 PDF 인용이 있을 때 표시합니다.',
+    inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},
+    (args,extra)=>invoke('status',args,extra));
+}

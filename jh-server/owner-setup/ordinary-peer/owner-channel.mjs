@@ -75,7 +75,7 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
     if(c.request!==digest(params))reject('PEER_BINDING');
     const verified=await verifier.verify(params.peer_proof,c.nonce);
     if(verified.accountDigest!==config.accountDigest)reject('PEER_OWNER');
-    return {owner:config.accountDigest,aud:config.serverOrigin,client:params.client_id,resource:params.resource};
+    return {owner:config.accountDigest,aud:config.serverOrigin,client:params.client_id,resource:params.resource,notebookGrant:random()};
   }
   function accepted(claims,params,refresh=false){
     if(!claims)return true;
@@ -89,6 +89,12 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
     if(!row||row.expiresAt<=clock()||row.scope!==scope)return null;
     const claims=row[claimsKey];
     return claims?.owner===config.accountDigest&&claims.aud===config.serverOrigin?claims:null;
+  }
+  function currentNotebookSession(req,records,hash,scope){
+    const claims=current(req,records,hash,scope);
+    if(!claims)return null;
+    // Existing owner grants remain private to their current access token.
+    return {...claims,notebookGrant:claims.notebookGrant??hash('notebook-existing-grant|'+req.headers.authorization)};
   }
   function register(z,registerTool,session){
     registerTool('jh_ask_peer',{title:'같은 대화에서 JH 동료에게 묻기',
@@ -105,5 +111,5 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
       annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
       args=>peer.accept(args,session));
   }
-  return {page,verify,accepted,current,register};
+  return {page,verify,accepted,current,currentNotebookSession,register};
 }

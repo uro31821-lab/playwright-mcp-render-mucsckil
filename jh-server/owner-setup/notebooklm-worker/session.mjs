@@ -1,0 +1,159 @@
+const UI = {
+  account: /^(?:Google 계정|Google Account):/i,
+  share: /^(?:노트북 공유|Share notebook)$/i,
+  close: /^(?:닫기|Close)$/i,
+  restricted: /^(?:제한됨|Restricted)$/i,
+  owner: /^(?:소유자|Owner)$/i,
+  add: /^(?:출처 추가|Add sources?)$/i,
+  upload: /^(?:파일 업로드|Upload files?)$/i,
+  query: /^(?:쿼리 상자|Query box|Chat input)$/i,
+  submit: /^(?:제출|Submit|Send)$/i,
+  stop: /^(?:생성 중지|Stop generating)$/i,
+  selectedSuffix: /(?: 선택$|^Select )/i,
+  selectAll: /^(?:모든 출처 선택|Select all sources)$/i,
+};
+const normalized = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
+const escapeRE = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const fail = reason => { throw new Error(reason); };
+
+export function notebookId(raw) {
+  try {
+    const url = new URL(raw);
+    const match = /^\/(?:u\/\d{1,4}\/)?notebook\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i.exec(url.pathname);
+    const keys = [...url.searchParams.keys()];
+    if (url.protocol !== 'https:' || !['notebook.google.com', 'notebooklm.google.com'].includes(url.hostname) ||
+        url.port || url.username || url.password || url.hash || keys.some(k => k !== 'authuser') || keys.length > 1 ||
+        (keys.length && !/^\d{1,4}$/.test(url.searchParams.get('authuser')))) return null;
+    return match?.[1].toLowerCase() ?? null;
+  } catch { return null; }
+}
+
+async function activeAccount(page, expected) {
+  const matches = page.getByRole('button', {name:UI.account}).or(page.getByRole('link', {name:UI.account}));
+  await matches.waitFor({state:'visible', timeout:12000});
+  const label = await matches.getAttribute('aria-label') || await matches.getAttribute('title');
+  if (!new RegExp('\\('+escapeRE(expected)+'\\)', 'i').test(label ?? '')) fail('owner_account_unverified');
+}
+
+export async function verifyOwnerPages(notebook, gemini, settings) {
+  if (notebookId(notebook.url()) !== notebookId(settings.notebookUrl) ||
+      new URL(gemini.url()).origin !== 'https://gemini.google.com') fail('owner_page_unverified');
+  await Promise.all([activeAccount(notebook, settings.ownerEmail), activeAccount(gemini, settings.ownerEmail)]);
+  const title = await notebook.locator('input:visible').evaluateAll(inputs => inputs.map(el=>el.value));
+  if (!title.includes(settings.notebookTitle)) fail('notebook_title_unverified');
+  await notebook.getByRole('button', {name:UI.share}).click();
+  const dialog = notebook.locator('mat-dialog-container:visible, [role="dialog"]:visible').filter({has:notebook.locator('.recipient-email')}).last();
+  try {
+    const row = dialog.locator('.recipient-email');
+    await row.first().waitFor({state:'visible'});
+    if (await row.count() !== 1 || normalized(await row.innerText()).toLowerCase() !== settings.ownerEmail.toLowerCase())
+      fail('private_owner_unverified');
+    const roles = (await dialog.getByRole('combobox').allInnerTexts()).map(normalized);
+    if (roles.length !== 2 || !roles.some(r=>UI.restricted.test(r)) || !roles.some(r=>UI.owner.test(r))) fail('sharing_unverified');
+  } finally {
+    await dialog.getByRole('button', {name:UI.close}).click();
+  }
+}
+
+function sourceCheckboxes(notebook) {
+  return notebook.getByRole('checkbox', {name:UI.selectedSuffix});
+}
+
+async function selectOnly(notebook, name) {
+  const targetRE = new RegExp('^(?:'+escapeRE(name)+' 선택|Select '+escapeRE(name)+')$','i');
+  const target = notebook.getByRole('checkbox',{name:targetRE});
+  await target.waitFor({state:'attached',timeout:45000});
+  // Source processing and Angular rerendering can replace checkboxes and move their position.
+  // Resolve each by its accessible source name, then independently check all final states.
+  const checks = sourceCheckboxes(notebook);
+  const names = await checks.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label')));
+  if (names.some(n=>!n) || new Set(names).size!==names.length || !names.some(n=>targetRE.test(n))) fail('sources_unverified');
+  for (const n of names) {
+    if (UI.selectAll.test(n)) continue;
+    const control = notebook.getByRole('checkbox',{name:n,exact:true});
+    if ((await control.isChecked()) !== targetRE.test(n)) await control.click();
+  }
+  const selected = await checks.evaluateAll(els=>els.filter(el=>el.checked===true||el.getAttribute('aria-checked')==='true').map(el=>el.getAttribute('aria-label')));
+  const individual = selected.filter(n=>!UI.selectAll.test(n));
+  if (individual.length !== 1 || !targetRE.test(individual[0])) fail('single_source_unverified');
+}
+
+// Return only contiguous text from both the clicked citation and the input PDF.
+export function originalQuote(raw, original) {
+  const body = normalized(raw);
+  if (!body) return null;
+  const candidates = [body, ...raw.split(/(?<=[.!?。])\s+|\n+/u).map(normalized)];
+  for (const text of candidates) {
+    const excerpt = text.slice(0, 2048).trim();
+    if (excerpt && /[\p{L}\p{N}]/u.test(excerpt) && original.includes(excerpt)) return excerpt;
+  }
+  return null;
+}
+
+async function collectCitations(notebook, answerNode, fileName, original) {
+  const buttons = answerNode.getByRole('button', {name:/^\d+\s*:/});
+  const labels = await buttons.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
+  const citePattern = new RegExp('^(\\d+)\\s*:\\s*'+escapeRE(fileName)+'$');
+  // The provider places the source label on the inner citation chip in some releases.
+  const names = await answerNode.getByRole('button', {name: citePattern}).count();
+  if (!names || names > 100 || names !== labels.length) fail('source_citation_unverified');
+  const citations = [];
+  const citationControls = answerNode.getByRole('button', {name:citePattern});
+  for (let i=0; i<names; ++i) {
+    const element = citationControls.nth(i);
+    const index = normalized(await element.innerText());
+    await element.click();
+    const panel = notebook.locator('nb-popover-content.citation-tooltip:visible');
+    await panel.waitFor({state:'visible'});
+    const title = normalized(await panel.locator('.citation-tooltip-title').innerText());
+    if (title !== fileName) fail('source_citation_unverified');
+    const body = await panel.evaluate(root=> {
+      const copy=root.cloneNode(true);
+      copy.querySelectorAll('.nb-popover-header,button,[role="button"]').forEach(el=>el.remove());
+      return (copy.textContent??'').trim();
+    });
+    const quote = originalQuote(body, original);
+    if (!quote || !/^\d+$/.test(index)) fail('source_citation_unverified');
+    if (!citations.some(c=>c.title===title && c.quote===quote)) citations.push({title,quote});
+    await notebook.keyboard.press('Escape');
+    await panel.waitFor({state:'hidden',timeout:4000});
+  }
+  if (citations.length > 30) fail('source_citation_unverified');
+  return citations;
+}
+
+export async function executeOnNotebook(notebook, gemini, settings, job, bytes, original) {
+  if (!original) fail('original_unreadable');
+  await verifyOwnerPages(notebook,gemini,settings);
+  const sourceButton = notebook.getByRole('button',{name:job.fileName,exact:true});
+  if (await sourceButton.count()) fail('existing_source_identity_unverified');
+  await notebook.getByRole('button',{name:UI.add}).click();
+  const picker = notebook.waitForEvent('filechooser',{timeout:10000});
+  const [chooser] = await Promise.all([picker,notebook.getByRole('button',{name:UI.upload}).click()]);
+  await chooser.setFiles({name:job.fileName,mimeType:'application/pdf',buffer:bytes},{timeout:30000});
+  await sourceButton.waitFor({state:'visible',timeout:60000});
+  await selectOnly(notebook,job.fileName);
+  await verifyOwnerPages(notebook,gemini,settings);
+  const userTurns=notebook.locator('chat-message .from-user-message-inner-content [role="heading"]');
+  const baseline=await userTurns.count();
+  const input=notebook.getByRole('textbox',{name:UI.query});
+  await input.fill(job.question);
+  await input.locator('xpath=ancestor::*[.//button[@aria-label="제출" or @aria-label="Submit" or @aria-label="Send"]][1]').first()
+    .getByRole('button',{name:UI.submit}).click();
+  const submitted=userTurns.nth(baseline);
+  await submitted.waitFor({state:'visible',timeout:18000});
+  if ((await submitted.innerText()).trim()!==job.question || await userTurns.count()!==baseline+1) fail('question_unverified');
+  const response=submitted.locator('xpath=ancestor::chat-message[1]/following-sibling::*[1][self::chat-message]')
+    .locator('.to-user-message-inner-content .message-text-content');
+  await response.getByRole('button',{name:new RegExp('^\\d+\\s*:\\s*'+escapeRE(job.fileName)+'$')}).first()
+    .waitFor({state:'visible',timeout:150000});
+  await notebook.getByRole('button',{name:UI.stop}).waitFor({state:'hidden',timeout:150000});
+  const body = response.locator('labs-tailwind-doc-viewer');
+  const answer=(await (await body.count() === 1 ? body : response).innerText()).trim();
+  if (!answer || answer.length>24000 || await userTurns.count()!==baseline+1) fail('answer_unverified');
+  const citations=await collectCitations(notebook,response,job.fileName,original);
+  await verifyOwnerPages(notebook,gemini,settings);
+  if (await userTurns.count()!==baseline+1 || notebookId(notebook.url())!==notebookId(settings.notebookUrl)) fail('notebook_changed');
+  return {outcome:'completed',notebookUrl:settings.notebookUrl,notebookTitle:settings.notebookTitle,question:job.question,
+    sourceSha256:job.sha256,sourceTitle:job.fileName,ownerMatched:true,restricted:true,answer,citations};
+}
