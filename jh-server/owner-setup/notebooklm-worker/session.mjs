@@ -6,6 +6,7 @@ const UI = {
   owner: /^(?:소유자|Owner)$/i,
   add: /^(?:출처 추가|Add sources?)$/i,
   upload: /^(?:파일 업로드|Upload files?)$/i,
+  pasted: /^(?:복사된 텍스트|Copied text|Pasted text)$/i,
   query: /^(?:쿼리 상자|Query box|Chat input)$/i,
   submit: /^(?:제출|Submit|Send)$/i,
   stop: /^(?:생성 중지|Stop generating)$/i,
@@ -40,7 +41,15 @@ export function providerPage(raw, product, expected) {
   }
   if (product==='gemini') return url.hostname==='gemini.google.com'?'gemini':'other';
   if (!['notebook.google.com','notebooklm.google.com'].includes(url.hostname)) return 'other';
-  if (notebookId(raw) && notebookId(raw)===notebookId(expected)) return 'target_notebook';
+  const target = notebookId(expected);
+  if (target && notebookId(raw) === target) return 'target_notebook';
+  // A first-party empty notebook opens a source chooser on the same notebook.
+  // Never accept its transient query as a configured target or as readiness.
+  const picker = url.searchParams.getAll('addSource');
+  if (target && picker.length === 1 && picker[0] === 'true') {
+    url.searchParams.delete('addSource');
+    if (notebookId(url.href) === target) return 'target_source_picker';
+  }
   if (/^\/(?:u\/\d+\/?)?$/.test(url.pathname)) return 'notebook_home';
   return 'other';
 }
@@ -53,14 +62,42 @@ async function activeAccount(page, expected) {
 }
 
 export async function verifyOwnerPages(notebook, gemini, settings) {
-  const location=providerPage(notebook.url(),'notebook',settings.notebookUrl);
+  const notebookLocation = () => providerPage(notebook.url(),'notebook',settings.notebookUrl);
+  const location=notebookLocation();
   const geminiLocation=providerPage(gemini.url(),'gemini');
   const categories=[location,geminiLocation];
   for (const reason of ['google_account_selection_required','google_sign_in_required','notebook_home']) {
     if (categories.includes(reason)) fail(reason);
   }
-  if (location !== 'target_notebook' || geminiLocation !== 'gemini') fail('other_provider_page');
-  await Promise.all([activeAccount(notebook, settings.ownerEmail), activeAccount(gemini, settings.ownerEmail)]);
+  if (!['target_notebook','target_source_picker'].includes(location) || geminiLocation !== 'gemini') fail('other_provider_page');
+  await activeAccount(gemini, settings.ownerEmail);
+  async function dismissSourcePicker() {
+    if (notebookLocation() !== 'target_source_picker') fail('other_provider_page');
+    const picker = notebook.locator('mat-dialog-container:visible')
+      .filter({has:notebook.getByRole('button',{name:UI.upload})})
+      .filter({has:notebook.getByRole('button',{name:UI.pasted})});
+    const close = picker.getByRole('button',{name:UI.close});
+    await close.waitFor({state:'visible',timeout:5000});
+    if (notebookLocation() !== 'target_source_picker') fail('other_provider_page');
+    await close.click({timeout:5000});
+    await notebook.waitForURL(url => providerPage(url.href,'notebook',settings.notebookUrl) === 'target_notebook',{timeout:5000});
+  }
+  let dismissed = false;
+  if (notebookLocation() === 'target_source_picker') {
+    await dismissSourcePicker();
+    dismissed = true;
+  }
+  try {
+    await activeAccount(notebook, settings.ownerEmail);
+  } catch (error) {
+    // The welcome dialog can appear after DOMContentLoaded. Only handle an
+    // observed, first-party chooser once; preserve real account failures.
+    if (dismissed || error.message === 'owner_account_unverified' ||
+        notebookLocation() !== 'target_source_picker') throw error;
+    await dismissSourcePicker();
+    await activeAccount(notebook, settings.ownerEmail);
+  }
+  if (notebookLocation() !== 'target_notebook') fail('other_provider_page');
   const title = await notebook.locator('input:visible').evaluateAll(inputs => inputs.map(el=>el.value));
   if (!title.includes(settings.notebookTitle)) fail('notebook_title_unverified');
   await notebook.getByRole('button', {name:UI.share}).click();
