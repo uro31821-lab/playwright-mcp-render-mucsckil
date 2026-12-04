@@ -71,11 +71,11 @@ export async function runOne({settings, post, ready, run, extract=pdfText, claim
   return {status:response.status,...(reason?{reason}:{})};
 }
 
-async function openPages(settings) {
+async function openPages(settings,background=false) {
   checkProfile(settings);
   const {chromium}=require('playwright');
   let context;
-  try {context=await chromium.launchPersistentContext(settings.profile,{headless:false,acceptDownloads:false,
+  try {context=await chromium.launchPersistentContext(settings.profile,{headless:background,acceptDownloads:false,
     ...(settings.browserChannel?{channel:settings.browserChannel}:{})});}
   catch(error) {
     if (/ProcessSingleton|profile.*in use|existing browser session|directory is already in use/i.test(error.message)) throw Error('profile_busy');
@@ -91,25 +91,66 @@ async function openPages(settings) {
   } catch(error) {await context.close();throw error;}
 }
 
+// A readiness observation can cover one idle poll. Never keep the browser profile
+// open between polls; every actual job reopens the profile and rechecks both owners.
+export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings)}={}) {
+  let observed=-Infinity;
+  return async ()=>{
+    const ready=async()=>{
+      if (now()-observed>=40000 || now()<observed) {
+        await visit((notebook,gemini)=>verifyOwnerPages(notebook,gemini,settings));
+        observed=now();
+      }
+    };
+    const run=async(job,bytes,text)=>{
+      for (let attempt=0; ;attempt++) {
+        try {
+          return await visit((notebook,gemini)=>executeOnNotebook(notebook,gemini,settings,job,bytes,text));
+        } catch(error) {
+          // Only launchPersistentContext's explicit pre-launch profile ownership error
+          // is eligible. No action inside NotebookLM is retried.
+          if (error.message!=='profile_busy' || attempt>=5) throw error;
+          await delay(20000);
+        }
+      }
+    };
+    try {return await runOne({settings,post,ready,run,extract});}
+    catch(error) {
+      if (error.message!=='profile_busy') throw error;
+      observed=-Infinity;
+      return {status:'profile_busy'};
+    }
+  };
+}
+
+async function visitPages(settings,background,use) {
+  const {context,notebook,gemini}=await openPages(settings,background);
+  try {return await use(notebook,gemini);}
+  finally {await context.close();}
+}
+
 export async function main(command,path) {
   if (!['--enroll','--check','--once','--watch'].includes(command)) throw Error('invalid_settings');
   const settings=localSettings(path);
   if (command==='--enroll') return {status:'credential_enrolled',sha256:digest(credential(settings,true))};
   checkPdfReader(settings);
-  const post=command==='--check'?null:transport(settings,credential(settings));
-  const {context,notebook,gemini}=await openPages(settings);
-  try {
-    const ready=()=>verifyOwnerPages(notebook,gemini,settings);
-    if (command==='--check') {await ready();return {status:'private_owner_verified',readerReady:true};}
-    const run=(job,bytes,text)=>executeOnNotebook(notebook,gemini,settings,job,bytes,text);
-    do {
-      const result=await runOne({settings,post,ready,run,extract:bytes=>readPdf(bytes,settings)});
-      if (command==='--once') return result;
-      if (result.status!=='idle') console.log(JSON.stringify(result));
-      await pause(20000);
-    } while (!context.browser() || context.browser().isConnected());
-    return {status:'browser_closed'};
-  } finally {await context.close();}
+  if (command==='--check') return visitPages(settings,false,async(notebook,gemini)=>{
+    await verifyOwnerPages(notebook,gemini,settings);
+    return {status:'private_owner_verified',readerReady:true};
+  });
+  const post=transport(settings,credential(settings));
+  if (command==='--once') return visitPages(settings,false,(notebook,gemini)=>runOne({
+    settings,post,ready:()=>verifyOwnerPages(notebook,gemini,settings),extract:bytes=>readPdf(bytes,settings),
+    run:(job,bytes,text)=>executeOnNotebook(notebook,gemini,settings,job,bytes,text)
+  }));
+  const poll=watchPoll(settings,post,use=>visitPages(settings,true,use));
+  let lastStatus;
+  for (;;) {
+    const result=await poll();
+    if (result.status!==lastStatus || !['idle','profile_busy'].includes(result.status)) console.log(JSON.stringify(result));
+    lastStatus=result.status;
+    await pause(20000);
+  }
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {

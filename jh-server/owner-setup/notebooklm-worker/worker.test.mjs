@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {credential,digest,localSettings,pdfText,validJob} from './local.mjs';
 import {notebookId,originalQuote} from './session.mjs';
-import {runOne,transport} from './worker.mjs';
+import {runOne,transport,watchPoll} from './worker.mjs';
 
 const targetId='00000000-0000-4000-8000-000000000001';
 const notebookUrl='https://notebooklm.google.com/notebook/'+targetId;
@@ -139,4 +139,19 @@ test('optional PDF.js is staged only from exact pinned package files including i
   assert.equal(setupReader(pkg,out).status,'reader_verified');
   writeFileSync(join(out,'pdf.mjs'),'modified');
   assert.throws(()=>setupReader(pkg,out),/mismatch/);
+});
+
+test('watch releases its owner profile before every idle wait and retries a busy profile in the next cycle',async()=>{
+  let clock=1000,checks=0,posts=0,busy=true,open=false;
+  const visit=async()=>{
+    if (busy) throw Error('profile_busy');
+    open=true;checks++;open=false;
+  };
+  const poll=watchPoll(owner,async()=>{assert.equal(open,false);posts++;return {status:'idle'};},visit,{now:()=>clock});
+  assert.equal((await poll()).status,'profile_busy');assert.equal(posts,0);
+  busy=false;
+  assert.equal((await poll()).status,'idle');assert.equal(checks,1);
+  clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,1);
+  clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,2);
+  assert.equal(posts,3);
 });
