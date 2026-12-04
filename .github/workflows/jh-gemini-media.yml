@@ -58,6 +58,10 @@ jobs:
           JH_GEMINI_ANALYSIS_ENABLED: '0'
           JH_GEMINI_GENERATION_ENABLED: '0'
         run: node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/*.test.mjs jh-server/owner-setup/station-readonly/*.test.mjs
+      - name: Install the PDF text reader used by the worker tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Verify private NotebookLM intake, worker and existing owner authorization
         env:
           CI: 'true'

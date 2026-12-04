@@ -79,10 +79,12 @@ async function selectOnly(notebook, name) {
 }
 
 // Return only contiguous text from both the clicked citation and the input PDF.
-export function originalQuote(raw, original) {
+export function originalQuote(raw, original, answer = '') {
   const body = normalized(raw);
   if (!body) return null;
-  const candidates = [body, ...raw.split(/(?<=[.!?。])\s+|\n+/u).map(normalized)];
+  const lines=raw.split(/(?<=[.!?。])\s+|\n+/u).map(normalized).filter(Boolean);
+  const quoted=lines.filter(line=>line.length>=8 && normalized(answer).includes(line));
+  const candidates = [...quoted, body, ...lines];
   for (const text of candidates) {
     const excerpt = text.slice(0, 2048).trim();
     if (excerpt && /[\p{L}\p{N}]/u.test(excerpt) && original.includes(excerpt)) return excerpt;
@@ -90,7 +92,7 @@ export function originalQuote(raw, original) {
   return null;
 }
 
-async function collectCitations(notebook, answerNode, fileName, original) {
+async function collectCitations(notebook, answerNode, fileName, original, answer) {
   const buttons = answerNode.getByRole('button', {name:/^\d+\s*:/});
   const labels = await buttons.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
   const citePattern = new RegExp('^(\\d+)\\s*:\\s*'+escapeRE(fileName)+'$');
@@ -107,12 +109,8 @@ async function collectCitations(notebook, answerNode, fileName, original) {
     await panel.waitFor({state:'visible'});
     const title = normalized(await panel.locator('.citation-tooltip-title').innerText());
     if (title !== fileName) fail('source_citation_unverified');
-    const body = await panel.evaluate(root=> {
-      const copy=root.cloneNode(true);
-      copy.querySelectorAll('.nb-popover-header,button,[role="button"]').forEach(el=>el.remove());
-      return (copy.textContent??'').trim();
-    });
-    const quote = originalQuote(body, original);
+    const body = await panel.locator('.citation-tooltip-text').innerText();
+    const quote = originalQuote(body, original, answer);
     if (!quote || !/^\d+$/.test(index)) fail('source_citation_unverified');
     if (!citations.some(c=>c.title===title && c.quote===quote)) citations.push({title,quote});
     await notebook.keyboard.press('Escape');
@@ -151,7 +149,7 @@ export async function executeOnNotebook(notebook, gemini, settings, job, bytes, 
   const body = response.locator('labs-tailwind-doc-viewer');
   const answer=(await (await body.count() === 1 ? body : response).innerText()).trim();
   if (!answer || answer.length>24000 || await userTurns.count()!==baseline+1) fail('answer_unverified');
-  const citations=await collectCitations(notebook,response,job.fileName,original);
+  const citations=await collectCitations(notebook,response,job.fileName,original,answer);
   await verifyOwnerPages(notebook,gemini,settings);
   if (await userTurns.count()!==baseline+1 || notebookId(notebook.url())!==notebookId(settings.notebookUrl)) fail('notebook_changed');
   return {outcome:'completed',notebookUrl:settings.notebookUrl,notebookTitle:settings.notebookTitle,question:job.question,

@@ -102,6 +102,8 @@ test('uploaded PDF bytes and clicked citation text are checked independently',()
   const text=pdfText(originalPdf());
   assert.equal(originalQuote('Sample  source sentence.',text),'Sample source sentence.');
   assert.equal(originalQuote('An invented sentence.',text),null);
+  assert.equal(originalQuote('Heading\nSample source sentence.\nEnd.', 'Heading '+text+' End.',
+    'The answer quotes: '+text),text);
   assert.equal(originalQuote('Toolbar\nSample source sentence.',text),'Sample source sentence.');
   assert.throws(()=>pdfText(Buffer.from('%PDF-no text')),/original_text_unavailable/);
 });
