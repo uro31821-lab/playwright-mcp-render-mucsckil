@@ -108,6 +108,43 @@ test('uploaded PDF bytes and clicked citation text are checked independently',()
   assert.throws(()=>pdfText(Buffer.from('%PDF-no text')),/original_text_unavailable/);
 });
 
+test('a page number cannot verify a mismatched citation',()=>{
+  for (const marker of ['1','[12]','(4)','3.','Page 18','p. 2','페이지 3','9쪽','1 / 6','2 of 4','Page 2 of 4']) {
+    const original = marker+' 등재된 실제 자료입니다.';
+    assert.equal(originalQuote(marker+'\n관련 없는 문장입니다.',original,marker),null);
+    assert.equal(originalQuote(marker,original),null);
+  }
+  assert.equal(originalQuote('7\n없는 설명입니다.','선반 번호는 17입니다.'),null);
+});
+
+test('real short sentences and source identifiers survive citation marker filtering',()=>{
+  for (const quote of ['네.','가능.','Go!','B7','선반 7.','2026-12-04']) {
+    assert.equal(originalQuote('1\n'+quote,'1 원문 '+quote+' 끝.',quote),quote);
+  }
+  assert.equal(originalQuote('자료는\n 이곳에   있습니다.','자료는 이곳에 있습니다.'),'자료는 이곳에 있습니다.');
+  assert.equal(originalQuote('Shelf\n seven.','Shelf seven.'),'Shelf seven.');
+});
+
+test('the original must contain the source passage before truncation for display',()=>{
+  const common = 'a'.repeat(2048);
+  assert.equal(originalQuote(common+'x',common+'y'),null);
+  assert.equal(originalQuote(common+'x',common+'x'),common);
+});
+
+test('reassemble wrapped source evidence after removing page labels',()=>{
+  assert.equal(originalQuote('1\n자료는\n이곳에 있습니다.','자료는 이곳에 있습니다.'),'자료는 이곳에 있습니다.');
+  assert.equal(originalQuote('Page 2\nThe shelf\n is seven.','The shelf is seven.'),'The shelf is seven.');
+});
+
+test('incidental words or substrings cannot corroborate unrelated citation text',()=>{
+  assert.equal(originalQuote('1\nThe\nwrong sentence.','The shelf is seven.'),null);
+  assert.equal(originalQuote('1\n자료는\n없는 내용입니다.','자료는 별도입니다.'),null);
+  assert.equal(originalQuote('at','catalog.'),null);
+  assert.equal(originalQuote('자료','보조자료를 참고합니다.','자료'),null);
+  assert.equal(originalQuote('Toolbar\nat.','The category is combat.','at.'),null);
+  assert.equal(originalQuote('7\n틀린 문장입니다.','선반은 17번입니다.','7'),null);
+});
+
 test('enrollment reuses an origin-bound private credential and keeps only its public digest in output',t=>{
   const dir=folder(t),file=join(dir,'owner.json');
   writeFileSync(file,JSON.stringify({...owner,stateDirectory:dir}));
