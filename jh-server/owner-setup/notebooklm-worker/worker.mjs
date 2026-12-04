@@ -12,6 +12,7 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'notebook_not_configured','original_digest_unverified','original_text_unavailable','existing_source_identity_unverified',
   'owner_account_unverified','sharing_unverified','private_owner_unverified','notebook_title_unverified','credential_protection_unavailable',
   'source_citation_unverified','owner_page_unverified','invalid_settings','invalid_station_origin','duplicate_job','server_unauthorized',
+  'google_account_selection_required','google_sign_in_required','notebook_home','other_provider_page',
   'profile_busy','worker_response_unavailable','pdf_reader_unavailable']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 

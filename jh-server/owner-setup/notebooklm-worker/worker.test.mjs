@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {credential,digest,localSettings,pdfText,validJob} from './local.mjs';
-import {notebookId,originalQuote} from './session.mjs';
+import {notebookId,originalQuote,providerPage} from './session.mjs';
 import {runOne,transport,watchPoll} from './worker.mjs';
 
 const targetId='00000000-0000-4000-8000-000000000001';
@@ -154,4 +154,14 @@ test('watch releases its owner profile before every idle wait and retries a busy
   clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,1);
   clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,2);
   assert.equal(posts,3);
+});
+
+test('page diagnostics expose a category without disclosing any Google URL or its parameters',()=>{
+  const signin='https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fexample.test';
+  const choose='https://accounts.google.com/v3/signin/accountchooser?test=opaque';
+  assert.equal(providerPage(signin,'notebook',notebookUrl),'google_sign_in_required');
+  assert.equal(providerPage(choose,'notebook',notebookUrl),'google_account_selection_required');
+  assert.equal(providerPage('https://notebook.google.com/u/1/?authuser=1','notebook',notebookUrl),'notebook_home');
+  assert.equal(providerPage(notebookUrl,'notebook',notebookUrl),'target_notebook');
+  assert.equal(providerPage('https://accounts.google.com.example.test/AccountChooser','notebook',notebookUrl),'other');
 });
