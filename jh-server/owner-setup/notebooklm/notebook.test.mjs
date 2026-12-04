@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createNotebookBridge,fetchSelectedPdf} from './bridge.mjs';
+import {hash,MAX_PDF,notebookUrl,openNotebookQueue,target} from './queue.mjs';
+
+const bytes=Buffer.from('%PDF-1.4\nSynthetic appointment record.\n%%EOF');
+const title='Fixture.pdf',notebook={title:'Test notebook'},question='Read the fixture.';
+const file={file_id:'synthetic-file',download_url:'https://files.oaiusercontent.com/one?test=1',file_name:title};
+const worker=hash('first synthetic registration'),replacement=hash('replacement synthetic registration');
+function fixture(t){
+  const d=mkdtempSync(join(tmpdir(),'jh-notebook-')),key=randomBytes(32);
+  let now=10;
+  const config={accountDigest:'owner',serverOrigin:'https://issuer.invalid',stateDir:d};
+  let queue=openNotebookQueue(config,key,{clock:()=>now});
+  t.after(()=>{queue.close();key.fill(0);rmSync(d,{recursive:true,force:true});});
+  return {config,get queue(){return queue;},restart(){queue.close();queue=openNotebookQueue(config,key,{clock:()=>now});},
+    tick(ms){now+=ms;},put(session='first',id=file.file_id,who=worker){return queue.enqueue(session,{fileName:title},notebook,question,bytes,id,who);}};
+}
+
+test('an unnamed official file uses its UTF-8 attachment filename and the original bytes',async()=>{
+  const attached={...file};delete attached.file_name;
+  const result=await fetchSelectedPdf(attached,async(url,options)=>{
+    assert.equal(url,file.download_url);assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');
+    assert.deepEqual(Object.keys(options.headers),['accept']);
+    return new Response(bytes,{headers:{'content-type':'application/octet-stream',
+      'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent('한글 자료.pdf')}});
+  });
+  assert.equal(result.fileName,'한글 자료.pdf');assert.deepEqual(result.bytes,bytes);
+});
+test('only selected HTTPS attachments and bounded PDF responses can be read',async()=>{
+  let reads=0;const count=async()=>{reads++;return new Response(bytes);};
+  for(const bad of ['http://files.oaiusercontent.com/a','https://files.oaiusercontent.com.example.org/a',
+    'https://files.oaiusercontent.com:444/a','https://files.oaiusercontent.com/a#anchor','https://example.org/a']){
+    await assert.rejects(fetchSelectedPdf({...file,download_url:bad},count));
+  }
+  await assert.rejects(fetchSelectedPdf({...file,file_name:'subdir/other.pdf'},count));
+  assert.equal(reads,0);
+  for(const response of [
+    new Response(bytes,{status:302,headers:{location:'https://example.org'}}),
+    new Response(bytes,{headers:{'content-type':'text/html'}}),
+    new Response(bytes,{headers:{'content-type':'application/pdf','content-length':String(MAX_PDF+1)}}),
+    new Response(bytes,{headers:{'content-type':'application/pdf','content-length':'10'}}),
+    new Response('invalid',{headers:{'content-type':'application/pdf'}})
+  ])await assert.rejects(fetchSelectedPdf(file,async()=>response));
+  assert.equal(MAX_PDF,64*1024*1024);
+});
+test('owner session, audience, heartbeat expiry or token change stop acquisition',async t=>{
+  const f=fixture(t);let calls=0;let active=worker;
+  const session={owner:'owner',aud:f.config.serverOrigin,resource:f.config.serverOrigin+'/mcp',client:'synthetic-client',notebookGrant:'synthetic-grant'};
+  const bridge=createNotebookBridge({config:f.config,workerHash:()=>active,queueFor:()=>f.queue,
+    fetchOriginal:async()=>{calls++;return new Response(bytes,{headers:{'content-type':'application/pdf'}});}});
+  const args={file,notebook,question};
+  for(const binding of [null,{...session,owner:'elsewhere'},{...session,resource:'https://other.invalid'},{...session,notebookGrant:''}]){
+    assert.equal((await bridge.submit(args,()=>binding)).status,'owner_authorization_required');
+  }
+  assert.equal((await bridge.submit(args,()=>session)).status,'worker_not_connected');
+  f.queue.claim(active);f.tick(60000);
+  assert.equal((await bridge.submit(args,()=>session)).status,'worker_not_connected');
+  f.queue.claim(active);active=replacement;
+  assert.equal((await bridge.submit(args,()=>session)).status,'worker_not_connected');
+  assert.equal(calls,0);
+  f.queue.claim(active);
+  let authorizations=0;
+  assert.equal((await bridge.submit(args,()=>++authorizations===1?session:null,{'openai/session':'fixture-chat'})).status,'owner_authorization_required');
+  assert.equal(calls,1);assert.equal(f.queue.claim(active).status,'idle');
+});
+test('private jobs survive restart, expire without raw data and are never reassigned',t=>{
+  const f=fixture(t);
+  f.queue.claim(worker);
+  const original=f.put();
+  assert.equal(f.put('another').status,'not_available_for_this_session');
+  assert.equal(f.queue.status('another',original.jobId).status,'job_unavailable');
+  assert.equal(f.queue.claim(replacement).status,'idle');
+  assert.equal(f.queue.ready(worker),false);
+  const job=f.queue.claim(worker);
+  assert.equal(job.jobId,original.jobId);
+  assert.equal(f.queue.complete({jobId:job.jobId,lease:job.lease,outcome:'unverified'},replacement).status,'job_unavailable');
+  f.restart();assert.equal(f.queue.ready(worker),false);
+  assert.equal(f.queue.claim(worker).status,'idle');
+  assert.equal(f.queue.locate('first',file.file_id,notebook,question).status,'claimed');
+  const second=f.put('first','second-reference');
+  assert.equal(second.jobId,original.jobId);
+  assert.equal(f.queue.complete({jobId:job.jobId,lease:job.lease,outcome:'unverified'},worker).status,'unverified');
+  const dbFile=join(f.config.stateDir,'private-notebooklm.sqlite');
+  const encoded=readFileSync(dbFile);
+  for(const text of [file.download_url,file.file_id,notebook.title,question,bytes.toString()])assert.equal(encoded.includes(Buffer.from(text)),false);
+  f.tick(3600000);f.restart();
+  const check=new DatabaseSync(dbFile,{readOnly:true});
+  assert.equal(check.prepare('SELECT count(*) n FROM private_pdf_jobs').get().n,0);check.close();
+  f.queue.claim(worker);
+  assert.equal(f.queue.locate('first',file.file_id,notebook,question).status,'request_expired');
+  assert.equal(f.put('first','third-reference').status,'request_expired');
+});
+test('NotebookLM URL keeps observed numeric account selection and only official notebook targets',()=>{
+  const uuid=randomUUID(),url='https://notebook.google.com/notebook/'+uuid;
+  assert.equal(notebookUrl(url+'?authuser=2&other=query'),url+'?authuser=2');
+  assert.equal(notebookUrl(url+'?authuser=2&authuser=3'),url);
+  assert.equal(target({url:'https://gemini.google.com/app/'+uuid}),null);
+  assert.equal(target({}),null);
+});

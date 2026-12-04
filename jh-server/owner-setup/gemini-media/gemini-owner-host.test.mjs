@@ -193,9 +193,17 @@ async function checkStation(base, config, media = false) {
   }
 }
 const originalFetch = globalThis.fetch;
-let externalFetchAttempts = 0;
+const notebookFixture = await imp(ROOT + '/notebooklm/test-fixtures/catalog-probe.mjs');
+let externalFetchAttempts = 0, notebookDownloads = 0;
 globalThis.fetch = async (input, options) => {
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  if (url.href === notebookFixture.syntheticUrl) {
+    notebookDownloads++;
+    assert.equal(options.redirect,'error');
+    assert.equal(options.credentials,'omit');
+    assert.deepEqual(Object.keys(options.headers),['accept']);
+    return new Response(notebookFixture.syntheticPdf,{headers:{'content-type':'application/pdf'}});
+  }
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') {
     externalFetchAttempts++;
     throw new Error('SYNTHETIC_TEST_EXTERNAL_FETCH_FORBIDDEN');
@@ -288,6 +296,9 @@ try {
       requestInit: {headers: {Authorization: 'Bearer ' + process.env.LIFE_HUB_TOKEN}}
     }));
     const catalogList = await catalogClient.listTools();
+    if(process.env.JH_PEER_PREPARATION_NOTICE_JSON){
+      await notebookFixture.checkCatalog({base,config,catalogClient,downloads:()=>notebookDownloads});
+    }
     const catalogNames = catalogList.tools.map(x => x.name);
     const listedGemini = catalogNames.filter(x => x.startsWith('jh_gemini_media_')).sort();
     assert.deepEqual(listedGemini, mediaNames, 'catalog=103 must expose exactly the same Gemini tools as /mcp');
