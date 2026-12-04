@@ -137,16 +137,20 @@ async function selectOnly(notebook, name) {
   if (individual.length !== 1 || !targetRE.test(individual[0])) fail('single_source_unverified');
 }
 
+const pageMarker = /^(?:(?:(?:page|페이지)\s+|p\.\s*)?\p{Nd}+(?:\s*(?:\/|of)\s*\p{Nd}+)?(?:\s*(?:쪽|페이지))?\.?|\(\p{Nd}+\)|\[\p{Nd}+\])$/iu;
+
 // Return only contiguous text from both the clicked citation and the input PDF.
 export function originalQuote(raw, original, answer = '') {
   const body = normalized(raw);
   if (!body) return null;
-  const lines=raw.split(/(?<=[.!?。])\s+|\n+/u).map(normalized).filter(Boolean);
+  const lines=raw.split(/\r?\n/u).map(normalized)
+    .filter(line=>line && !pageMarker.test(line))
+    .flatMap(line=>line.split(/(?<=[.!?。])\s+/u));
   const quoted=lines.filter(line=>line.length>=8 && normalized(answer).includes(line));
   const candidates = [...quoted, body, ...lines];
   for (const text of candidates) {
-    const excerpt = text.slice(0, 2048).trim();
-    if (excerpt && /[\p{L}\p{N}]/u.test(excerpt) && original.includes(excerpt)) return excerpt;
+    if (!/[\p{L}\p{N}]/u.test(text) || pageMarker.test(text) || !original.includes(text)) continue;
+    return text.slice(0, 2048).trim();
   }
   return null;
 }
