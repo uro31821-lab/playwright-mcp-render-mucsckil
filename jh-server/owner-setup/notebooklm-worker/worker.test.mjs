@@ -131,6 +131,20 @@ test('the original must contain the source passage before truncation for display
   assert.equal(originalQuote(common+'x',common+'x'),common);
 });
 
+test('reassemble wrapped source evidence after removing page labels',()=>{
+  assert.equal(originalQuote('1\n자료는\n이곳에 있습니다.','자료는 이곳에 있습니다.'),'자료는 이곳에 있습니다.');
+  assert.equal(originalQuote('Page 2\nThe shelf\n is seven.','The shelf is seven.'),'The shelf is seven.');
+});
+
+test('incidental words or substrings cannot corroborate unrelated citation text',()=>{
+  assert.equal(originalQuote('1\nThe\nwrong sentence.','The shelf is seven.'),null);
+  assert.equal(originalQuote('1\n자료는\n없는 내용입니다.','자료는 별도입니다.'),null);
+  assert.equal(originalQuote('at','catalog.'),null);
+  assert.equal(originalQuote('자료','보조자료를 참고합니다.','자료'),null);
+  assert.equal(originalQuote('Toolbar\nat.','The category is combat.','at.'),null);
+  assert.equal(originalQuote('7\n틀린 문장입니다.','선반은 17번입니다.','7'),null);
+});
+
 test('enrollment reuses an origin-bound private credential and keeps only its public digest in output',t=>{
   const dir=folder(t),file=join(dir,'owner.json');
   writeFileSync(file,JSON.stringify({...owner,stateDirectory:dir}));
