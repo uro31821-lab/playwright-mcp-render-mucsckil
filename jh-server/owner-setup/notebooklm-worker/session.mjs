@@ -138,19 +138,43 @@ async function selectOnly(notebook, name) {
 }
 
 const pageMarker = /^(?:(?:(?:page|페이지)\s+|p\.\s*)?\p{Nd}+(?:\s*(?:\/|of)\s*\p{Nd}+)?(?:\s*(?:쪽|페이지))?\.?|\(\p{Nd}+\)|\[\p{Nd}+\])$/iu;
+const sentenceBreak = /(?<=[.!?。])\s+/u;
+const wordStart = /^[\p{L}\p{M}\p{N}_]/u;
+const wordEnd = /[\p{L}\p{M}\p{N}_]$/u;
+
+function containsPassage(source, text, requireSentenceStart = false) {
+  for (let at = source.indexOf(text); at !== -1; at = source.indexOf(text, at + 1)) {
+    const before = source.slice(Math.max(0, at - 3), at);
+    const after = source.slice(at + text.length, at + text.length + 2);
+    if (wordStart.test(text) && wordEnd.test(before)) continue;
+    if (wordEnd.test(text) && wordStart.test(after)) continue;
+    if (!requireSentenceStart || at === 0 || /[.!?。]\s+$/u.test(before)) return true;
+  }
+  return false;
+}
 
 // Return only contiguous text from both the clicked citation and the input PDF.
 export function originalQuote(raw, original, answer = '') {
-  const body = normalized(raw);
-  if (!body) return null;
-  const lines=raw.split(/\r?\n/u).map(normalized)
-    .filter(line=>line && !pageMarker.test(line))
-    .flatMap(line=>line.split(/(?<=[.!?。])\s+/u));
-  const quoted=lines.filter(line=>line.length>=8 && normalized(answer).includes(line));
-  const candidates = [...quoted, body, ...lines];
-  for (const text of candidates) {
-    if (!/[\p{L}\p{N}]/u.test(text) || pageMarker.test(text) || !original.includes(text)) continue;
-    return text.slice(0, 2048).trim();
+  const lines = raw.split(/\r?\n/u).map(normalized).filter(line => line && !pageMarker.test(line));
+  const body = lines.join(' ');
+  if (!/[\p{L}\p{N}]/u.test(body)) return null;
+  const reply = normalized(answer);
+  const bodyMatches = containsPassage(original, body);
+  if (bodyMatches && (!reply || containsPassage(reply, body))) return body.slice(0, 2048).trim();
+
+  // A citation panel can add headings or wrap one sentence across multiple lines.
+  // A fallback fragment needs corroboration from the reply or a full source sentence.
+  const fragments = [...new Set([...body.split(sentenceBreak), ...lines.flatMap(line => line.split(sentenceBreak))])]
+    .filter(text => text !== body && !pageMarker.test(text) && /[\p{L}\p{N}]/u.test(text))
+    .sort((a, b) => b.length - a.length);
+  const isSentence = text => /[.!?。]$/u.test(text);
+  for (const text of fragments) {
+    if ((text === reply || (isSentence(text) && containsPassage(reply, text))) && containsPassage(original, text))
+      return text.slice(0, 2048).trim();
+  }
+  if (bodyMatches) return body.slice(0, 2048).trim();
+  for (const text of fragments) {
+    if (isSentence(text) && containsPassage(original, text, true)) return text.slice(0, 2048).trim();
   }
   return null;
 }
