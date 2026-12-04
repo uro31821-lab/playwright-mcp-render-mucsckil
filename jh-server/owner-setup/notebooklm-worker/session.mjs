@@ -28,6 +28,23 @@ export function notebookId(raw) {
   } catch { return null; }
 }
 
+// Report only the state of the first-party page shown by the browser; OAuth
+// state, user ids, parameters and page content must never enter diagnostics.
+export function providerPage(raw, product, expected) {
+  let url;
+  try {url=new URL(raw);} catch {return 'other';}
+  if (url.protocol!=='https:' || url.username || url.password || url.port) return 'other';
+  if (url.hostname==='accounts.google.com') {
+    return /(?:^|\/)(?:accountchooser|selectaccount|chooseaccount)(?:\/|$)/i.test(url.pathname) ?
+      'google_account_selection_required':'google_sign_in_required';
+  }
+  if (product==='gemini') return url.hostname==='gemini.google.com'?'gemini':'other';
+  if (!['notebook.google.com','notebooklm.google.com'].includes(url.hostname)) return 'other';
+  if (notebookId(raw) && notebookId(raw)===notebookId(expected)) return 'target_notebook';
+  if (/^\/(?:u\/\d+\/?)?$/.test(url.pathname)) return 'notebook_home';
+  return 'other';
+}
+
 async function activeAccount(page, expected) {
   const matches = page.getByRole('button', {name:UI.account}).or(page.getByRole('link', {name:UI.account}));
   await matches.waitFor({state:'visible', timeout:12000});
@@ -36,8 +53,13 @@ async function activeAccount(page, expected) {
 }
 
 export async function verifyOwnerPages(notebook, gemini, settings) {
-  if (notebookId(notebook.url()) !== notebookId(settings.notebookUrl) ||
-      new URL(gemini.url()).origin !== 'https://gemini.google.com') fail('owner_page_unverified');
+  const location=providerPage(notebook.url(),'notebook',settings.notebookUrl);
+  const geminiLocation=providerPage(gemini.url(),'gemini');
+  const categories=[location,geminiLocation];
+  for (const reason of ['google_account_selection_required','google_sign_in_required','notebook_home']) {
+    if (categories.includes(reason)) fail(reason);
+  }
+  if (location !== 'target_notebook' || geminiLocation !== 'gemini') fail('other_provider_page');
   await Promise.all([activeAccount(notebook, settings.ownerEmail), activeAccount(gemini, settings.ownerEmail)]);
   const title = await notebook.locator('input:visible').evaluateAll(inputs => inputs.map(el=>el.value));
   if (!title.includes(settings.notebookTitle)) fail('notebook_title_unverified');
