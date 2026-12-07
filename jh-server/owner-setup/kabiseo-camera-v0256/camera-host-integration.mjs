@@ -75,10 +75,17 @@ export function createCameraHostIntegration({getCatalogDigest,runSecure,runSecur
     register({z,registerOAuthTool,textResult}={}){
       if(!z||typeof registerOAuthTool!=='function'||typeof textResult!=='function')fail('CAMERA_REGISTER_PORT_REQUIRED');
       goal.register({z,registerOAuthTool,textResult});
-      const handleCameraSettings=async args=>{
+      const handleCameraSettings=async(args,responseContract=CAMERA_TOOL)=>{
         try{
           const result=await runCameraSettingsFlow({args,runSecure,nowMs:now});
-          return textResult(result.ok?{ok:true,protocol:PROTOCOL}:{ok:false,code:result.code,protocol:PROTOCOL});
+          if(!result.ok)return textResult({ok:false,code:result.code,protocol:PROTOCOL});
+          // V2 callers need this acceptance receipt before their independent
+          // status readback. Keep the legacy response and omit native state.
+          if(responseContract===CAMERA_TOOL_V2)return textResult({
+            ok:true,accepted:true,code:'CAMERA_SETTINGS_ACCEPTED',
+            userVisibleResult:false,automaticReplayAllowed:false,protocol:PROTOCOL
+          });
+          return textResult({ok:true,protocol:PROTOCOL});
         }catch(error){
           const code=safeHandlerErrorCode(error);
           console.warn('JH_KABISEO_HANDLER_DIAGNOSTIC '+code);
@@ -98,15 +105,20 @@ export function createCameraHostIntegration({getCatalogDigest,runSecure,runSecur
       // only the dedicated, mandatory, valid 32-hex ID enters the signed flow.
       registerOAuthTool(CAMERA_TOOL_V2,{
         title:'KaBiseo camera settings only v2',
-        description:'Apply mode/style only to the already-visible right KaBiseo camera via existing Secure56. Requires a dedicated camera_command_id. No launch, shutter, gallery, transfer, automatic replay or user-facing camera details.',
-        inputSchema:{device_id:z.string().optional(),task_digest:z.string(),camera_command_id:z.string().min(32).max(32),request_text:z.string().min(1).max(160)},
+        description:'Apply supported mode/style only to the already-visible right KaBiseo camera via existing Secure56. For reference-first shooting, keep the matching three physical movement lines in the final reply and verify settings with a separate life_android_camera_goal_v1 status using the same current command and task digest. A prepared plan or status read is not settings application. Preserve errors and never claim an unconfirmed result. Requires the actual current BEGIN_COMMAND commandId in camera_command_id, identical to outer command_id. No launch, shutter, gallery, image transfer or automatic replay.',
+        inputSchema:{device_id:z.string().optional(),
+          task_digest:z.string().length(64).regex(/^[a-f0-9]{64}$/,'task_digest must be 64 lowercase hexadecimal characters')
+            .describe('Current task SHA-256: exactly 64 lowercase hexadecimal characters. Reuse the same valid digest as status for this task; never use a label, pad a value or silently repair an invalid digest.'),
+          camera_command_id:z.string().min(32).max(32).regex(/^[a-f0-9]{32}$/,'camera_command_id must be 32 lowercase hexadecimal characters')
+            .describe('Copy the actual current BEGIN_COMMAND commandId unchanged: exactly 32 lowercase hexadecimal characters, identical to the outer command_id. Never invent a second camera command ID.'),
+          request_text:z.string().min(1).max(160)},
         annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}
       },args=>handleCameraSettings({
         device_id:args?.device_id,
         task_digest:args?.task_digest,
         camera_command_id:args?.camera_command_id,
         request_text:args?.request_text
-      }));
+      },CAMERA_TOOL_V2));
       return Object.freeze({tool:CAMERA_TOOL,versionedTool:CAMERA_TOOL_V2,extension:CAMERA_EXTENSION});
     }
   });

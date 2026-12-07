@@ -61,9 +61,24 @@ export function createGoalHost({getCatalogDigest,runSecure,runSecureFrame,now=Da
     },
     register({z,registerOAuthTool,textResult}){
       registerOAuthTool(GOAL_TOOL,{
-        title:'카비서 현재 화면·GPT 구도·시작 종료',
-        description:'Use start/frame/apply/status/stop. frame reads only the locally enabled visible right camera through an ephemeral signed image upload. GPT reads it, chooses subject/target bounds, zoom, style, mode and exactly three physical movement lines. Verify settings with status and deliver the three lines. ONLY the user pressing the native AUTO button starts capture waiting. There is no remote arm or shutter action. Same start/stop functions as Chopper switch. Never retry an unconfirmed mutation automatically.',
-        inputSchema:{device_id:z.string().optional(),task_digest:z.string(),camera_command_id:z.string().length(32),action:z.enum(Object.keys(actions)),
+        title:'카비서 설정 상태·크기 전용 줌·세 줄 안내 연동',
+        description:[
+          'KaBiseo camera actions: start/frame/apply/status/stop.',
+          'For a current attached reference photo and shooting request, use the reference-first flow: generate and display one composition example from that photo, then include its matching exactly three physical movement lines in the final reply, even when camera settings are unconfirmed.',
+          'In this flow use action=status for signed settings metadata only (session, window, AUTO and manual zoom); do not request frame, screenshot, OCR or image transfer.',
+          'Apply supported mode/style through life_android_camera_settings_v2 and verify with a separate status using the same current command and task digest. A status read alone does not apply settings.',
+          'An example or guidance does not prove live alignment, settings application, capture or saving. Preserve explicit errors and report unconfirmed settings separately from the three lines.',
+          'Reference-first may use a verified SUBJECT_SIZE_ONLY zoom apply under the existing zoom safety, AUTO/manual-zoom and before/after status readback checks; preserve manual zoom and do not infer live alignment.',
+          'frame or full-scene apply requires a separately explicit live-scene request under the existing consent and scope checks; never substitute that path for the reference-first flow.',
+          'ONLY the user pressing the native AUTO button starts capture waiting. There is no remote arm or shutter action. Same start/stop functions as Chopper switch. Never retry an unconfirmed mutation automatically.'
+        ].join(' '),
+        inputSchema:{device_id:z.string().optional(),
+          task_digest:z.string().length(64).regex(/^[a-f0-9]{64}$/,'task_digest must be 64 lowercase hexadecimal characters')
+            .describe('Current task SHA-256: exactly 64 lowercase hexadecimal characters. Compute once from the current command, reference and full request; reuse it for this task. Never use a label, pad a value or silently repair an invalid digest.'),
+          camera_command_id:z.string().length(32).regex(/^[a-f0-9]{32}$/,'camera_command_id must be 32 lowercase hexadecimal characters')
+            .describe('Copy the actual current BEGIN_COMMAND commandId unchanged: exactly 32 lowercase hexadecimal characters, identical to the outer command_id. Never invent a second camera command ID.'),
+          action:z.enum(Object.keys(actions))
+            .describe('Reference-first shooting uses status for settings metadata and may use only a verified SUBJECT_SIZE_ONLY zoom apply under existing zoom safety and status readback checks. Status does not apply settings. frame or full-scene apply requires a separately explicit live-scene request.'),
           goal:z.record(z.string(),z.unknown()).optional()},
         annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}
       },async args=>{

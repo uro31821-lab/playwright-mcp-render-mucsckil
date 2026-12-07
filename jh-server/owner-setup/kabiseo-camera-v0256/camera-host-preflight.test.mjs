@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createCameraHostIntegration} from './camera-host-integration.mjs';
 import {BASE_CATALOG_DIGEST,CAMERA_TOOL,CAMERA_TOOL_V2,PROTOCOL} from './camera-contract.mjs';
 
-const spec=()=>({optional:spec,min:spec,max:spec,length:spec});
+const spec=()=>({optional:spec,min:spec,max:spec,length:spec,regex:spec,describe:spec});
 const z={string:spec,enum:spec,record:spec,unknown:spec};
 const request={request_text:'음식을 시원하고 고급스럽게 찍어줘',
   task_digest:'a'.repeat(64),command_id:'b'.repeat(32),device_id:'phone-1'};
@@ -44,7 +44,10 @@ assert.equal(calls.length,4);
 const v2Args={device_id:'phone-1',task_digest:'a'.repeat(64),
   camera_command_id:'c'.repeat(32),command_id:'outer-mcp-bookkeeping',
   request_text:'음식을 시원하고 고급스럽게 찍어줘'};
-assert.deepEqual(await versionedHandler(v2Args),{ok:true,protocol:PROTOCOL});
+assert.deepEqual(await versionedHandler(v2Args),{
+  ok:true,accepted:true,code:'CAMERA_SETTINGS_ACCEPTED',
+  userVisibleResult:false,automaticReplayAllowed:false,protocol:PROTOCOL
+});
 assert.equal(calls.length,6);
 assert.deepEqual(calls.slice(-2),['kabiseo_camera_binding_status','kabiseo_camera_config']);
 assert.equal(secureRequests.at(-2).mcpToolName,CAMERA_TOOL);

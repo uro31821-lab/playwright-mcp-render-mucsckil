@@ -9,6 +9,9 @@ on:
     branches: [jh-fix3-secure-server]
     paths:
       - 'jh-server/owner-setup/kabiseo-camera-v0256/**'
+      - 'jh-server/owner-setup/deployment/durable-mcp-workflow-patch.mjs'
+      - 'jh-server/owner-setup/ebiseo-audio-v05/audio-compose-current-host.mjs'
+      - 'jh-server/owner-setup/ebiseo-audio-v05/audio-upstream-sources.json'
       - 'jh-server/owner-setup/server-integration/server.mjs'
       - '.github/workflows/kabiseo-camera-v0256.yml'
 
@@ -70,6 +73,11 @@ jobs:
               throw Error("CAMERA_REAL_COMPOSITION_ASSERTION_FAILED");
             console.log("KABISEO_REAL_COMPOSITION_PASS="+x.candidateSha256);
           ' "$TMP_ROOT"
+
+      - name: Real generated MCP metadata, strict inputs and unchanged command fences
+        env:
+          JH_CAMERA_METADATA_RUNTIME_PATH: ${{ runner.temp }}/kabiseo-camera/jh-server/owner-setup/server-integration/server-kabiseo-camera-v0256-candidate.mjs
+        run: node --test jh-server/owner-setup/kabiseo-camera-v0256/camera-mcp-public-contract.test.mjs
 
       - name: Build through Ebiseo activation hook
         run: |
