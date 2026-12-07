@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
-import {copyFileSync,existsSync,mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -133,17 +133,29 @@ test('Windows actual repair CMD reuses only its registered Node and starts the o
     const cleanEnvironment={...environment,PATH:join(environment.SystemRoot,'System32')+';'+environment.SystemRoot};
     delete cleanEnvironment.JH_STATION_NODE_EXE;
     const cmd=join(environment.SystemRoot,'System32','cmd.exe'),entry=join(f.patchRoot,'repair-search.cmd');
-    const run=await new Promise((accept,reject)=>{
+    const runCmd=()=>new Promise((accept,reject)=>{
       const child=spawn(cmd,['/d','/s','/c',`""${entry}""`],{env:cleanEnvironment,windowsVerbatimArguments:true,windowsHide:true,shell:false,stdio:['pipe','pipe','pipe']});
       let output='';const timer=setTimeout(()=>{child.kill();reject(Error('REPAIR_CMD_TIMEOUT'));},45000);
       child.stdout.on('data',chunk=>output+=chunk.toString());child.stderr.on('data',chunk=>output+=chunk.toString());
       child.once('error',error=>{clearTimeout(timer);reject(error);});child.once('close',status=>{clearTimeout(timer);accept({status,output});});child.stdin.end();
     });
+    const run=await runCmd();
     assert.equal(run.status,0,run.output);assert.deepEqual(readFileSync(f.browserPath),f.replacement);
     for(let i=0;i<50&&!existsSync(marker);i++)await delay(100);
     assert.equal(readFileSync(marker,'utf8'),'synthetic original task started');
     assertTaskMatches(await readTaskXml('JHStation-PublicWeb',{environment}),expected);
     assert.equal(run.output.includes('Select the existing Node'),false);
+    const resultDirectory=join(f.patchRoot,'repair-results');
+    const originals=readdirSync(resultDirectory).filter(name=>/^RESULT-.*\.txt$/u.test(name));
+    assert.equal(originals.length,1);const originalResult=readFileSync(join(resultDirectory,originals[0]));
+    const successReport=JSON.parse(originalResult);assert.equal(successReport.stage,'NODE_FINISHED');assert.equal(successReport.reason,'NODE_EXIT_ZERO');
+    renameSync(join(f.patchRoot,'browser.fixed.mjs'),join(f.patchRoot,'browser.fixed.held'));
+    const missingRun=await runCmd();assert.notEqual(missingRun.status,0,missingRun.output);assert.match(missingRun.output,/stage=FILES code=REPAIR_FILE_MISSING/u);
+    assert.deepEqual(readFileSync(join(resultDirectory,originals[0])),originalResult);
+    const next=readdirSync(resultDirectory).filter(name=>/^RESULT-.*\.txt$/u.test(name)&&!originals.includes(name));
+    assert.equal(next.length,1);const failureReport=JSON.parse(readFileSync(join(resultDirectory,next[0])));
+    assert.equal(failureReport.reason,'REPAIR_FILE_MISSING');assert.equal(failureReport.state,'blocked');
+    assert.ok(!JSON.stringify(failureReport).includes(f.root));assert.match(failureReport.exceptionType,/^[A-Za-z0-9_.+]+$/u);
     await delay(250);
   }finally {
     if(created) {
