@@ -1,10 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {provisionBundledRuntime, validateBundledRuntime} from './managed-runtime.mjs';
+
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// Copy actual release bytes across the CI runner's D: build/C: temp volumes.
+// Every directory and file is explicit, and no existing destination is reused.
+function copyDeliveryTree(source, destination) {
+  assert(lstatSync(source).isDirectory(), 'built release root must be a directory');
+  mkdirSync(destination);
+  for (const entry of readdirSync(source, {withFileTypes: true})) {
+    const from = join(source, entry.name), to = join(destination, entry.name);
+    assert(!entry.isSymbolicLink(), 'release fixture must not contain links: ' + from);
+    if (entry.isDirectory()) copyDeliveryTree(from, to);
+    else {
+      assert(entry.isFile(), 'release fixture must contain only regular files: ' + from);
+      copyFileSync(from, to, constants.COPYFILE_EXCL);
+      assert.equal(sha(readFileSync(to)), sha(readFileSync(from)), 'release fixture copy must preserve exact bytes: ' + from);
+    }
+  }
+}
 
 function cleanEnvironment() {
   const environment = {...process.env};
@@ -24,7 +43,9 @@ test('Windows private bundled Node and Playwright run a real browser after the o
     t.after(() => rmSync(directory, {recursive: true, force: true}));
     const bundleRoot = join(directory, '다운로드 설치 bundle');
     const stationState = join(directory, '사용자 appdata', 'JHStation');
-    cpSync(original, bundleRoot, {recursive: true, errorOnExist: true, force: false});
+    for (const relative of ['runtime/runtime-manifest.json', 'data/payload-manifest.json', '실행.cmd'])
+      assert(existsSync(join(original, relative)), 'built release is missing ' + relative);
+    copyDeliveryTree(original, bundleRoot);
     mkdirSync(stationState, {recursive: true});
     const manifest = JSON.parse(readFileSync(join(bundleRoot, 'runtime', 'runtime-manifest.json'), 'utf8'));
     validateBundledRuntime(bundleRoot);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -259,11 +259,29 @@ function isolatedPathEnvironment(overrides = {}) {
   environment.PATH = join(process.env.SystemRoot, 'System32');
   return environment;
 }
+// Copy actual release bytes across the CI runner's D: build/C: temp volumes.
+// Every directory and file is explicit, and no existing destination is reused.
+function copyDeliveryTree(source, destination) {
+  assert(lstatSync(source).isDirectory(), 'built release root must be a directory');
+  mkdirSync(destination);
+  for (const entry of readdirSync(source, {withFileTypes: true})) {
+    const from = join(source, entry.name), to = join(destination, entry.name);
+    assert(!entry.isSymbolicLink(), 'release fixture must not contain links: ' + from);
+    if (entry.isDirectory()) copyDeliveryTree(from, to);
+    else {
+      assert(entry.isFile(), 'release fixture must contain only regular files: ' + from);
+      copyFileSync(from, to, constants.COPYFILE_EXCL);
+      assert.equal(sha(readFileSync(to)), sha(readFileSync(from)), 'release fixture copy must preserve exact bytes: ' + from);
+    }
+  }
+}
 function nativeBundle(f, {missingManifest = false, setupFailure = false} = {}) {
   const source = process.env.JH_STATION_BUNDLED_TEST_ROOT;
   assert(source && existsSync(join(source, 'runtime', 'node.exe')), 'Windows CI must build the actual self-contained delivery before testing');
+  for (const relative of ['runtime/runtime-manifest.json', 'data/payload-manifest.json', 'data/station-web-worker/worker.mjs', '실행.cmd'])
+    assert(existsSync(join(source, relative)), 'built release is missing ' + relative);
   rmSync(f.bundleRoot, {recursive: true, force: true});
-  cpSync(source, f.bundleRoot, {recursive: true, errorOnExist: true, force: false});
+  copyDeliveryTree(source, f.bundleRoot);
   rmSync(f.configPath, {force: true});
   const manifestPath = join(f.bundleRoot, 'data', 'payload-manifest.json');
   if (missingManifest) unlinkSync(manifestPath);
