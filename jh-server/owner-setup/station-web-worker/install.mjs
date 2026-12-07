@@ -138,6 +138,13 @@ export function parseTaskXml(raw) {
 }
 function one(parent,name) {const found=parent.children.filter(child=>child.name===name);if(found.length!==1)fail('TASK_XML_INVALID');return found[0];}
 function scalar(parent,name) {const node=one(parent,name);if(node.children.length||Object.keys(node.attributes).length)fail('TASK_XML_INVALID');return node.text.trim();}
+// Task Scheduler omits values equal to its documented defaults on export.
+// Missing only: duplicates, empty values and explicit alternatives stay invalid.
+// https://learn.microsoft.com/windows/win32/taskschd/security-contexts-for-running-tasks
+// https://learn.microsoft.com/windows/win32/taskschd/task-scheduler-schema
+function defaultedScalar(parent,name,fallback) {
+  return parent.children.some(child=>child.name===name)?scalar(parent,name):fallback;
+}
 function onlyChildren(parent,names) {if(parent.text.trim()||parent.children.some(child=>!names.includes(child.name)))fail('TASK_XML_INVALID');}
 export function assertTaskMatches(xml,expected) {
   const task=parseTaskXml(xml),principals=one(task,'Principals');onlyChildren(principals,['Principal']);
@@ -147,11 +154,11 @@ export function assertTaskMatches(xml,expected) {
   const triggers=one(task,'Triggers');onlyChildren(triggers,['LogonTrigger']);
   const trigger=one(triggers,'LogonTrigger');
   const settings=one(task,'Settings');
-  if(scalar(principal,'UserId')!==expected.sid||scalar(principal,'LogonType')!=='InteractiveToken'||scalar(principal,'RunLevel')!=='LeastPrivilege')fail('EXISTING_TASK_OWNER_MISMATCH');
+  if(scalar(principal,'UserId')!==expected.sid||scalar(principal,'LogonType')!=='InteractiveToken'||defaultedScalar(principal,'RunLevel','LeastPrivilege')!=='LeastPrivilege')fail('EXISTING_TASK_OWNER_MISMATCH');
   if(!principal.attributes.id||actions.attributes.Context!==principal.attributes.id||
      scalar(action,'Command')!==expected.nodePath||scalar(action,'Arguments')!==expected.arguments||scalar(action,'WorkingDirectory')!==expected.runtimeDirectory||
-     scalar(trigger,'UserId')!==expected.sid||scalar(trigger,'Enabled')!=='true'||
-     scalar(settings,'MultipleInstancesPolicy')!=='IgnoreNew'||scalar(settings,'Enabled')!=='true'||scalar(settings,'ExecutionTimeLimit')!=='PT0S')fail('EXISTING_TASK_CONFIGURATION_MISMATCH');
+     scalar(trigger,'UserId')!==expected.sid||defaultedScalar(trigger,'Enabled','true')!=='true'||
+     defaultedScalar(settings,'MultipleInstancesPolicy','IgnoreNew')!=='IgnoreNew'||defaultedScalar(settings,'Enabled','true')!=='true'||scalar(settings,'ExecutionTimeLimit')!=='PT0S')fail('EXISTING_TASK_CONFIGURATION_MISMATCH');
   return true;
 }
 const xmlEscape=value=>String(value).replace(/[&<>"']/gu,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[ch]));

@@ -38,6 +38,21 @@ function filesUnder(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, {withFileTypes: true}).flatMap(entry => entry.isDirectory() ? filesUnder(join(directory, entry.name)) : [join(directory, entry.name)]);
 }
+function cmdDiagnostic(result) {
+  // Only synthetic test workers and isolated fixture paths run through these
+  // commands. Never use this diagnostic helper for a live installer session.
+  return JSON.stringify({status: result.status, signal: result.signal, error: result.error?.message,
+    stdout: String(result.stdout ?? '').slice(0,16384), stderr: String(result.stderr ?? '').slice(0,16384)});
+}
+function checkedNativeTask(t, xml, expected) {
+  try { return assertTaskMatches(xml, expected); }
+  catch (error) {
+    // This XML belongs to our unique synthetic JHStation-CI task, never the
+    // hospital receiver or another existing Windows task.
+    t.diagnostic('SYNTHETIC_CI_EXPORTED_TASK_XML\n' + String(xml).slice(0,128*1024));
+    throw error;
+  }
+}
 
 function fixture(t, {payload = true} = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'JH 한글 native installer ')));
@@ -178,6 +193,25 @@ test('a matching live receiver is reused without reacquiring its setup lock or r
   assert.equal(f.calls.some(call => call.kind === 'native' && ['/create', '/delete', '/end'].includes(call.args[0].toLowerCase())), false);
 });
 
+test('Windows task defaults may be omitted but explicit privilege or scheduling changes still fail', () => {
+  const expected = {sid, nodePath: process.execPath, runtimeDirectory: dirname(process.execPath),
+    arguments: '"synthetic worker.mjs" --watch "synthetic config.json"'};
+  const original = taskXml(expected);
+  const omittedDefaults = original.replace('<RunLevel>LeastPrivilege</RunLevel>', '')
+    .replaceAll('<Enabled>true</Enabled>', '')
+    .replace('<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>', '');
+  assert.equal(assertTaskMatches(omittedDefaults, expected), true);
+  for (const invalid of [
+    original.replace('LeastPrivilege', 'HighestAvailable'),
+    original.replace('InteractiveToken', 'Password'),
+    original.replaceAll('<Enabled>true</Enabled>', '<Enabled>false</Enabled>'),
+    original.replace('IgnoreNew', 'Parallel'),
+    original.replace('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>', ''),
+    original.replace('<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel></RunLevel>'),
+    original.replace('<RunLevel>LeastPrivilege</RunLevel>', '<RunLevel>LeastPrivilege</RunLevel><RunLevel>LeastPrivilege</RunLevel>'),
+  ]) assert.throws(() => assertTaskMatches(invalid, expected));
+});
+
 test('Windows CMD reaches the real Node installer in a Korean/space bundle and records missing payload',
   {skip: process.platform !== 'win32', timeout: 45000}, t => {
     const f = fixture(t, {payload: false});
@@ -188,14 +222,15 @@ test('Windows CMD reaches the real Node installer in a Korean/space bundle and r
     const command = spawnSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'),
       ['/d', '/s', '/c', '""' + entry + '" < NUL"'], {
         env: {...process.env, LOCALAPPDATA: f.environment.LOCALAPPDATA, JH_STATION_NODE_EXE: process.execPath},
-        encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 65536,
+        encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: true, maxBuffer: 65536,
       });
-    assert.equal(command.error, undefined);
-    assert.notEqual(command.status, 0);
+    const diagnostic = cmdDiagnostic(command);
+    assert.equal(command.error, undefined, diagnostic);
+    assert.notEqual(command.status, 0, diagnostic);
     const results = filesUnder(f.dir).filter(path => basename(path) === 'RESULT.txt');
-    assert(results.length >= 1);
+    assert(results.length >= 1, diagnostic);
     assert(results.some(path => textFile(path).includes('PACKAGE_MANIFEST_MISSING')),
-      'the actual Node installer must run; a bootstrap-only failure is insufficient');
+      'the actual Node installer must run; a bootstrap-only failure is insufficient. ' + diagnostic);
   });
 
 test('Windows CMD executes full native payload/config stages and a synthetic setup failure creates no autostart',
@@ -205,14 +240,17 @@ test('Windows CMD executes full native payload/config stages and a synthetic set
     const command = spawnSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'),
       ['/d', '/s', '/c', '""' + entry + '" < NUL"'], {
         env: {...process.env, LOCALAPPDATA: f.environment.LOCALAPPDATA, JH_STATION_NODE_EXE: process.execPath},
-        encoding: 'utf8', timeout: 45000, windowsHide: true, maxBuffer: 65536,
+        encoding: 'utf8', timeout: 45000, windowsHide: true, windowsVerbatimArguments: true, maxBuffer: 65536,
       });
-    assert.equal(command.error, undefined);
-    assert.notEqual(command.status, 0);
+    const diagnostic = cmdDiagnostic(command);
+    assert.equal(command.error, undefined, diagnostic);
+    assert.notEqual(command.status, 0, diagnostic);
     const results = filesUnder(f.dir).filter(path => basename(path) === 'RESULT.txt').map(textFile).join('\n');
-    assert.equal(readFileSync(join(f.stationState, 'synthetic-setup-invoked.local'), 'utf8'), 'SYNTHETIC_NATIVE_SETUP_BOUNDARY');
+    const marker = join(f.stationState, 'synthetic-setup-invoked.local');
+    assert(existsSync(marker), diagnostic + '\nSynthetic fixture results:\n' + results);
+    assert.equal(readFileSync(marker, 'utf8'), 'SYNTHETIC_NATIVE_SETUP_BOUNDARY');
     assert(results.includes('BLOCKED at owner_registration_and_verification: SETUP_OR_VERIFICATION_BLOCKED'),
-      'real Node installer must reach worker --setup after copy/config stages');
+      'real Node installer must reach worker --setup after copy/config stages. ' + diagnostic);
     assert(!results.includes('확인 완료: 현재 사용자 로그인 시 실행되는 자동 시작 등록'));
     t.diagnostic('Actual CMD and Node installer; synthetic worker only. Owner/browser verification and successful autostart are not claimed by this probe.');
   });
@@ -247,7 +285,7 @@ test('Windows scheduler accepts and runs the native same-user XML under a unique
       assert.equal(create.status, 0, 'CI Task Scheduler rejected the exact current-user XML: ' + create.stderr);
       const queried = await runNative(scheduler, ['/Query', '/TN', name, '/XML'], {timeoutMs: 10000});
       assert.equal(queried.status, 0);
-      assertTaskMatches(queried.stdout, expected);
+      checkedNativeTask(t, queried.stdout, expected);
       const started = await runNative(scheduler, ['/Run', '/TN', name], {timeoutMs: 10000});
       assert.equal(started.status, 0, 'CI current-user task could not be started: ' + started.stderr);
       const deadline = Date.now() + 15000;
@@ -268,7 +306,9 @@ test('Windows scheduler accepts and runs the native same-user XML under a unique
       if (createAttempted) {
         const remaining = await runNative(scheduler, ['/Query', '/TN', name, '/XML'], {timeoutMs: 10000});
         if (remaining.status === 0) {
-          assertTaskMatches(remaining.stdout, expected);
+          // The name was generated in this test, is restricted to JHStation-CI,
+          // and /Create never used /F. Always clean that exact test name, even
+          // when schema validation itself was the failing assertion.
           const removed = await runNative(scheduler, ['/Delete', '/TN', name, '/F'], {timeoutMs: 10000});
           assert.equal(removed.status, 0, 'the unique synthetic CI task must be removed');
         }
