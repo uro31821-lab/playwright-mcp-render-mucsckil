@@ -201,7 +201,7 @@ export function openEnrollment({config, ownerKey, clock = Date.now, verifier,
   }
   function browserPage(res, code, title, content, cookie, script) {
     const headers = {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff',
+      'referrer-policy': cookie ? 'same-origin' : 'no-referrer', 'x-frame-options': 'DENY', 'x-content-type-options': 'nosniff',
       'cross-origin-opener-policy': 'same-origin-allow-popups',
       'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; " +
         "script-src 'nonce-" + (script ?? random()) + "' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; " +

@@ -86,7 +86,7 @@ test('real owner verification connects exactly one PC and survives server restar
   assert.match(page.text, /checkbox.*consent.*required/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(page.headers.get('set-cookie'), /Secure; HttpOnly; SameSite=Lax/);
-  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(page.headers.get('referrer-policy'), 'same-origin');
   f.restart(); // Browser challenge, nonce and device request all survive together.
   const done = await f.approve(page);
   assert.equal(done.code, 200);
