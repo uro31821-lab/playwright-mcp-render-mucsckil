@@ -4,15 +4,19 @@
 
 등록 지문 복사, 서버 환경 변수 편집, RESULT 전달, 같은 설치기의 재실행은 정상 설치 절차에 포함되지 않습니다. PC의 Windows 로그인과 브라우저에서의 소유자 승인은 실제 사용자 확인이므로 설치기가 대신 승인하지 않습니다.
 
-## 기존 환경 재사용
+## 실행 환경을 포함한 설치본
 
-설치 진입점은 기존 Node로 실행하는 `install.mjs`입니다. PowerShell `.ps1` 파일 실행에 의존하지 않습니다. 기존 Node 22.13 이상, Playwright, Chrome 또는 Edge를 사용합니다. Node나 Playwright의 위치를 자동으로 확인하지 못했을 때만 기존 파일·폴더를 선택합니다. 새 앱이나 유료 API를 설치하지 않고, 진료 프로그램과 네트워크 설정을 변경하지 않습니다.
+설치본에 공식 Windows x64 Node 실행 파일과 검증한 Playwright 모듈을 포함합니다. `실행.cmd`는 동봉된 Node의 고정 SHA-256을 확인한 뒤 `install.mjs`를 실행합니다. 기존 Node의 설치 위치, PATH 또는 JH-STATION 폴더를 찾거나 사용자에게 선택하게 하지 않습니다. PowerShell `.ps1` 파일 실행이나 실행 정책 변경도 필요하지 않습니다.
+
+설치기는 동봉된 실행 환경 전체를 검사하여 현재 사용자의 `%LOCALAPPDATA%/JHStation/managed-runtime/<manifest SHA-256>`에 배치합니다. 자동 시작은 이 보존된 Node와 모듈을 사용하므로 설치 완료 후 다운로드·압축 해제 폴더를 옮겨도 실행 경로가 바뀌지 않습니다. 기존 Chrome 또는 Edge는 자동 확인하여 사용합니다. 시스템 Node, PATH, 기존 Codex·Antigravity, 진료 프로그램과 네트워크 설정은 변경하지 않습니다.
+
+병원 PC에서 기존 Node를 찾지 못해 파일 선택창이 열린 실제 문제를 이 구성으로 해소합니다. 빌드 단계에서 공식 다운로드의 고정 해시와 npm 패키지의 고정 integrity를 검증하고, 최종 ZIP에 준비된 파일만 넣습니다. 사용자 PC에서 Node 또는 npm을 별도로 내려받거나 패키지 설치 명령을 입력할 필요가 없습니다.
 
 수신기는 서버로 나가는 HTTPS 연결만 사용합니다. 공개 웹 작업은 로그인 정보를 넣지 않은 새 브라우저 세션에서 검색·페이지 읽기로 제한됩니다. 메일 정리, 로그인된 계정의 변경, 예약·결제, 임의 셸 명령, 기존 Codex·Antigravity의 권한 확장은 이 버전의 작업 범위가 아닙니다.
 
 ## 한 번의 설치에서 확인하는 범위
 
-1. 패키지 파일의 실제 SHA-256, 기존 실행 환경 및 브라우저 바이너리를 확인합니다.
+1. 패키지 파일과 동봉된 실행 환경의 실제 SHA-256, 기존 Chrome 또는 Edge 바이너리를 확인합니다.
 2. 전용 자격증명을 Windows 현재 사용자 DPAPI로 보호합니다. 비밀값은 화면·로그·프로세스 인수에 표시하지 않습니다.
 3. 기존 JH 서버의 정확한 승인 페이지를 기본 브라우저로 엽니다. 등록된 소유자의 Google 계정 확인과 PC 연결 승인을 기다립니다. 승인 대기는 최대 약 10분이며 Ctrl+C로 취소할 수 있습니다.
 4. 서버 인증을 확인하고 실제 작업 큐에 고정된 공개 Google 홈페이지 읽기 검사를 접수합니다. 현재 PC의 Playwright가 페이지를 읽고 같은 작업 번호로 결과를 회신해야 통과합니다. 요청 번호와 실행 영수증을 보존하므로 통신이 끊겨도 브라우저 작업을 다시 실행하지 않습니다.
@@ -45,8 +49,10 @@
 
 ## 전달 패키지
 
-최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
+최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`, `runtime/node.exe`, `runtime/runtime-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 payload manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
 
-필수 런타임은 worker/local/browser/setup-client, station-web contract, NotebookLM local/session의 7개 모듈입니다. `station-web-worker/install.mjs`를 포함해 최소 8개 manifest entries가 필요하고 설정 예시까지 9개를 권장합니다. 과거 `install.ps1`은 최종 패키지에 넣지 않습니다. 테스트·Windows CI harness·README·최상위 CMD·manifest 자신도 내부 payload 목록에서 제외합니다. 최상위 CMD를 ASCII/CRLF로 materialize한 뒤 실제 전달 bytes의 해시를 계산합니다. 설치기는 Node 기본 모듈만 사용하므로 manifest 누락 상태에서도 설명과 RESULT를 기록할 수 있습니다.
+실행 환경 manifest는 플랫폼·아키텍처·고정 버전과 `runtime/` 기준 상대 경로·크기·SHA-256을 보관합니다. 자기 자신을 제외한 모든 런타임 파일을 열거하며 Node와 양쪽 Playwright 패키지의 라이선스·출처도 포함합니다. 설치기는 알 수 없는 파일, 누락, 변조, 링크와 기존 후보의 불일치를 거부합니다. 설치 모듈의 필수 목록은 `REQUIRED_PAYLOAD`가 기준입니다.
 
-Windows CI에서는 실제 CMD → Node 설치기의 한글·공백 경로 실행, 전체 파일 복사와 설정 단계, 통제된 worker 실패 뒤 자동 시작 미등록을 확인합니다. 별도의 임시 CI 예약 작업으로 같은 XML의 현재 사용자·InteractiveToken·LeastPrivilege 등록과 실행을 검사하고 즉시 해당 시험 등록만 제거합니다. 운영 `JHStation-PublicWeb` 작업은 CI 시험에서 변경하지 않습니다. Windows 전용 DPAPI 검사는 실제 현재 사용자 암호화와 별도 프로세스의 복호화를 확인합니다. Linux에서 이 검사들이 건너뛰어지면 Windows 검증 완료로 보고하지 않습니다.
+`build-bundle.mjs --output <새 폴더> --cache <캐시 폴더>`로 공식 고정 입력을 확인하고 전달 폴더를 준비합니다. 기존 출력은 덮어쓰지 않습니다. 최상위 CMD는 `__NODE_SHA256__` 자리표시자를 실제 공식 Node 해시로 치환해 ASCII/CRLF로 출력합니다. 원본 템플릿을 그대로 배포하면 안 됩니다. 최종 ZIP은 현재 JH 개발 도구의 무결성 포장기로 만듭니다. 과거 `install.ps1`, 테스트·CI harness는 전달본에 포함하지 않습니다.
+
+Windows CI는 Node가 PATH에 없고 기존 JH-STATION·Playwright를 찾을 수 없는 격리 환경에서 실제 최종 CMD를 실행합니다. 한글·공백 경로, 동봉 Node·Playwright, 실제 브라우저의 합성 페이지 읽기, 보존된 실행 환경, 누락·변조 차단을 확인합니다. 통제된 owner setup 실패는 자동 시작을 등록하지 않아야 합니다. 별도의 고유 CI 예약 작업은 실제 등록·원본 확인·실행 후 제거합니다. DPAPI 검사는 실제 현재 사용자 암호화와 별도 프로세스의 복호화를 확인합니다. 운영 계정 인증이나 병원 PC 설치가 CI에서 이뤄졌다고 표현하지 않습니다.

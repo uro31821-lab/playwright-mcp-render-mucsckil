@@ -77,7 +77,7 @@ jobs:
           node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/*.test.mjs jh-server/owner-setup/notebooklm-worker/*.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs
   station-windows-installer:
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out the candidate
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -87,10 +87,18 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22'
-      - name: Verify the actual CMD entry, native scheduler, DPAPI and one-session client
+      - name: Build the exact Windows delivery with its private pinned runtime
+        shell: powershell
+        run: |
+          $deliveryPath = Join-Path $env:RUNNER_TEMP 'JH bundled delivery'
+          $cachePath = Join-Path $env:RUNNER_TEMP 'JH bundled cache'
+          node jh-server/owner-setup/station-web-worker/build-bundle.mjs --output $deliveryPath --cache $cachePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "JH_STATION_BUNDLED_TEST_ROOT=$deliveryPath"
+      - name: Verify no-picker CMD, private runtime, real browser, native scheduler and DPAPI
         shell: powershell
         env:
           CI: 'true'
         run: |
-          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

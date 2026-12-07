@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "platform": "win32",
+  "arch": "x64",
+  "node": {
+    "version": "22.23.5",
+    "url": "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+    "sha256": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
+    "executableSha256": "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a",
+    "checksumsUrl": "https://nodejs.org/dist/v22.23.5/SHASUMS256.txt",
+    "releaseUrl": "https://nodejs.org/en/blog/release/v22.23.5"
+  },
+  "packages": [
+    {
+      "name": "playwright",
+      "version": "1.62.0-alpha-2026-06-29",
+      "url": "https://registry.npmjs.org/playwright/-/playwright-1.62.0-alpha-2026-06-29.tgz",
+      "integrity": "sha512-ugaMuh6rAOqmbaxrM7+XQSs7M6yPXykq5gVugJPClHcJ4Cqxmky5rDHhrCt4wmaILUeMdI7kPBCx3zMx2Qu+bg=="
+    },
+    {
+      "name": "playwright-core",
+      "version": "1.62.0-alpha-2026-06-29",
+      "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.62.0-alpha-2026-06-29.tgz",
+      "integrity": "sha512-/13EvW8l9Bmvt9nKHey+OcvZ8nob2FM8BCKBsUNwbXgmT4Hc0XX2b6mOErU0RBYNedOCa9q15USI7SY9K17v4w=="
+    }
+  ]
+}

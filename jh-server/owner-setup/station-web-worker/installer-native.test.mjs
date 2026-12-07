@@ -2,20 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {runInstaller, runNative, taskXml, assertTaskMatches, readWindowsIdentity, readTaskXml} from './install.mjs';
+import {runInstaller, runNative, taskXml, assertTaskMatches, readWindowsIdentity, readTaskXml, REQUIRED_PAYLOAD} from './install.mjs';
 
 const base = fileURLToPath(new URL('.', import.meta.url));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const sid = 'S-1-5-21-123456789-234567890-345678901-1001';
 const taskName = 'JHStation-PublicWeb';
-const required = ['station-web-worker/install.mjs', 'station-web-worker/worker.mjs', 'station-web-worker/local.mjs',
-  'station-web-worker/browser.mjs', 'station-web-worker/setup-client.mjs', 'station-web/contract.mjs',
-  'notebooklm-worker/local.mjs', 'notebooklm-worker/session.mjs'];
+const required = REQUIRED_PAYLOAD;
 const syntheticWorker = `
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -74,7 +72,7 @@ function fixture(t, {payload = true} = {}) {
     for (const relative of required) {
       const file = join(bundleRoot, 'data', relative);
       mkdirSync(dirname(file), {recursive: true});
-      const bytes = relative.endsWith('/install.mjs') ? readFileSync(join(base, 'install.mjs')) :
+      const bytes = ['/install.mjs', '/managed-runtime.mjs'].some(suffix => relative.endsWith(suffix)) ? readFileSync(join(base, basename(relative))) :
         Buffer.from(relative.endsWith('/worker.mjs') ? syntheticWorker : '// Synthetic installer test payload only.\n');
       writeFileSync(file, bytes); manifest.files.push({path: relative, sha256: sha(bytes)});
     }
@@ -115,7 +113,8 @@ function fixture(t, {payload = true} = {}) {
     assert.fail('unhandled synthetic task command');
   };
   const deps = {platform: 'win32', environment, nodePath: process.execPath, native, log: message => reports.push(String(message)),
-    hasPlaywright: () => true, delay: async () => {}, receiverAlive: () => running,
+    provisionRuntime: async () => ({nodePath: process.execPath, playwrightRoot, runtimeDigest: 'b'.repeat(64)}),
+    delay: async () => {}, receiverAlive: () => running,
     existingEvidence: () => ({worker: info, verification}),
     worker: async request => {
       calls.push({kind: 'worker', command: request.command});
@@ -252,37 +251,78 @@ test('task readback preserves Unicode and accepts only the exact current OS acco
   assert.throws(() => assertTaskMatches(exported.replace('<UserId>' + sid + '</UserId>', '<UserId>HOSPITAL\\의사</UserId>'), expected));
 });
 
-test('Windows CMD reaches the real Node installer in a Korean/space bundle and records missing payload',
-  {skip: process.platform !== 'win32', timeout: 45000}, t => {
+function isolatedPathEnvironment(overrides = {}) {
+  const environment = {...process.env, ...overrides};
+  for (const key of Object.keys(environment)) {
+    if (['path', 'node_path', 'node_options', 'jh_station_node_exe'].includes(key.toLowerCase())) delete environment[key];
+  }
+  environment.PATH = join(process.env.SystemRoot, 'System32');
+  return environment;
+}
+// Copy actual release bytes across the CI runner's D: build/C: temp volumes.
+// Every directory and file is explicit, and no existing destination is reused.
+function copyDeliveryTree(source, destination) {
+  assert(lstatSync(source).isDirectory(), 'built release root must be a directory');
+  mkdirSync(destination);
+  for (const entry of readdirSync(source, {withFileTypes: true})) {
+    const from = join(source, entry.name), to = join(destination, entry.name);
+    assert(!entry.isSymbolicLink(), 'release fixture must not contain links: ' + from);
+    if (entry.isDirectory()) copyDeliveryTree(from, to);
+    else {
+      assert(entry.isFile(), 'release fixture must contain only regular files: ' + from);
+      copyFileSync(from, to, constants.COPYFILE_EXCL);
+      assert.equal(sha(readFileSync(to)), sha(readFileSync(from)), 'release fixture copy must preserve exact bytes: ' + from);
+    }
+  }
+}
+function nativeBundle(f, {missingManifest = false, setupFailure = false} = {}) {
+  const source = process.env.JH_STATION_BUNDLED_TEST_ROOT;
+  assert(source && existsSync(join(source, 'runtime', 'node.exe')), 'Windows CI must build the actual self-contained delivery before testing');
+  for (const relative of ['runtime/runtime-manifest.json', 'data/payload-manifest.json', 'data/station-web-worker/worker.mjs', '실행.cmd'])
+    assert(existsSync(join(source, relative)), 'built release is missing ' + relative);
+  rmSync(f.bundleRoot, {recursive: true, force: true});
+  copyDeliveryTree(source, f.bundleRoot);
+  rmSync(f.configPath, {force: true});
+  const manifestPath = join(f.bundleRoot, 'data', 'payload-manifest.json');
+  if (missingManifest) unlinkSync(manifestPath);
+  if (setupFailure) {
+    const path = join(f.bundleRoot, 'data', 'station-web-worker', 'worker.mjs');
+    writeFileSync(path, syntheticWorker);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const item = manifest.files.find(item => item.path === 'station-web-worker/worker.mjs');
+    assert(item); item.sha256 = sha(Buffer.from(syntheticWorker));
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+  }
+  return join(f.bundleRoot, '실행.cmd');
+}
+function runBundleEntry(f, entry) {
+  const environment = isolatedPathEnvironment({LOCALAPPDATA: f.environment.LOCALAPPDATA, USERPROFILE: f.environment.USERPROFILE});
+  const lookup = spawnSync(join(process.env.SystemRoot, 'System32', 'where.exe'), ['node.exe'], {env: environment, encoding: 'utf8'});
+  assert.notEqual(lookup.status, 0, 'the Windows entry probe must not resolve an installed Node through PATH');
+  return spawnSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'),
+    ['/d', '/s', '/c', '""' + entry + '" < NUL"'], {
+      env: environment, encoding: 'utf8', timeout: 90000, windowsHide: true,
+      windowsVerbatimArguments: true, maxBuffer: 65536,
+    });
+}
+
+test('Windows CMD uses its bundled Node with empty Node PATH in a Korean/space directory and records missing payload',
+  {skip: process.platform !== 'win32', timeout: 120000}, t => {
     const f = fixture(t, {payload: false});
-    const entry = join(f.bundleRoot, '실행.cmd'), installer = join(f.bundleRoot, 'data', 'station-web-worker', 'install.mjs');
-    mkdirSync(dirname(installer), {recursive: true});
-    writeFileSync(entry, readFileSync(join(base, '실행.cmd')));
-    writeFileSync(installer, readFileSync(join(base, 'install.mjs')));
-    const command = spawnSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'),
-      ['/d', '/s', '/c', '""' + entry + '" < NUL"'], {
-        env: {...process.env, LOCALAPPDATA: f.environment.LOCALAPPDATA, JH_STATION_NODE_EXE: process.execPath},
-        encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: true, maxBuffer: 65536,
-      });
-    const diagnostic = cmdDiagnostic(command);
+    const entry = nativeBundle(f, {missingManifest: true});
+    const command = runBundleEntry(f, entry), diagnostic = cmdDiagnostic(command);
     assert.equal(command.error, undefined, diagnostic);
     assert.notEqual(command.status, 0, diagnostic);
     const results = filesUnder(f.dir).filter(path => basename(path) === 'RESULT.txt');
     assert(results.length >= 1, diagnostic);
     assert(results.some(path => textFile(path).includes('PACKAGE_MANIFEST_MISSING')),
-      'the actual Node installer must run; a bootstrap-only failure is insufficient. ' + diagnostic);
+      'the actual bundled Node installer must run; a bootstrap-only failure is insufficient. ' + diagnostic);
   });
 
-test('Windows CMD executes full native payload/config stages and a synthetic setup failure creates no autostart',
-  {skip: process.platform !== 'win32' || process.env.CI !== 'true', timeout: 60000}, t => {
-    const f = fixture(t), entry = join(f.bundleRoot, '실행.cmd');
-    writeFileSync(entry, readFileSync(join(base, '실행.cmd')));
-    const command = spawnSync(join(process.env.SystemRoot, 'System32', 'cmd.exe'),
-      ['/d', '/s', '/c', '""' + entry + '" < NUL"'], {
-        env: {...process.env, LOCALAPPDATA: f.environment.LOCALAPPDATA, JH_STATION_NODE_EXE: process.execPath},
-        encoding: 'utf8', timeout: 45000, windowsHide: true, windowsVerbatimArguments: true, maxBuffer: 65536,
-      });
-    const diagnostic = cmdDiagnostic(command);
+test('Windows CMD with no installed runtime uses bundled modules through real native/config stages and stops at synthetic setup failure',
+  {skip: process.platform !== 'win32' || process.env.CI !== 'true', timeout: 120000}, t => {
+    const f = fixture(t), entry = nativeBundle(f, {setupFailure: true});
+    const command = runBundleEntry(f, entry), diagnostic = cmdDiagnostic(command);
     assert.equal(command.error, undefined, diagnostic);
     assert.notEqual(command.status, 0, diagnostic);
     const results = filesUnder(f.dir).filter(path => basename(path) === 'RESULT.txt').map(textFile).join('\n');
@@ -290,9 +330,35 @@ test('Windows CMD executes full native payload/config stages and a synthetic set
     assert(existsSync(marker), diagnostic + '\nSynthetic fixture results:\n' + results);
     assert.equal(readFileSync(marker, 'utf8'), 'SYNTHETIC_NATIVE_SETUP_BOUNDARY');
     assert(results.includes('BLOCKED at owner_registration_and_verification: SETUP_OR_VERIFICATION_BLOCKED'),
-      'real Node installer must reach worker --setup after copy/config stages. ' + diagnostic);
+      'real bundled Node installer must reach worker --setup after copying a private runtime and configuring it. ' + diagnostic);
     assert(!results.includes('확인 완료: 현재 사용자 로그인 시 실행되는 자동 시작 등록'));
-    t.diagnostic('Actual CMD and Node installer; synthetic worker only. Owner/browser verification and successful autostart are not claimed by this probe.');
+    const config = JSON.parse(readFileSync(f.configPath, 'utf8'));
+    assert(config.playwrightRoot.startsWith(join(f.stationState, 'managed-runtime')));
+    assert(!config.playwrightRoot.startsWith(f.bundleRoot));
+    assert(existsSync(join(config.playwrightRoot, 'node_modules', 'playwright', 'package.json')));
+    t.diagnostic('Actual shipped CMD, private Node/Playwright copy, OS identity and installer/config; only worker enrollment is synthetic and fails before autostart. No production registration was attempted.');
+  });
+
+test('Windows entry records missing or tampered private Node and never reaches owner setup',
+  {skip: process.platform !== 'win32', timeout: 180000}, t => {
+    for (const change of ['missing', 'tampered']) {
+      const f = fixture(t), entry = nativeBundle(f, {setupFailure: true});
+      const nodePath = join(f.bundleRoot, 'runtime', 'node.exe');
+      if (change === 'missing') unlinkSync(nodePath);
+      else appendFileSync(nodePath, 'SYNTHETIC_TAMPERED_NODE_MUST_NOT_EXECUTE');
+      const command = runBundleEntry(f, entry), diagnostic = cmdDiagnostic(command);
+      assert.equal(command.error, undefined, diagnostic);
+      assert.notEqual(command.status, 0, diagnostic);
+      if (change === 'tampered') {
+        assert.equal(command.status, 12, diagnostic);
+        assert(String(command.stdout).includes('BUNDLED_NODE_VERIFICATION_FAILED'), diagnostic);
+      }
+      const results = filesUnder(f.dir).filter(path => basename(path) === 'RESULT.txt');
+      assert(results.length >= 1, 'bootstrap failures must persist a current result. ' + diagnostic);
+      assert(results.some(path => textFile(path).includes('BOOTSTRAP_NOT_CONFIRMED')));
+      assert(!existsSync(join(f.stationState, 'synthetic-setup-invoked.local')));
+      assert(!existsSync(join(f.stationState, 'managed-runtime')));
+    }
   });
 
 test('Windows scheduler accepts and runs the native same-user XML under a unique disposable CI task name',

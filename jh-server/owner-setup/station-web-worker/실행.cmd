@@ -18,19 +18,25 @@ if not exist "%JH_STATION_INSTALLER%" (
   echo The data folder or installer is missing.
   goto finish
 )
-if defined JH_STATION_NODE_EXE if not exist "%JH_STATION_NODE_EXE%" set "JH_STATION_NODE_EXE="
-if defined JH_STATION_NODE_EXE goto node_found
-for /f "delims=" %%N in ('where.exe node.exe 2^>nul') do if not defined JH_STATION_NODE_EXE set "JH_STATION_NODE_EXE=%%N"
-if defined JH_STATION_NODE_EXE goto node_found
-for %%N in ("%ProgramFiles%\nodejs\node.exe" "%ProgramFiles(x86)%\nodejs\node.exe" "%LOCALAPPDATA%\Programs\nodejs\node.exe" "%LOCALAPPDATA%\JHStation\node.exe" "%LOCALAPPDATA%\JHStation\runtime\node.exe" "%USERPROFILE%\JH-STATION\node.exe" "C:\JH-STATION\node.exe" "C:\JH-STATION\node\node.exe" "C:\JH-STATION\runtime\node.exe") do if not defined JH_STATION_NODE_EXE if exist "%%~N" set "JH_STATION_NODE_EXE=%%~N"
-if defined JH_STATION_NODE_EXE goto node_found
-echo Select the EXISTING Node runtime. No application will be installed.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.OpenFileDialog; $picker.Title='Select the existing Node runtime'; $picker.Filter='Node runtime (node.exe)|node.exe'; $picker.CheckFileExists=$true; try { if($picker.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK -or [IO.Path]::GetFileName($picker.FileName) -ne 'node.exe') { exit 2 }; if($env:JH_STATION_ACTION -eq '--remove') { & $picker.FileName $env:JH_STATION_INSTALLER --bundle-root $env:JH_STATION_BUNDLE --launch-id $env:JH_STATION_LAUNCH_ID --remove } else { & $picker.FileName $env:JH_STATION_INSTALLER --bundle-root $env:JH_STATION_BUNDLE --launch-id $env:JH_STATION_LAUNCH_ID }; exit $LASTEXITCODE } finally { $picker.Dispose() }"
+set "JH_STATION_NODE_EXE=%JH_STATION_BUNDLE%runtime\node.exe"
+if not exist "%JH_STATION_NODE_EXE%" (
+  echo The bundled runtime is missing. Extract the COMPLETE delivery ZIP.
+  goto finish
+)
+if not exist "%JH_STATION_BUNDLE%runtime\runtime-manifest.json" (
+  echo The bundled runtime manifest is missing. Extract the COMPLETE delivery ZIP.
+  goto finish
+)
+echo Preparing the included JH Station runtime. No file selection is needed.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $nodeItem=Get-Item -LiteralPath $env:JH_STATION_NODE_EXE; if(($nodeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 12 }; $nodeDigest=(Get-FileHash -LiteralPath $env:JH_STATION_NODE_EXE -Algorithm SHA256).Hash; if($nodeDigest -cne '__NODE_SHA256__'.ToUpperInvariant()) { exit 12 }; exit 0 } catch { exit 13 }"
 set "JH_STATION_EXIT=%ERRORLEVEL%"
-goto finish
-:node_found
+if not "%JH_STATION_EXIT%"=="0" (
+  echo BUNDLED_NODE_VERIFICATION_FAILED
+  goto finish
+)
 "%JH_STATION_NODE_EXE%" "%JH_STATION_INSTALLER%" --bundle-root "%JH_STATION_BUNDLE%." --launch-id "%JH_STATION_LAUNCH_ID%" %JH_STATION_ACTION%
 set "JH_STATION_EXIT=%ERRORLEVEL%"
+goto finish
 :finish
 "%SystemRoot%\System32\findstr.exe" /L /C:"%JH_STATION_LAUNCH_ID%" "%JH_STATION_BUNDLE%RESULT.txt" >nul 2>&1
 if not errorlevel 1 goto reported
