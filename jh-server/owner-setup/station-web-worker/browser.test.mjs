@@ -38,7 +38,7 @@ function httpStub(fixtures, seen = []) {
   };
 }
 
-function fakeChromium({beforeNavigate, launched} = {}) {
+function fakeChromium({beforeNavigate, afterNavigate, beforeCapture, launched} = {}) {
   const state = {launch: null, context: null, closed: 0, contextClosed: 0, navigations: [], fulfillments: []};
   const frame = {};
   const context = new EventEmitter();
@@ -68,8 +68,10 @@ function fakeChromium({beforeNavigate, launched} = {}) {
     state.navigations.push({url, options});
     if (beforeNavigate) await beforeNavigate({navigate, page, url});
     await navigate(url);
+    if (afterNavigate) await afterNavigate({navigate, page, url});
   };
   page.evaluate = async () => {
+    await beforeCapture?.({navigate, page});
     const value = JSON.parse(String(lastBody));
     return Array.isArray(value) ? value[Math.min(captureIndex++, value.length - 1)] : value;
   };
@@ -194,6 +196,105 @@ test('observed login and challenge states become needs_user and never produce co
     error => error.message === reason && error.outcome === 'needs_user');
     assert.equal(state.closed, 1);
   }
+});
+
+test('search client navigation keeps the exact provider query while allowing harmless server parameters', async () => {
+  for (const provider of ['google', 'naver']) {
+    const task = {kind: 'search', query: '제주 김포 항공편과 강남 숙소', provider, limit: 2};
+    const initial = allowedUrl(searchUrl(task)), changed = new URL(initial);
+    changed.searchParams.set(provider === 'google' ? 'sei' : 'where', provider === 'google' ? 'synthetic-search-state' : 'nexearch');
+    const final = allowedUrl(changed.href), seen = [];
+    const {chromium} = fakeChromium({afterNavigate: async ({navigate, url}) => {if (url === initial) await navigate(final);}});
+    const result = await executePublicWeb(task, {chromium, lookup, request: httpStub(new Map([
+      [initial, {page: fixturePage({title: 'Initial search document'})}],
+      [final, {page: fixturePage({title: 'Final search document', text: '동일 검색어의 최종 공개 검색 결과입니다.'})}],
+    ]), seen)});
+    assert.equal(allowedUrl(result.pages[0].requestedUrl), initial);
+    assert.equal(result.pages[0].url, final);
+    assert.equal(result.pages[0].title, 'Final search document');
+    assert.deepEqual(seen.map(row => row.url), [initial, final]);
+  }
+});
+
+test('a client search navigation can be followed by a separately guarded HTTP redirect', async () => {
+  const task = {kind: 'search', query: '제주 항공편', provider: 'google', limit: 2};
+  const initial = allowedUrl(searchUrl(task)), client = new URL(initial), redirected = new URL(initial);
+  client.searchParams.set('sei', 'synthetic-client');
+  redirected.hostname = 'www.google.co.kr'; redirected.searchParams.set('hl', 'ko');
+  const next = allowedUrl(client.href), final = allowedUrl(redirected.href), seen = [];
+  const {chromium} = fakeChromium({afterNavigate: async ({navigate, url}) => {if (url === initial) await navigate(next);}});
+  const result = await executePublicWeb(task, {chromium, lookup, request: httpStub(new Map([
+    [initial, {page: fixturePage()}], [next, {status: 302, headers: {location: final}}],
+    [final, {page: fixturePage({title: 'Guarded regional search'})}],
+  ]), seen)});
+  assert.equal(result.pages[0].url, final);
+  assert.deepEqual(seen.map(row => row.url), [initial, next, final]);
+});
+
+test('search client navigation never permits changed or duplicate queries, another provider, credentials, or private destinations', async () => {
+  const task = {kind: 'search', query: '제주 김포', provider: 'google', limit: 2};
+  const initial = allowedUrl(searchUrl(task)), encoded = encodeURIComponent(task.query);
+  const denied = [
+    [`https://www.google.com/search?q=changed&num=2`, 'web_navigation_blocked'],
+    [`https://www.google.com/search?q=${encoded}&q=${encoded}`, 'web_navigation_blocked'],
+    [`https://search.naver.com/search.naver?query=${encoded}`, 'web_navigation_blocked'],
+    [`https://www.booking.com/?q=${encoded}`, 'web_navigation_blocked'],
+    [`https://www.google.com/checkout?q=${encoded}`, 'web_navigation_blocked'],
+    [`https://www.google.com/search?q=${encoded}&token=secret`, 'web_navigation_blocked'],
+    ['https://127.0.0.1/search?q=fixture', 'web_navigation_blocked'],
+    ['https://accounts.google.com/ServiceLogin', 'web_authentication_required'],
+    ['https://www.google.com/sorry/index', 'web_challenge_required'],
+    ['https://consent.google.com/', 'web_challenge_required'],
+  ];
+  for (const [destination, reason] of denied) {
+    const seen = [], {chromium} = fakeChromium({afterNavigate: async ({navigate}) => {await navigate(destination);}});
+    await assert.rejects(executePublicWeb(task, {chromium, lookup,
+      request: httpStub(new Map([[initial, {page: fixturePage()}]]), seen)}), {message: reason}, destination);
+    assert.deepEqual(seen.map(row => row.url), [initial], 'blocked destination never reaches the HTTPS broker');
+  }
+});
+
+test('same-query script navigation requires an already delivered search document and has a shared five-request bound', async () => {
+  const task = {kind: 'search', query: '제주 호텔', provider: 'google', limit: 2};
+  const initial = allowedUrl(searchUrl(task)), destinations = Array.from({length: 5}, (_, index) => {
+    const url = new URL(initial); url.searchParams.set('sei', String(index)); return allowedUrl(url.href);
+  });
+  const earlySeen = [], early = fakeChromium({beforeNavigate: async ({navigate}) => {await navigate(destinations[0]);}});
+  await assert.rejects(executePublicWeb(task, {chromium: early.chromium, lookup, request: httpStub(new Map(), earlySeen)}), {message: 'web_navigation_blocked'});
+  assert.equal(earlySeen.length, 0);
+  const seen = [], {chromium} = fakeChromium({afterNavigate: async ({navigate}) => {for (const url of destinations) await navigate(url);}});
+  await assert.rejects(executePublicWeb(task, {chromium, lookup,
+    request: httpStub(new Map([initial, ...destinations].map(url => [url, {page: fixturePage()}])), seen)}), {message: 'web_navigation_blocked'});
+  assert.equal(seen.length, 5, 'the sixth main request is blocked before HTTPS');
+});
+
+test('permitted client navigation during capture retries a destroyed context and captures only the final document', async () => {
+  const task = {kind: 'search', query: '제주 김포', provider: 'google', limit: 2};
+  const initial = allowedUrl(searchUrl(task)), changed = new URL(initial); changed.searchParams.set('sei', 'late-client');
+  const final = allowedUrl(changed.href); let redirected = false;
+  const {chromium} = fakeChromium({beforeCapture: async ({navigate}) => {
+    if (!redirected) {redirected = true; await navigate(final); throw Error('Execution context was destroyed, most likely because of a navigation.');}
+  }});
+  const result = await executePublicWeb(task, {chromium, lookup, request: httpStub(new Map([
+    [initial, {page: fixturePage({title: 'Initial document'})}], [final, {page: fixturePage({title: 'Final document'})}],
+  ]))});
+  assert.equal(result.pages[0].url, final);
+  assert.equal(result.pages[0].title, 'Final document');
+});
+
+test('search challenges and unexpected read-script navigation stay blocked after a document is delivered', async () => {
+  const task = {kind: 'search', query: '제주 호텔', provider: 'google', limit: 2};
+  const initial = allowedUrl(searchUrl(task)), changed = new URL(initial); changed.searchParams.set('sei', 'synthetic-state');
+  const final = allowedUrl(changed.href);
+  for (const [fixture, reason] of [[{status: 429}, 'web_challenge_required'], [{page: fixturePage({challenge: true})}, 'web_challenge_required']]) {
+    const {chromium} = fakeChromium({afterNavigate: async ({navigate}) => {await navigate(final);}});
+    await assert.rejects(executePublicWeb(task, {chromium, lookup, request: httpStub(new Map([[initial, {page: fixturePage()}], [final, fixture]]))}),
+      error => error.message === reason && error.outcome === 'needs_user');
+  }
+  const seen = [], {chromium} = fakeChromium({afterNavigate: async ({navigate}) => {await navigate(pageUrl + 'other');}});
+  await assert.rejects(executePublicWeb({kind: 'read', urls: [pageUrl]}, {chromium, lookup,
+    request: httpStub(new Map([[pageUrl, {page: fixturePage()}]]), seen)}), {message: 'web_navigation_blocked'});
+  assert.equal(seen.length, 1);
 });
 
 test('an unexpected script-initiated navigation is aborted before any HTTP request', async () => {

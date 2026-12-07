@@ -212,18 +212,34 @@ function capturePage(page) {
 // DOMContentLoaded alone can mean only an SPA's loading shell is present.
 // Wait at most four seconds for non-loading main content to remain stable over
 // two read-only samples. Unsupported/busy pages produce an unverified outcome.
-async function readyCapture(page, signal) {
+async function readyCapture(page, signal, {settle = async () => {}, pending = () => false, navigationRetry = () => false} = {}) {
   const loading = /^(?:(?:loading|fetching|searching)(?:\s+(?:data|results|flights|hotels))?|please\s+wait|just\s+a\s+moment|(?:불러오는|로딩|검색|조회|처리)\s*중(?:입니다)?|잠시만?\s*기다려\s*주세요)[\s.!…]*$/iu;
   let previous, stable = 0;
   for (let sample = 0; sample <= 16; ++sample) {
     if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
-    const captured = await capturePage(page);
+    await settle();
+    if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
+    const sampleUrl = page.url();
+    let captured;
+    try {captured = await capturePage(page);}
+    catch (error) {
+      if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
+      // A permitted same-query search navigation may replace the execution
+      // context between samples. Retry only this known navigation race within
+      // the existing four-second budget, never a policy or arbitrary error.
+      if (!navigationRetry() || !/execution context was destroyed|cannot find context with specified id/iu.test(error?.message ?? '')) throw error;
+    }
+    if (!captured) {
+      previous = undefined; stable = 0;
+      if (sample < 16) await pause(250, undefined, {signal});
+      continue;
+    }
     if (captured.password) throw failure('web_authentication_required');
     if (captured.challenge || /(?:unusual traffic from your computer network|our systems have detected unusual traffic|자동입력 방지 문자를|로봇이 아닙니다)/iu.test(captured.text))
       throw failure('web_challenge_required');
     const content = normalizeText(captured.contentText ?? captured.text, 8000);
-    const ready = !captured.busy && !!normalizeText(captured.title, 240) && !!content && !loading.test(content);
-    const signature = ready ? captured.title + '\n' + content : null;
+    const ready = !pending() && page.url() === sampleUrl && !captured.busy && !!normalizeText(captured.title, 240) && !!content && !loading.test(content);
+    const signature = ready ? sampleUrl + '\n' + captured.title + '\n' + content : null;
     stable = ready && signature === previous ? stable + 1 : 0;
     if (ready && stable >= 2) return captured;
     previous = signature;
@@ -245,6 +261,7 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
   const timeout = setTimeout(() => control.abort(failure('web_timeout')), TOTAL_TIMEOUT);
   timeout.unref();
   let browser, context, page, fatal, expectedNavigation, mainRedirect;
+  let mainRequests = 0, pendingMain = 0, searchDocumentReady = false;
   const active = control.signal, budget = {requests: 0, bytes: 0};
   const stop = reason => {fatal ??= failure(reason); control.abort(fatal);};
   const closing = () => {void browser?.close().catch(() => {});};
@@ -272,6 +289,7 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
     await context.route('**/*', async route => {
       const req = route.request(), raw = req.url();
       let main = false;
+      let tracked = false;
       try {main = req.isNavigationRequest() && req.frame() === page?.mainFrame();} catch {}
       try {
         if (active.aborted) {await route.abort(); return;}
@@ -279,9 +297,19 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
           if (main) stop(userStep(raw) ?? 'web_navigation_blocked');
           await route.abort(); return;
         }
-        if (req.isNavigationRequest() && (!main || allowedUrl(raw) !== expectedNavigation)) {
-          if (main) stop(userStep(raw) ?? 'web_navigation_blocked');
-          await route.abort(); return;
+        if (req.isNavigationRequest()) {
+          const target = allowedUrl(raw);
+          if (!main || (target !== expectedNavigation &&
+              !(task.kind === 'search' && searchDocumentReady && acceptableNavigation(task, expectedNavigation, target)))) {
+            if (main) stop(userStep(raw) ?? 'web_navigation_blocked');
+            await route.abort(); return;
+          }
+          // HTTP and page-script navigations share one bound. Search scripts
+          // may only remain on the same provider endpoint with the exact query;
+          // read tasks retain their exact expected-navigation requirement.
+          if (++mainRequests > 5) {stop('web_navigation_blocked'); await route.abort(); return;}
+          expectedNavigation = target;
+          pendingMain++; tracked = true;
         }
         let response = await publicResponse(raw, {pins, signal: active, budget, request, headers: req.headers(), method: req.method()});
         if (response.redirect && main) {
@@ -298,11 +326,12 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
         if (main && (response.status < 200 || response.status >= 400)) throw failure('web_page_unavailable');
         if (main && !/^(?:text\/html|application\/xhtml\+xml|text\/plain)(?:;|$)/iu.test(response.headers['content-type'] ?? ''))
           throw failure('web_result_unverified');
+        if (main && task.kind === 'search') searchDocumentReady = true;
         await route.fulfill(response);
       } catch (error) {
         if (main) stop(fixedReasons.has(error?.message) ? error.message : 'web_page_unavailable');
         try {await route.abort();} catch {}
-      }
+      } finally {if (tracked) pendingMain--;}
     });
     page = await context.newPage();
     page.setDefaultTimeout(PAGE_TIMEOUT);
@@ -312,18 +341,30 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
     for (const requestedUrl of urls) {
       check();
       expectedNavigation = allowedUrl(requestedUrl);
-      let redirects = 0;
-      for (;;) {
-        mainRedirect = null;
-        await page.goto(expectedNavigation, {waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT});
+      mainRedirect = null; mainRequests = 0; searchDocumentReady = false;
+      const navigate = async () => {
+        try {await page.goto(expectedNavigation, {waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT});}
+        catch (error) {
+          check();
+          if (!(task.kind === 'search' && mainRequests > 1 &&
+              /net::ERR_ABORTED|interrupted by another navigation/iu.test(error?.message ?? ''))) throw error;
+        }
         check();
-        if (!mainRedirect) break;
-        if (++redirects > 4) throw failure('web_navigation_blocked');
-        expectedNavigation = mainRedirect;
-      }
-      if (!acceptableNavigation(task, requestedUrl, page.url())) throw failure(userStep(page.url()) ?? 'web_navigation_blocked');
-      const captured = await readyCapture(page, active);
+      };
+      const settle = async () => {
+        while (mainRedirect) {
+          expectedNavigation = mainRedirect; mainRedirect = null;
+          await navigate();
+        }
+      };
+      await navigate(); await settle();
+      // Capture only a settled document before checking the final URL. An
+      // accepted client redirect can still be committing after goto is aborted;
+      // transient about:blank/loading state is not itself a completed result.
+      const captured = await readyCapture(page, active, {settle, pending: () => pendingMain > 0 || !!mainRedirect,
+        navigationRetry: () => task.kind === 'search' && mainRequests > 1});
       check();
+      if (!acceptableNavigation(task, requestedUrl, page.url())) throw failure(userStep(page.url()) ?? 'web_navigation_blocked');
       const text = normalizeText(captured.text, 8000), title = normalizeText(captured.title, 240);
       if (!text || !title) throw failure('web_result_unverified');
       const links = [], seen = new Set();
