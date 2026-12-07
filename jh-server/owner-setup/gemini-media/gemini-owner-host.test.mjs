@@ -428,6 +428,14 @@ const cases = [
   }, analysis: true, generation: true}
 ];
 
+// Production combines the peer worker with the separately scoped read-only
+// station issuer. Testing these flags only in separate profiles misses routing
+// collisions even when the tool catalog and each isolated handler both pass.
+const peerParentCase = cases.find(c => c.env.JH_PEER_PREPARATION_NOTICE_JSON);
+cases.push({...peerParentCase,
+  name: 'station read-only OAuth and public web worker on the complete peer parent',
+  env: {...peerParentCase.env, JH_STATION_STATUS_OAUTH: '1'}, station: true});
+
 for (const c of cases) test('real generated owner HTTP: ' + c.name, {timeout: 60000}, () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'jh-gemini-owner-http-'));
   const mount = path.join(directory, 'mount');

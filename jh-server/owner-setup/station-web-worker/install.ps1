@@ -168,7 +168,8 @@ try {
             } finally { $picker.Dispose() }
         }
         $browserChannel = 'chrome'
-        $chromeCandidates = @((Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'), (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'))
+        $chromeRoots = @($env:ProgramFiles, $env:LOCALAPPDATA, ${env:ProgramFiles(x86)}) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $chromeCandidates = @($chromeRoots | ForEach-Object { Join-Path $_ 'Google\Chrome\Application\chrome.exe' })
         $chromePresent = @($chromeCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }).Count -gt 0
         if (-not $chromePresent) {
             $edgeFile = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'

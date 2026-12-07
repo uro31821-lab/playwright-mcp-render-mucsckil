@@ -19,8 +19,11 @@ export function composePeer(source){
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{notebookBridge.close();stationBridge.close();});}\n'+source;
   const route='  const url=new URL(req.url||"/","http://localhost");\n';
-  out=one(out,route,route+'  if(notebookBridge && await notebookBridge.worker(req,res))return;\n');
-  out=one(out,route,route+'  if(stationBridge && await stationBridge.worker(req,res))return;\n');
+  // Gemini composition installs its read-only /station/* handler immediately
+  // after this anchor. Exact worker endpoints must run first, with their own
+  // existing worker authentication; all other paths retain the scoped issuer.
+  out=one(out,route,'  if(stationBridge && await stationBridge.worker(req,res))return;\n'+
+    '  if(notebookBridge && await notebookBridge.worker(req,res))return;\n'+route);
   out=one(out,'function createMcp(){','function createMcp(peerRequest){');
   out=one(out,'const server=createMcp();','const server=createMcp(req);');
   const registration='  jhAudioHost56.register({z,registerOAuthTool});';
