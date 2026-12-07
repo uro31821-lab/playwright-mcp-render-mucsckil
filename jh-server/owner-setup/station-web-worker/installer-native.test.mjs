@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
-import {runInstaller, runNative, taskXml, assertTaskMatches} from './install.mjs';
+import {runInstaller, runNative, taskXml, assertTaskMatches, readWindowsIdentity, readTaskXml} from './install.mjs';
 
 const base = fileURLToPath(new URL('.', import.meta.url));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -84,10 +84,19 @@ function fixture(t, {payload = true} = {}) {
   const verification = {status: 'verified', jobId: 'cc804ea9-c92b-4d05-841d-34d47871a360', taskDigest: 'a'.repeat(64), worker: info,
     verifiedAt: Date.now(), source: 'synthetic_installer_fixture', chatgptConversationVerified: false};
   let task = null, running = false;
-  const native = async (exe, args) => {
+  const native = async (exe, args, options = {}) => {
     calls.push({kind: 'native', exe, args: [...args]});
     const name = basename(exe).toLowerCase(), command = args[0]?.toLowerCase();
     if (name === 'whoami.exe') return {status: 0, stdout: '"synthetic\\user","' + sid + '"\r\n', stderr: ''};
+    if (name === 'powershell.exe') {
+      assert(!args.includes('-File') && !args.join(' ').includes('ExecutionPolicy'));
+      if (args.join(' ').includes('WindowsIdentity'))
+        return {status: 0, stdout: JSON.stringify({sid, accountName: 'synthetic\\user'}), stderr: ''};
+      assert(args.join(' ').includes('Schedule.Service'));
+      assert.equal(options.input, taskName);
+      assert(task, 'only an existing exact task may be queried through COM');
+      return {status: 0, stdout: task, stderr: ''};
+    }
     assert.equal(name, 'schtasks.exe', 'functional tests must not run another native command');
     if (command === '/query') {
       if (args.some(arg => arg.toLowerCase() === '/xml')) return task ? {status: 0, stdout: task, stderr: ''} :
@@ -135,7 +144,8 @@ test('native installer validates and copies a full payload before owner setup an
   assert.match(f.task, /<RunLevel>LeastPrivilege<\/RunLevel>/);
   assert(f.task.includes(sid));
   assert.equal(f.calls.filter(call => call.kind === 'native' && call.args[0].toLowerCase() === '/create').length, 1);
-  assert.equal(f.calls.some(call => call.kind === 'native' && /powershell|pwsh/i.test(call.exe)), false);
+  assert.equal(f.calls.some(call => call.kind === 'native' &&
+    (call.args.includes('-File') || call.args.join(' ').includes('ExecutionPolicy'))), false);
   const installed = filesUnder(join(f.stationState, 'public-web-runtime'));
   for (const item of f.manifest.files) {
     const suffix = item.path.split('/').join(process.platform === 'win32' ? '\\' : '/');
@@ -212,6 +222,36 @@ test('Windows task defaults may be omitted but explicit privilege or scheduling 
   ]) assert.throws(() => assertTaskMatches(invalid, expected));
 });
 
+test('task readback preserves Unicode and accepts only the exact current OS account alias', async () => {
+  const expected = {sid, accountName: 'HOSPITAL\\의사', nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    runtimeDirectory: 'C:\\JH 한글 & 공백\\runtime', arguments: '"C:\\JH 한글 & 공백\\worker.mjs" --watch "C:\\설정 파일.json"'};
+  const name = 'JHStation-CI-' + randomUUID();
+  const original = taskXml(expected, name);
+  const exported = original.replace('<UserId>' + sid + '</UserId>', '<UserId>hospital\\의사</UserId>');
+  const observed = [];
+  const native = async (exe, args, options = {}) => {
+    observed.push({exe, args, options});
+    assert(!args.includes('-File') && !args.join(' ').includes('ExecutionPolicy'));
+    if (args.join(' ').includes('WindowsIdentity'))
+      return {status: 0, stdout: JSON.stringify({sid, accountName: expected.accountName}), stderr: ''};
+    assert(args.join(' ').includes('Schedule.Service'));
+    assert.equal(options.input, name);
+    assert.equal(args.join(' ').includes(name), false, 'task name is stdin data, not command text');
+    return {status: 0, stdout: exported, stderr: ''};
+  };
+  const environment = {SystemRoot: 'C:\\Windows'};
+  assert.deepEqual(await readWindowsIdentity({environment, native}), {sid, accountName: expected.accountName});
+  const readback = await readTaskXml(name, {environment, native});
+  assert.equal(readback, exported);
+  assert(readback.includes('한글') && readback.includes('의사'));
+  assert.equal(assertTaskMatches(readback, expected), true);
+  assert.equal(observed.length, 2);
+  for (const foreign of ['different\\의사', 'HOSPITAL\\다른사람', 'hospital\\의사-extra'])
+    assert.throws(() => assertTaskMatches(exported.replace('hospital\\의사', foreign), expected));
+  assert.throws(() => assertTaskMatches(exported.replaceAll('한글', '??'), expected));
+  assert.throws(() => assertTaskMatches(exported.replace('<UserId>' + sid + '</UserId>', '<UserId>HOSPITAL\\의사</UserId>'), expected));
+});
+
 test('Windows CMD reaches the real Node installer in a Korean/space bundle and records missing payload',
   {skip: process.platform !== 'win32', timeout: 45000}, t => {
     const f = fixture(t, {payload: false});
@@ -261,19 +301,17 @@ test('Windows scheduler accepts and runs the native same-user XML under a unique
     const name = 'JHStation-CI-' + randomUUID();
     assert.notEqual(name, taskName);
     const scheduler = join(process.env.SystemRoot, 'System32', 'schtasks.exe');
-    const whoami = join(process.env.SystemRoot, 'System32', 'whoami.exe');
     let createAttempted = false, expected;
     try {
-      const identity = await runNative(whoami, ['/user', '/fo', 'csv', '/nh'], {timeoutMs: 10000});
-      assert.equal(identity.status, 0, 'read-only current-user identity query must succeed');
-      const actualSid = identity.stdout.match(/"(S-1-[0-9-]+)"/u)?.[1];
-      assert(actualSid, 'native identity output must contain one SID');
+      const identity = await readWindowsIdentity();
+      assert.match(identity.sid, /^S-1-[0-9-]+$/u);
+      assert(identity.accountName, 'the fixed OS identity query must return its exact account alias');
       const markerPath = join(dir, 'synthetic task completion.txt'), configPath = join(dir, 'synthetic config.json');
       const workerPath = join(dir, 'synthetic worker.mjs');
       writeFileSync(configPath, JSON.stringify({markerPath}), 'utf8');
       writeFileSync(workerPath, "import {readFileSync,writeFileSync} from 'node:fs';\n" +
         "const config=JSON.parse(readFileSync(process.argv[3],'utf8'));writeFileSync(config.markerPath,JSON.stringify({status:'SYNTHETIC_CI_TASK_FINISHED',pid:process.pid}));\n", 'utf8');
-      expected = {sid: actualSid, nodePath: process.execPath, runtimeDirectory: dir,
+      expected = {...identity, nodePath: process.execPath, runtimeDirectory: dir,
         arguments: '"' + workerPath + '" --watch "' + configPath + '"'};
       const xml = taskXml(expected, name);
       assert(xml.includes('\\' + name + '</URI>'));
@@ -283,9 +321,9 @@ test('Windows scheduler accepts and runs the native same-user XML under a unique
       createAttempted = true;
       const create = await runNative(scheduler, ['/Create', '/TN', name, '/XML', xmlPath], {timeoutMs: 15000});
       assert.equal(create.status, 0, 'CI Task Scheduler rejected the exact current-user XML: ' + create.stderr);
-      const queried = await runNative(scheduler, ['/Query', '/TN', name, '/XML'], {timeoutMs: 10000});
-      assert.equal(queried.status, 0);
-      checkedNativeTask(t, queried.stdout, expected);
+      const queried = await readTaskXml(name);
+      assert(queried.includes('한글'), 'COM readback must preserve the actual Unicode task paths');
+      checkedNativeTask(t, queried, expected);
       const started = await runNative(scheduler, ['/Run', '/TN', name], {timeoutMs: 10000});
       assert.equal(started.status, 0, 'CI current-user task could not be started: ' + started.stderr);
       const deadline = Date.now() + 15000;

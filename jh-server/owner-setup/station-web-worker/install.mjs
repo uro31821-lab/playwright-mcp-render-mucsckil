@@ -15,6 +15,9 @@ export const REQUIRED_PAYLOAD=Object.freeze([
 const ORIGIN='https://jh-secure-bridge-fix4.onrender.com';
 const TASK_NAMESPACE='http://schemas.microsoft.com/windows/2004/02/mit/task';
 const sidPattern=/^S-1-(?:\d+-){1,14}\d+$/;
+const validTaskName=name=>name===TASK_NAME||/^JHStation-CI-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(name);
+const accountNameValid=value=>typeof value==='string'&&value.length>0&&value.length<=256&&value.trim()===value&&!/[\u0000-\u001f\u007f]/u.test(value);
+const accountFold=value=>value.replace(/[A-Z]/gu,letter=>letter.toLowerCase());
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hex=/^[a-f0-9]{64}$/;
 const fixedProgress=Object.freeze({
@@ -154,16 +157,21 @@ export function assertTaskMatches(xml,expected) {
   const triggers=one(task,'Triggers');onlyChildren(triggers,['LogonTrigger']);
   const trigger=one(triggers,'LogonTrigger');
   const settings=one(task,'Settings');
+  const triggerOwner=scalar(trigger,'UserId');
+  // Windows exports this trigger as the current account name, even when the
+  // submitted XML used its SID. Only that OS-observed account is equivalent;
+  // ASCII case is insignificant, while Unicode code points remain exact.
+  const triggerMatches=triggerOwner===expected.sid||(accountNameValid(expected.accountName)&&accountFold(triggerOwner)===accountFold(expected.accountName));
   if(scalar(principal,'UserId')!==expected.sid||scalar(principal,'LogonType')!=='InteractiveToken'||defaultedScalar(principal,'RunLevel','LeastPrivilege')!=='LeastPrivilege')fail('EXISTING_TASK_OWNER_MISMATCH');
   if(!principal.attributes.id||actions.attributes.Context!==principal.attributes.id||
      scalar(action,'Command')!==expected.nodePath||scalar(action,'Arguments')!==expected.arguments||scalar(action,'WorkingDirectory')!==expected.runtimeDirectory||
-     scalar(trigger,'UserId')!==expected.sid||defaultedScalar(trigger,'Enabled','true')!=='true'||
+     !triggerMatches||defaultedScalar(trigger,'Enabled','true')!=='true'||
      defaultedScalar(settings,'MultipleInstancesPolicy','IgnoreNew')!=='IgnoreNew'||defaultedScalar(settings,'Enabled','true')!=='true'||scalar(settings,'ExecutionTimeLimit')!=='PT0S')fail('EXISTING_TASK_CONFIGURATION_MISMATCH');
   return true;
 }
 const xmlEscape=value=>String(value).replace(/[&<>"']/gu,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[ch]));
 export function taskXml(expected,name=TASK_NAME) {
-  if(name!==TASK_NAME&&!/^JHStation-CI-[a-f0-9-]{36}$/u.test(name))fail('TASK_CONFIGURATION_INVALID');
+  if(!validTaskName(name))fail('TASK_CONFIGURATION_INVALID');
   if(!sidPattern.test(expected.sid)||[expected.nodePath,expected.arguments,expected.runtimeDirectory].some(value=>typeof value!=='string'||/[\u0000-\u001f]/u.test(value)))fail('TASK_CONFIGURATION_INVALID');
   return '<?xml version="1.0" encoding="UTF-16"?>\r\n'+
     `<Task version="1.2" xmlns="${TASK_NAMESPACE}"><RegistrationInfo><Description>JH Station public anonymous read-only web receiver.</Description><URI>\\${name}</URI></RegistrationInfo>`+
@@ -182,9 +190,31 @@ function csvRows(raw) {
     if(quoted)fail('NATIVE_RESPONSE_INVALID');fields.push(current);return fields;
   });
 }
-async function queryTask(native,taskExecutable) {
+export async function readWindowsIdentity({environment=process.env,native=runNative}={}) {
+  if(!environment.SystemRoot)fail('CURRENT_USER_SID_UNAVAILABLE');
+  const powershell=join(environment.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const command='$ErrorActionPreference="Stop"; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); try { [Console]::Write((@{sid=$identity.User.Value;accountName=$identity.Name}|ConvertTo-Json -Compress)) } finally { $identity.Dispose() }';
+  const response=await native(powershell,['-NoProfile','-NonInteractive','-Command',command],{timeoutMs:15000});
+  const text=decodeNative(response.stdout);let identity;
+  try{if(response.status!==0||text.length>4096)fail('CURRENT_USER_SID_UNAVAILABLE');identity=JSON.parse(text);}catch{fail('CURRENT_USER_SID_UNAVAILABLE');}
+  if(!identity||Object.keys(identity).some(key=>!['sid','accountName'].includes(key))||!sidPattern.test(identity.sid)||!accountNameValid(identity.accountName))fail('CURRENT_USER_SID_UNAVAILABLE');
+  return {sid:identity.sid,accountName:identity.accountName};
+}
+export async function readTaskXml(name=TASK_NAME,{environment=process.env,native=runNative}={}) {
+  if(!validTaskName(name)||!environment.SystemRoot)fail('TASK_CONFIGURATION_INVALID');
+  const powershell=join(environment.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  // Native schtasks output uses a console code page and can lose Korean paths.
+  // Read the existing Task.Xml BSTR through the OS COM API and write UTF-8.
+  // This fixed query never evaluates a .ps1 file or changes execution policy.
+  const command='$ErrorActionPreference="Stop"; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); $taskName=[Console]::In.ReadToEnd(); if($taskName -cnotmatch "\\AJHStation-(?:PublicWeb|CI-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\\z") { exit 2 }; $service=New-Object -ComObject Schedule.Service; try { $service.Connect(); $task=$service.GetFolder("\\").GetTask($taskName); [Console]::Write($task.Xml) } finally { if($null -ne $task) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($task) }; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($service) }';
+  const response=await native(powershell,['-NoProfile','-NonInteractive','-Command',command],{timeoutMs:15000,input:name});
+  const xml=decodeNative(response.stdout);
+  if(response.status!==0||!xml.trim()||xml.length>128*1024)fail('TASK_QUERY_UNAVAILABLE');
+  return xml;
+}
+async function queryTask(native,taskExecutable,environment) {
   const query=await native(taskExecutable,['/Query','/TN',TASK_NAME,'/XML'],{timeoutMs:15000});
-  if(query.status===0)return decodeNative(query.stdout);
+  if(query.status===0)return readTaskXml(TASK_NAME,{environment,native});
   const list=await native(taskExecutable,['/Query','/FO','CSV','/NH'],{timeoutMs:15000});
   if(list.status!==0||csvRows(list.stdout).some(row=>row[0].replace(/^\\/u,'')===TASK_NAME))fail('TASK_QUERY_UNAVAILABLE');
   return null;
@@ -304,11 +334,9 @@ export async function runInstaller({bundleRoot,remove=false,launchId=randomUUID(
     const runtimeDirectory=join(stationState,'public-web-runtime',payload.candidateId);
     const workerPath=join(runtimeDirectory,'station-web-worker','worker.mjs');
     const taskExecutable=join(environment.SystemRoot,'System32','schtasks.exe');
-    const identity=await native(join(environment.SystemRoot,'System32','whoami.exe'),['/user','/fo','csv','/nh'],{timeoutMs:15000});
-    const identityRows=csvRows(identity.stdout);const sid=identityRows[0]?.[1];
-    if(identity.status!==0||identityRows.length!==1||!sidPattern.test(sid))fail('CURRENT_USER_SID_UNAVAILABLE');
-    const expected={sid,nodePath,runtimeDirectory,arguments:`"${workerPath}" --watch "${configurationFile}"`};
-    const present=await queryTask(native,taskExecutable);
+    const {sid,accountName}=await readWindowsIdentity({environment,native});
+    const expected={sid,accountName,nodePath,runtimeDirectory,arguments:`"${workerPath}" --watch "${configurationFile}"`};
+    const present=await queryTask(native,taskExecutable,environment);
     if(present)assertTaskMatches(present,expected);
     if(remove) {
       stage='same_user_remove';
@@ -364,7 +392,7 @@ export async function runInstaller({bundleRoot,remove=false,launchId=randomUUID(
           const created=await native(taskExecutable,['/Create','/TN',TASK_NAME,'/XML',xmlFile],{timeoutMs:15000});
           if(created.status!==0)fail('TASK_REGISTRATION_BLOCKED');
         }finally{if(existsSync(xmlFile))unlinkSync(xmlFile);}
-        const registered=await queryTask(native,taskExecutable);if(!registered)fail('TASK_REGISTRATION_UNCONFIRMED');assertTaskMatches(registered,expected);
+        const registered=await queryTask(native,taskExecutable,environment);if(!registered)fail('TASK_REGISTRATION_UNCONFIRMED');assertTaskMatches(registered,expected);
         report('확인 완료: 현재 사용자 로그인 시 실행되는 자동 시작 등록');
       }
       stage='receiver_start';
