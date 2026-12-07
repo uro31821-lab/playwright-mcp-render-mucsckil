@@ -303,9 +303,10 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       // and tombstone acknowledgements above only repeat immutable history;
       // they do not authorize a new completion after that registration changes.
       if (expectedInfo && row.machine !== mac(['machine', expectedInfo])) return {status: 'evidence_unverified'};
-      let result;
+      let result, resultTask;
       if (input.outcome === 'completed' || Object.hasOwn(input, 'result')) {
-        result = validResult(input.result, {task: open(row.id + '/task', row.payload), taskDigest: row.task_digest,
+        resultTask = open(row.id + '/task', row.payload);
+        result = validResult(input.result, {task: resultTask, taskDigest: row.task_digest,
           claimedAt: row.claimed_at, expiresAt: row.expires, now: at}, open(row.id + '/worker', row.worker_info));
         if (!result) return {status: 'evidence_unverified'};
         if (queueKind === 'checkout') {
@@ -316,6 +317,16 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       }
       db.prepare('UPDATE station_web_jobs SET state=?,terminal_at=?,receipt=?,result=?,reason=? WHERE id=?')
         .run(input.outcome, at, receiptDigest, result ? seal(row.id + '/result', result) : null, input.reason ?? null, row.id);
+      // Only an authenticated, lease-bound NEW review produced before local
+      // handoff can release the reservation. Unknown/expired/lost receipts and
+      // completed user_control remain latched. Receipt replay returns above,
+      // so an old refusal cannot unlock a later handoff in the same session.
+      if (queueKind === 'checkout' && input.outcome === 'completed' &&
+          resultTask?.operation === 'handoff' && resultTask.reason === 'payment' &&
+          result?.state === 'ready_for_payment' && result.reason === 'checkout_review_changed' &&
+          result.revision > resultTask.revision && !result.handoff) {
+        db.prepare('UPDATE station_checkout_sessions SET manual_only=0 WHERE id=?').run(result.sessionId);
+      }
       return {status: input.outcome, jobId: row.id, taskDigest: row.task_digest};
     });
   }

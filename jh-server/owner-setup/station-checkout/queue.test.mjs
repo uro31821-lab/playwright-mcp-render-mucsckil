@@ -200,6 +200,56 @@ test('payment handoff latches terminal human control even when its completion is
   }
 });
 
+test('only a verified fresh review refusal unlocks handoff; replay cannot unlock the next handoff', t => {
+  const f = fixture(t), input = opening();
+  f.enqueue(input);
+  complete(f, f.claim(), {state: 'ready_for_payment', reason: 'checkout_payment_ready', ...paymentSummary()});
+  const transfer = task('handoff', input.sessionId, {revision: 1, reason: 'payment'});
+  f.enqueue(transfer);
+  const claim = f.claim();
+  const changed = {state: 'ready_for_payment', reason: 'checkout_review_changed', revision: 2,
+    ...paymentSummary(), summary: {...paymentSummary().summary, amount: 250000}};
+  f.advance(1);
+  for (const overrides of [{revision: 1}, {reason: 'checkout_payment_ready'}, {sessionId: randomUUID()},
+    {actionId: randomUUID()}, {handoff: {surface: 'hospital_pc_window', reason: 'payment'}}]) {
+    assert.equal(f.queue.complete(receipt(claim, {...changed, ...overrides}), workerHash, info).status, 'evidence_unverified');
+    assert.equal(f.enqueue(task('snapshot', input.sessionId)).status, 'checkout_manual_control_only');
+  }
+  const proof = complete(f, claim, changed);
+  assert.equal(f.queue.status(owner, claim.jobId).result.summary.amount, 250000);
+  f.restart();
+  const retry = task('handoff', input.sessionId, {revision: 2, reason: 'payment'});
+  assert.equal(f.enqueue(retry).status, 'queued');
+  assert.equal(f.queue.complete(proof, workerHash, info).status, 'completed');
+  assert.equal(f.enqueue(task('snapshot', input.sessionId)).status, 'checkout_manual_control_only',
+    'replaying the previous refusal must not release the new handoff reservation');
+  const second = f.claim();
+  complete(f, second, {state: 'user_control', reason: 'checkout_user_control',
+    handoff: {surface: 'hospital_pc_window', reason: 'payment'}, ...paymentSummary()});
+  assert.equal(f.queue.complete(proof, workerHash, info).status, 'completed');
+  assert.equal(f.enqueue(task('snapshot', input.sessionId)).status, 'checkout_manual_control_only');
+});
+
+test('unverified or interrupted payment handoffs retain their manual-control reservation', t => {
+  for (const failure of ['needs_user', 'outcome_unknown', 'expired_refusal']) {
+    const f = fixture(t), input = opening();
+    f.enqueue(input);
+    complete(f, f.claim(), {state: 'ready_for_payment', reason: 'checkout_payment_ready', ...paymentSummary()});
+    f.enqueue(task('handoff', input.sessionId, {revision: 1, reason: 'payment'}));
+    const claim = f.claim();
+    if (failure === 'expired_refusal') {
+      f.advance(LEASE_MS + 1);
+      assert.equal(f.queue.complete(receipt(claim, {state: 'ready_for_payment', reason: 'checkout_review_changed',
+        revision: 2, ...paymentSummary()}), workerHash, info).status, 'outcome_unknown');
+    } else {
+      complete(f, claim, {state: failure, revision: 1,
+        reason: failure === 'needs_user' ? 'checkout_stale_snapshot' : 'execution_interrupted'});
+    }
+    f.restart();
+    assert.equal(f.enqueue(task('handoff', input.sessionId, {revision: 2, reason: 'payment'})).status, 'checkout_manual_control_only');
+  }
+});
+
 test('two queue connections cannot overlap one browser session or reserve handoff over pending work', t => {
   const f = fixture(t), {input} = opened(f);
   const first = f.enqueue(task('snapshot', input.sessionId));

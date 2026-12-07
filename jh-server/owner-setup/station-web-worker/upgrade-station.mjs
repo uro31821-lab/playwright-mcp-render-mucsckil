@@ -20,6 +20,7 @@ export const UPGRADE_BASE_FILES=Object.freeze([
 export const UPGRADE_REQUIRED_FILES=Object.freeze([...UPGRADE_BASE_FILES,
   'station-web-worker/managed-runtime.mjs','station-web-worker/receiver-health.mjs',
   'station-web-worker/checkout-client.mjs','station-web-worker/checkout-browser.mjs',
+  'station-web-worker/checkout-profiles.json',
   'station-web/health.mjs','station-checkout/contract.mjs'
 ]);
 function directory(path,{create=false}={}) {

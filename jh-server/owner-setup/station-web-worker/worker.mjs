@@ -1,7 +1,7 @@
 import {createRequire} from 'node:module';
 import {join,resolve} from 'node:path';
 import {lstatSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {credential,digest,localSettings,reserve,acquireLock,openOutbox,openSetupJournal} from './local.mjs';
 import {normalizeTask,taskDigest,workerInfo,safeReasons,validResult} from '../station-web/contract.mjs';
@@ -9,6 +9,7 @@ import {executePublicWeb} from './browser.mjs';
 import {runSetup,setupReasons} from './setup-client.mjs';
 import {openReceiverHealth,permanentReceiverError,receiverHeartbeat,retryDelay,validateHeartbeat} from './receiver-health.mjs';
 import {createCheckoutClient,fairStationPoll} from './checkout-client.mjs';
+import {loadCheckoutProfiles} from './checkout-browser.mjs';
 import {safeReasons as checkoutReasons} from '../station-checkout/contract.mjs';
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -16,7 +17,8 @@ const hex64=/^[a-f0-9]{64}$/;
 const localReasons=new Set([...safeReasons,...checkoutReasons,...setupReasons,'credential_unavailable','credential_origin_mismatch','credential_protection_unavailable',
   'unsafe_worker_state','invalid_settings','invalid_station_origin','invalid_worker_identity','worker_already_running',
   'worker_recovery_required','server_unauthorized','worker_not_registered','outbox_unavailable','playwright_unavailable',
-  'node_version_unsupported','server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed','receiver_health_unavailable']);
+  'node_version_unsupported','server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed','receiver_health_unavailable',
+  'checkout_profiles_missing']);
 export const safeReason=error=>localReasons.has(error?.message)?error.message:'verification_incomplete';
 
 async function boundedJson(response,limit=384*1024) {
@@ -206,6 +208,12 @@ export function browserBinaryAvailable(settings,{platform=process.platform,envir
   for(const base of roots)candidates.push(join(base,...(settings.browserChannel==='msedge'?['Microsoft','Edge','Application','msedge.exe']:['Google','Chrome','Application','chrome.exe'])));
   return candidates.some(path=>lstatSync(path,{throwIfNoEntry:false})?.isFile());
 }
+function deployedCheckoutProfiles() {
+  // Profiles are reviewed deployment material beside this worker, never a
+  // task argument, owner setting, page value or inferred merchant definition.
+  try{return loadCheckoutProfiles(fileURLToPath(new URL('./checkout-profiles.json',import.meta.url)));}
+  catch(error){throw Error(error?.code==='ENOENT'?'checkout_profiles_missing':'checkout_profile_review_required');}
+}
 export async function main(command,file,{signal}={}) {
   const [major,minor]=process.versions.node.split('.').map(Number);
   if(major<22||(major===22&&minor<13))throw Error('node_version_unsupported');
@@ -213,9 +221,12 @@ export async function main(command,file,{signal}={}) {
   const settings=localSettings(file);
   if(command==='--enroll')return {status:'credential_enrolled',sha256:digest(credential(settings,true)),worker:settings.worker};
   if(command==='--check') {
+    const profiles=deployedCheckoutProfiles();
     loadPlaywright(settings);
     return {status:'local_configuration_verified',playwrightReady:true,
-      browserChannel:settings.browserChannel,browserBinaryPresent:browserBinaryAvailable(settings),worker:settings.worker,browserExecution:'NOT_RUN',serverConnection:'NOT_RUN'};
+      browserChannel:settings.browserChannel,browserBinaryPresent:browserBinaryAvailable(settings),worker:settings.worker,
+      checkoutProfiles:{status:profiles.length?'configured':'not_configured',merchantIds:profiles.map(profile=>profile.id)},
+      browserExecution:'NOT_RUN',serverConnection:'NOT_RUN'};
   }
   if(command==='--probe') {
     loadPlaywright(settings);
@@ -225,6 +236,7 @@ export async function main(command,file,{signal}={}) {
       health:{version:1,phase:'probe',reason:null,consecutiveFailures:0,observedAt:Date.now()}}),settings.worker);
     return {status:'server_authenticated',worker:settings.worker,browserExecution:'NOT_RUN'};
   }
+  const profiles=command==='--setup'?[]:deployedCheckoutProfiles();
   const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,monitorStarted=false;
   try {
     if(command!=='--setup')health=openReceiverHealth(settings.dir);
@@ -239,7 +251,7 @@ export async function main(command,file,{signal}={}) {
       return await runSetup({settings,token,journal,workerPost:post,pollWorker:publicPoll,signal,
         report:value=>console.log(JSON.stringify(value))});
     }
-    checkout=createCheckoutClient({settings,token,chromium,
+    checkout=createCheckoutClient({settings,token,chromium,profiles,
       post:transport(settings,token,fetch,{workerPath:'/station/checkout/worker'})});
     // Both adapters reuse the registered PC credential; neither registers a
     // different owner or changes the public-web adapter's read-only contract.

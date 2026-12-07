@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {createCheckoutBrowser, validateCheckoutProfile} from './checkout-browser.mjs';
+import * as checkoutContract from '../station-checkout/contract.mjs';
 import {normalizeCheckoutResult} from '../station-checkout/contract.mjs';
+import {openStationQueue} from '../station-web/queue.mjs';
 
 const origin = 'https://merchant.example';
 const target = selector => ({selector});
@@ -208,6 +210,50 @@ test('actual persistent browser prepares search→selection→details→review; 
   await page.getByText('SYNTHETIC_PAID', {exact: true}).waitFor();
   assert.equal(f.state.payments, 1, 'authorized local user can complete after automation has terminated');
   assert.equal(f.launched.length, 1);
+});
+
+test('actual browser and durable queue re-review changed totals before a new payment handoff', live, async t => {
+  const p = profile(); p.startUrl = origin + '/review';
+  const f = await liveBrowser(t, [p]), sessionId = randomUUID();
+  const queueDirectory = mkdtempSync(join(tmpdir(), 'jh-checkout-browser-queue-'));
+  const queue = openStationQueue({stateDir: queueDirectory, accountDigest: 'c'.repeat(64)}, Buffer.alloc(32, 9),
+    {protocol: checkoutContract, queueKind: 'checkout'});
+  t.after(() => {queue.close(); rmSync(queueDirectory, {recursive: true, force: true});});
+  const workerHash = 'a'.repeat(64), binding = JSON.stringify(['synthetic-owner', 'synthetic-chat']);
+  const worker = {workerId: randomUUID(), hostname: 'SYNTHETIC-CHECKOUT-PC', adapter: checkoutContract.ADAPTER};
+  async function execute(input) {
+    queue.heartbeat(workerHash, worker);
+    const enqueued = queue.enqueue(binding, randomUUID(), input, workerHash, worker.hostname);
+    assert.equal(enqueued.status, 'queued');
+    const claimed = queue.claim(workerHash, worker), startedAt = Date.now();
+    const output = await f.engine.execute(claimed.task);
+    const result = {...output, execution: {...worker, startedAt, finishedAt: Date.now()}};
+    const receipt = {jobId: claimed.jobId, lease: claimed.lease, taskDigest: claimed.taskDigest,
+      outcome: checkoutContract.receiptOutcomeForState(output.state), result, ...(output.reason ? {reason: output.reason} : {})};
+    assert.equal(queue.complete(receipt, workerHash, worker).status, receipt.outcome);
+    assert.equal(queue.status(binding, claimed.jobId).result.revision, output.revision);
+    return output;
+  }
+  let current = await execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl}));
+  assert.equal(current.state, 'ready_for_payment', JSON.stringify(current));
+  assert.equal(current.summary.amount, 240000);
+  const page = f.contexts[0].pages()[0], oldRevision = current.revision;
+  await page.locator('#amount').evaluate(node => {node.textContent = '250,000원';});
+  current = await execute(task(sessionId, 'handoff', {revision: oldRevision, reason: 'payment'}));
+  assert.equal(current.state, 'ready_for_payment');
+  assert.equal(current.reason, 'checkout_review_changed');
+  assert.equal(current.summary.amount, 250000);
+  assert.ok(current.revision > oldRevision);
+  assert.equal(current.handoff, undefined);
+  assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), false);
+  assert.equal(f.state.payments, 0, 'the refused handoff did not submit payment or arm its durable manual marker');
+  current = await execute(task(sessionId, 'handoff', {revision: current.revision, reason: 'payment'}));
+  assert.equal(current.state, 'user_control');
+  assert.equal(current.summary.amount, 250000);
+  assert.equal(f.state.payments, 0, 'a fresh handoff also never submits payment automatically');
+  assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
+  assert.equal(queue.enqueue(binding, randomUUID(), task(sessionId, 'snapshot'), workerHash, worker.hostname).status,
+    'checkout_manual_control_only');
 });
 
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {

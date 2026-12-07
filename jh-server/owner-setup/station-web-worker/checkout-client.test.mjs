@@ -1,17 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {dirname, join} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {ADAPTER, taskDigest, normalizeReceipt} from '../station-checkout/contract.mjs';
 import {taskDigest as publicDigest} from '../station-web/contract.mjs';
 import {openOutbox, privateDirectory, reserve, localSettings, credential, openSetupJournal} from './local.mjs';
 import {runCheckoutOne, recoverCheckoutOutbox, validatedCheckoutClaim, validateCheckoutHeartbeat,
   createCheckoutClient, fairStationPoll} from './checkout-client.mjs';
-import {main, transport} from './worker.mjs';
+import {main, loadPlaywright, transport} from './worker.mjs';
 import {INSTALLATION_TASK} from './setup-client.mjs';
+import {validateBundledRuntime} from './managed-runtime.mjs';
+import {REQUIRED_PAYLOAD} from './install.mjs';
+import {UPGRADE_REQUIRED_FILES} from './upgrade-station.mjs';
 
 function fixture(t) {
   const state = mkdtempSync(join(tmpdir(), 'jh-checkout-client-'));
@@ -162,7 +165,9 @@ test('fair polling alternates busy queues and immediately checks the other queue
 
 function mainFixture(t) {
   const state = mkdtempSync(join(tmpdir(), 'jh-dual-main-')), file = join(state, 'settings.json');
-  const playwrightRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const bundleRoot = process.env.JH_STATION_BUNDLED_TEST_ROOT;
+  const playwrightRoot = bundleRoot ? validateBundledRuntime(bundleRoot).runtimeRoot :
+    fileURLToPath(new URL('../../../', import.meta.url));
   writeFileSync(file, JSON.stringify({stateDirectory: state, stationOrigin: 'https://station.example.test',
     playwrightRoot, browserChannel: process.platform === 'win32' ? 'msedge' : 'chrome'}));
   const settings = localSettings(file), token = credential(settings, true);
@@ -171,6 +176,80 @@ function mainFixture(t) {
   return {state, file, settings, token};
 }
 const jsonResponse = body => new Response(JSON.stringify(body), {headers: {'content-type': 'application/json'}});
+
+async function deployedFixture(t, profileContents) {
+  const f = mainFixture(t), root = join(f.state, 'synthetic-deployment');
+  const source = fileURLToPath(new URL('../', import.meta.url));
+  for (const relative of REQUIRED_PAYLOAD) {
+    const destination = join(root, relative);
+    mkdirSync(dirname(destination), {recursive: true});
+    copyFileSync(join(source, relative), destination);
+  }
+  const file = join(root, 'station-web-worker', 'checkout-profiles.json');
+  if (profileContents === null) rmSync(file);
+  else if (profileContents !== undefined) writeFileSync(file, profileContents);
+  const worker = await import(pathToFileURL(join(root, 'station-web-worker', 'worker.mjs')).href);
+  return {...f, deployedMain: worker.main, safeReason: worker.safeReason};
+}
+
+const syntheticProfile = () => ({version: 1, id: 'synthetic-main-merchant', reviewed: true,
+  reviewRevision: 'test-only-reviewed-profile-v1', startUrl: 'https://merchant.example/',
+  pages: [{id: 'start', origin: 'https://merchant.example', path: '/', query: {}, phase: 'prepare',
+    identity: {target: {selector: 'h1'}, text: 'Synthetic deployment fixture'}, controls: []}],
+  network: [{id: 'start', origin: 'https://merchant.example', path: '/', method: 'GET', resourceTypes: ['document'], mode: 'read', query: {}}]});
+
+test('production deployment explicitly has no configured merchant and both delivery manifests include its profile file', async t => {
+  const relative = 'station-web-worker/checkout-profiles.json';
+  assert(REQUIRED_PAYLOAD.includes(relative));
+  assert(UPGRADE_REQUIRED_FILES.includes(relative));
+  assert.deepEqual(JSON.parse(readFileSync(new URL('./checkout-profiles.json', import.meta.url), 'utf8')), []);
+  const f = mainFixture(t);
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('local check must not contact a service'));
+  const result = await main('--check', f.file);
+  assert.deepEqual(result.checkoutProfiles, {status: 'not_configured', merchantIds: []});
+  assert.equal(result.browserExecution, 'NOT_RUN'); assert.equal(result.serverConnection, 'NOT_RUN');
+});
+
+test('missing, malformed and unreviewed deployed profiles fail before either queue or browser can start', async t => {
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('invalid deployment must fail before network work'));
+  for (const [contents, reason] of [[null, 'checkout_profiles_missing'], ['{', 'checkout_profile_review_required'],
+    [JSON.stringify([{...syntheticProfile(), reviewed: false}]), 'checkout_profile_review_required']]) {
+    const f = await deployedFixture(t, contents);
+    for (const command of ['--check', '--once']) {
+      await assert.rejects(f.deployedMain(command, f.file), error => {
+        assert.equal(error.message, reason); assert.equal(f.safeReason(error), reason); return true;
+      });
+    }
+    assert.equal(existsSync(join(f.state, 'station-checkout')), false);
+  }
+});
+
+test('actual main loads a deployed merchant profile and the checkout engine enforces its reviewed start URL', async t => {
+  const profile = syntheticProfile(), f = await deployedFixture(t, JSON.stringify([profile]));
+  const check = await f.deployedMain('--check', f.file);
+  assert.deepEqual(check.checkoutProfiles, {status: 'configured', merchantIds: [profile.id]});
+  t.mock.method(loadPlaywright(f.settings), 'launchPersistentContext', async () => assert.fail('unreviewed URL must not launch Chromium'));
+  const task = {kind: 'checkout', operation: 'open', sessionId: randomUUID(), actionId: randomUUID(),
+    merchantId: profile.id, url: 'https://merchant.example/not-reviewed'};
+  const worker = {...f.settings.worker, adapter: ADAPTER}, now = Date.now();
+  const job = {status: 'claimed', jobId: randomUUID(), lease: 'c'.repeat(64), task, taskDigest: taskDigest(task), worker,
+    claimedAt: now - 100, expiresAt: now + 119000};
+  let receipt, claims = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).origin, f.settings.stationOrigin);
+    const path = new URL(url).pathname, body = JSON.parse(options.body);
+    if (body.operation === 'heartbeat') return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
+    assert.equal(path, '/station/checkout/worker');
+    if (body.operation === 'claim') {claims++; return jsonResponse(job);}
+    assert.equal(body.operation, 'complete'); receipt = body; return jsonResponse(ack(body));
+  });
+  const result = await f.deployedMain('--once', f.file);
+  assert.equal(claims, 1); assert.equal(result.status, 'needs_user'); assert.ok(normalizeReceipt(receipt));
+  assert.equal(receipt.result.merchantId, profile.id);
+  assert.equal(receipt.result.reason, 'checkout_navigation_blocked',
+    'the real engine found the deployed profile; an omitted profile would report checkout_profile_review_required');
+  assert.equal(receipt.result.revision, 0); assert.deepEqual(receipt.result.controls, []);
+});
 
 test('actual dual main waits for both adapter heartbeats before either queue can be claimed', {timeout: 10000}, async t => {
   const f = mainFixture(t), entered = Promise.withResolvers(), release = Promise.withResolvers();

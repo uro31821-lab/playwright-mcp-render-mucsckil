@@ -148,6 +148,31 @@ test('leased worker receipts bind the exact task, session, action, worker and bo
   assert.equal(validResult({...result, state: 'closed'}, job, worker), null);
 });
 
+test('a changed payment review is fresh non-handoff evidence for only its exact handoff action', () => {
+  const transfer = task('handoff', {revision: 1, reason: 'payment'});
+  const worker = {workerId: randomUUID(), hostname: 'SYNTHETIC-CHECKOUT-PC', adapter: ADAPTER};
+  const job = {task: transfer, taskDigest: taskDigest(transfer), claimedAt: 100000, expiresAt: 200000, now: 150000};
+  const changed = {...payment({actionId: transfer.actionId, revision: 2, reason: 'checkout_review_changed',
+    summary: {...summary, amount: 250000}}), execution: {...worker, startedAt: 110000, finishedAt: 120000}};
+  assert.ok(validResult(changed, job, worker));
+  for (const overrides of [{revision: 1}, {reason: 'checkout_payment_ready'},
+    {state: 'user_control'}, {handoff: {surface: 'hospital_pc_window', reason: 'payment'}}]) {
+    assert.equal(validResult({...changed, ...overrides}, job, worker), null);
+  }
+  const inspect = task('snapshot');
+  assert.equal(validResult({...changed, actionId: inspect.actionId},
+    {...job, task: inspect, taskDigest: taskDigest(inspect)}, worker), null);
+  const active = markActionDispatched(reserveAction(createSessionRecord(open, 1), open, 2).record, open, 3);
+  const reviewed = finishAction(active, open, payment(), 4);
+  const transferring = markActionDispatched(reserveAction(reviewed, transfer, 5).record, transfer, 6);
+  const {execution, ...refused} = changed;
+  const again = finishAction(transferring, transfer, refused, 7);
+  assert.equal(again.state, 'ready_for_payment');
+  assert.equal(again.revision, 2);
+  assert.equal(reserveAction(again, task('handoff', {revision: 1, reason: 'payment'}), 8).reason, 'checkout_stale_snapshot');
+  assert.equal(reserveAction(again, task('handoff', {revision: 2, reason: 'payment'}), 8).ok, true);
+});
+
 test('receipt outcomes cannot disguise unknown or manual-auth states as completed work', () => {
   const envelope = {jobId: randomUUID(), lease: 'a'.repeat(64), taskDigest: taskDigest(open)};
   assert.ok(normalizeReceipt({...envelope, outcome: 'completed', result: snapshot()}));

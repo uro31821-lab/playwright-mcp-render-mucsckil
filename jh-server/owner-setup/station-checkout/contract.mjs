@@ -14,7 +14,7 @@ export const safeFields = Object.freeze([
 ]);
 export const safeReasons = Object.freeze([
   'checkout_profile_review_required', 'checkout_page_review_required',
-  'checkout_authentication_required', 'checkout_challenge_required', 'checkout_payment_ready', 'checkout_user_control',
+  'checkout_authentication_required', 'checkout_challenge_required', 'checkout_payment_ready', 'checkout_review_changed', 'checkout_user_control',
   'checkout_session_unavailable', 'checkout_stale_snapshot', 'checkout_control_unavailable',
   'checkout_sensitive_field_blocked', 'checkout_final_submission_blocked',
   'checkout_navigation_blocked', 'checkout_private_address', 'checkout_dns_unavailable',
@@ -178,8 +178,9 @@ export function normalizeCheckoutResult(raw) {
   }
   if (raw.state === 'ready_for_payment' || raw.state === 'user_control') {
     if (!result.summary || !result.finalControl ||
-        raw.reason !== (raw.state === 'ready_for_payment' ? 'checkout_payment_ready' : 'checkout_user_control') ||
+        !(raw.state === 'ready_for_payment' ? ['checkout_payment_ready', 'checkout_review_changed'].includes(raw.reason) : raw.reason === 'checkout_user_control') ||
         (result.handoff && result.handoff.reason !== 'payment') ||
+        (raw.reason === 'checkout_review_changed' && result.handoff) ||
         (raw.state === 'user_control' && result.handoff?.reason !== 'payment')) return null;
   } else if (result.finalControl || result.handoff?.reason === 'payment') return null;
   if (raw.state === 'ready' && (result.handoff || result.reason)) return null;
@@ -237,6 +238,15 @@ export function validResult(input, job, assignedWorker) {
   if (task.operation === 'close' && result.state !== 'closed' && result.state !== 'outcome_unknown') return null;
   if (task.operation !== 'close' && result.state === 'closed') return null;
   if (result.state === 'user_control' && (task.operation !== 'handoff' || task.reason !== 'payment')) return null;
+  // This narrow receipt proves the payment handoff stopped BEFORE its durable
+  // manual-control marker. It carries a newly observed review, not a claim that
+  // the user already has control. No generic needs_user/unknown receipt can
+  // release the server's conservative handoff latch.
+  if (result.reason === 'checkout_review_changed' &&
+      (task.operation !== 'handoff' || task.reason !== 'payment' || result.state !== 'ready_for_payment' ||
+       result.revision <= task.revision || result.handoff)) return null;
+  if (task.operation === 'handoff' && task.reason === 'payment' && result.state === 'ready_for_payment' &&
+      result.reason !== 'checkout_review_changed') return null;
   const out = {...result, execution: {workerId: worker.workerId, hostname: worker.hostname, adapter: ADAPTER,
     startedAt: e.startedAt, finishedAt: e.finishedAt}};
   return Buffer.byteLength(JSON.stringify(out), 'utf8') <= MAX_RESULT_BYTES ? out : null;
@@ -339,7 +349,7 @@ export function markActionDispatched(rawRecord, rawTask, now) {
 function validTransition(before, task, after) {
   if (task.operation === 'close') return after === 'closed' || after === 'outcome_unknown';
   if (task.operation === 'handoff') return task.reason === 'payment'
-    ? before === 'ready_for_payment' && (after === 'user_control' || after === 'outcome_unknown')
+    ? before === 'ready_for_payment' && ['ready_for_payment', 'user_control', 'outcome_unknown'].includes(after)
     : after === 'needs_user' || after === 'outcome_unknown';
   return ['ready', 'needs_user', 'ready_for_payment', 'outcome_unknown'].includes(after);
 }
@@ -349,6 +359,9 @@ export function finishAction(rawRecord, rawTask, rawResult, now) {
   if (!record || !task || !result || !timestamp(now) || now < record.updatedAt || task.sessionId !== record.sessionId ||
       record.activeActionId !== task.actionId || result.sessionId !== record.sessionId || result.actionId !== task.actionId ||
       result.merchantId !== record.merchantId || result.revision < record.revision || !validTransition(record.state, task, result.state)) return null;
+  if (result.reason === 'checkout_review_changed' && (task.operation !== 'handoff' || task.reason !== 'payment')) return null;
+  if (task.operation === 'handoff' && task.reason === 'payment' && result.state === 'ready_for_payment' &&
+      result.reason !== 'checkout_review_changed') return null;
   const action = record.actions.find(value => value.actionId === task.actionId);
   if (action?.state !== 'dispatched' || action.taskDigest !== taskDigest(task)) return null;
   if (['ready', 'ready_for_payment'].includes(result.state) && result.revision <= record.revision) return null;

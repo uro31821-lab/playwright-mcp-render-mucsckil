@@ -508,8 +508,14 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     // Re-observe the actual order and final control immediately before ending
     // automation. A final action is never dispatched by this engine.
     const previous = session.last, current = await snapshot(task, session);
-    if (current.state !== 'ready_for_payment' || digest(previous.summary) !== digest(current.summary) ||
-        digest(previous.finalControl) !== digest(current.finalControl)) stop('checkout_stale_snapshot');
+    if (current.state !== 'ready_for_payment') stop('checkout_stale_snapshot');
+    if (digest(previous.summary) !== digest(current.summary) || digest(previous.finalControl) !== digest(current.finalControl)) {
+      // The merchant changed the order while the owner was considering it.
+      // Return only this fresh review; do not enable local payment or create a
+      // manual-session marker from the older summary. The exact receipt lets
+      // the bridge safely release its pre-dispatch latch for a NEW handoff.
+      return session.last = {...current, reason: 'checkout_review_changed'};
+    }
     // This terminal marker commits BEFORE the local user can arm payment.
     // A crash before the completion receipt can never reopen automation.
     reserveManualSession(task, session, current);

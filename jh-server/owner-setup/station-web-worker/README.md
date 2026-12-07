@@ -14,6 +14,14 @@
 
 수신기는 서버로 나가는 HTTPS 연결만 사용합니다. 공개 웹 작업은 로그인 정보를 넣지 않은 새 브라우저 세션에서 검색·페이지 읽기로 제한됩니다. 메일 정리, 로그인된 계정의 변경, 예약·결제, 임의 셸 명령, 기존 Codex·Antigravity의 권한 확장은 이 버전의 작업 범위가 아닙니다.
 
+## 결제 전 준비 프로필
+
+결제 전 준비 실행기는 배포 파일 `station-web-worker/checkout-profiles.json`의 검토된 프로필만 사용합니다. 현재 파일은 `[]`이며 **지원할 실사이트는 아직 지정되지 않았습니다**. 일반 공개 웹 검색 경로는 그대로 유지됩니다. 프로필이 없는 사이트를 추측하거나, 작업 요청·페이지 내용·계정 설정에서 프로필을 받아 실행하지 않습니다.
+
+`--check`는 프로필을 검증하고 `checkoutProfiles.status`와 `merchantIds`를 보고합니다. 빈 목록은 `not_configured`, 검토된 목록이 있으면 `configured`입니다. `configured`는 로컬 실행 규칙을 읽었다는 뜻이며, 해당 사이트의 현재 화면·로그인·결제 준비 성공을 뜻하지 않습니다. 파일이 없으면 `checkout_profiles_missing`, JSON 또는 검토 조건이 잘못되면 `checkout_profile_review_required`로 큐 작업 전에 중단합니다.
+
+이 JSON은 설치·업데이트의 필수 payload와 해시 목록에 포함됩니다. 검토된 프로필을 추가할 때도 같은 패키지 변경·검증 절차를 거치며 기존 사용자 설정·계정·브라우저 프로필을 변경하지 않습니다. 시험용 가상 사이트는 임시 시험 배포본에서만 사용합니다.
+
 ## 한 번의 설치에서 확인하는 범위
 
 1. 패키지 파일과 동봉된 실행 환경의 실제 SHA-256, 기존 Chrome 또는 Edge 바이너리를 확인합니다.
@@ -37,7 +45,7 @@
 | 명령 | 실제 범위 |
 |---|---|
 | `node worker.mjs --setup <절대 설정 경로>` | 소유자 승인 → 자동 등록 → 인증 → 실제 PC 웹 읽기·서버 결과 검사를 같은 실행에서 처리 |
-| `--check` | 기존 Node·설정·Playwright·브라우저 파일 확인. 실제 브라우저 실행과 서버 접속은 별도 |
+| `--check` | 기존 Node·설정·Playwright·브라우저 파일과 배포 프로필의 지정 상태 확인. 실제 브라우저 실행과 서버 접속은 별도 |
 | `--probe` | 작업 배정 없이 기존 등록의 인증·heartbeat 확인 |
 | `--once` | 미전송 영수증 회수 또는 작업 한 건 실행 |
 | `--watch` | 기본 20초 폴링. 통신 오류는 최대 5분 간격, 401/403은 즉시 종료 |
@@ -49,7 +57,7 @@
 
 ## 전달 패키지
 
-최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`, `runtime/node.exe`, `runtime/runtime-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 payload manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
+최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`, `runtime/node.exe`, `runtime/runtime-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `station-checkout`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 payload manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
 
 실행 환경 manifest는 플랫폼·아키텍처·고정 버전과 `runtime/` 기준 상대 경로·크기·SHA-256을 보관합니다. 자기 자신을 제외한 모든 런타임 파일을 열거하며 Node와 양쪽 Playwright 패키지의 라이선스·출처도 포함합니다. 설치기는 알 수 없는 파일, 누락, 변조, 링크와 기존 후보의 불일치를 거부합니다. 설치 모듈의 필수 목록은 `REQUIRED_PAYLOAD`가 기준입니다.
 

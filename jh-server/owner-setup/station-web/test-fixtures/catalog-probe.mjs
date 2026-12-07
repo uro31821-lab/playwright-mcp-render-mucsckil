@@ -22,7 +22,8 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   const compat = (client, payload, metadata = meta) => call(client, 'jh_ask_peer', compatArguments(payload), metadata);
   const listed = (await catalogClient.listTools()).tools;
   assert.deepEqual(listed.filter(tool => tool.name.startsWith('jh_station_')).map(tool => tool.name).sort(),
-    ['jh_station_submit_web', 'jh_station_web_status', 'jh_station_worker_status']);
+    ['jh_station_checkout_prepare', 'jh_station_checkout_status', 'jh_station_checkout_worker_status',
+      'jh_station_submit_web', 'jh_station_web_status', 'jh_station_worker_status']);
   assert.equal((await call(catalogClient, 'jh_station_submit_web', request)).status, 'owner_authorization_required');
   const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
