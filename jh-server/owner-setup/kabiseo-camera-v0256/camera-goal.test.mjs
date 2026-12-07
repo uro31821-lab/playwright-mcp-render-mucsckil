@@ -41,7 +41,7 @@ test('real camera integration validates both dispatch and classification paths',
   assert.equal(h.beforeDispatch({...job,secureRequestedEffect:'BAD'}).allowed,false);
  }
 });
-const spec=()=>({optional:spec,length:spec,min:spec,max:spec});const z={string:spec,record:spec,unknown:spec,enum:spec};
+const spec=()=>({optional:spec,length:spec,min:spec,max:spec,regex:spec,describe:spec});const z={string:spec,record:spec,unknown:spec,enum:spec};
 test('frame uses ephemeral image port and mutations never auto-retry on timeout',async()=>{
  let handler,calls=0,frames=0;
  createGoalHost({getCatalogDigest:()=>BASE_CATALOG_DIGEST,now:()=>now,

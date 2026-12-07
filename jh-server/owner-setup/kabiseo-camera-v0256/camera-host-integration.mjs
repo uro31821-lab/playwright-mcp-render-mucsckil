@@ -98,8 +98,13 @@ export function createCameraHostIntegration({getCatalogDigest,runSecure,runSecur
       // only the dedicated, mandatory, valid 32-hex ID enters the signed flow.
       registerOAuthTool(CAMERA_TOOL_V2,{
         title:'KaBiseo camera settings only v2',
-        description:'Apply mode/style only to the already-visible right KaBiseo camera via existing Secure56. Requires a dedicated camera_command_id. No launch, shutter, gallery, transfer, automatic replay or user-facing camera details.',
-        inputSchema:{device_id:z.string().optional(),task_digest:z.string(),camera_command_id:z.string().min(32).max(32),request_text:z.string().min(1).max(160)},
+        description:'Apply supported mode/style only to the already-visible right KaBiseo camera via existing Secure56. For reference-first shooting, keep the matching three physical movement lines in the final reply and verify settings with a separate life_android_camera_goal_v1 status using the same current command and task digest. A prepared plan or status read is not settings application. Preserve errors and never claim an unconfirmed result. Requires the actual current BEGIN_COMMAND commandId in camera_command_id, identical to outer command_id. No launch, shutter, gallery, image transfer or automatic replay.',
+        inputSchema:{device_id:z.string().optional(),
+          task_digest:z.string().length(64).regex(/^[a-f0-9]{64}$/,'task_digest must be 64 lowercase hexadecimal characters')
+            .describe('Current task SHA-256: exactly 64 lowercase hexadecimal characters. Reuse the same valid digest as status for this task; never use a label, pad a value or silently repair an invalid digest.'),
+          camera_command_id:z.string().min(32).max(32).regex(/^[a-f0-9]{32}$/,'camera_command_id must be 32 lowercase hexadecimal characters')
+            .describe('Copy the actual current BEGIN_COMMAND commandId unchanged: exactly 32 lowercase hexadecimal characters, identical to the outer command_id. Never invent a second camera command ID.'),
+          request_text:z.string().min(1).max(160)},
         annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}
       },args=>handleCameraSettings({
         device_id:args?.device_id,

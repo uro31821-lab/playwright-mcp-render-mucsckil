@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createCameraHostIntegration} from './camera-host-integration.mjs';
 import {BASE_CATALOG_DIGEST,CAMERA_TOOL,CAMERA_TOOL_V2,PROTOCOL} from './camera-contract.mjs';
 
-const spec=()=>({optional:spec,min:spec,max:spec,length:spec});
+const spec=()=>({optional:spec,min:spec,max:spec,length:spec,regex:spec,describe:spec});
 const z={string:spec,enum:spec,record:spec,unknown:spec};
 const request={request_text:'음식을 시원하고 고급스럽게 찍어줘',
   task_digest:'a'.repeat(64),command_id:'b'.repeat(32),device_id:'phone-1'};

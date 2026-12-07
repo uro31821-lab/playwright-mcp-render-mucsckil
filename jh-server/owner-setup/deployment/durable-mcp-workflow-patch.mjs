@@ -250,7 +250,9 @@ function jhRequireCommand56(device,workflowId=null){
 }
 function jhCommandTool56(name,config,handler){
   return {config:{...config,inputSchema:{...config.inputSchema,command_id:z.string().optional()},
-    description:(config.description||'')+' Start each NEW user instruction with life_android_workflow_link BEGIN_COMMAND; reuse command_id within that instruction.'},
+    description:(config.description||'')+(['life_android_camera_goal_v1','life_android_camera_settings','life_android_camera_settings_v2'].includes(name)
+      ?' Start a NEW authorized camera device operation with life_android_workflow_link BEGIN_COMMAND; reuse its command_id unchanged for settings and status calls within that same task. Repeating existing guidance (including three-line guidance), explanation, development and completion reports are not new camera device operations: do not BEGIN_COMMAND, read status, reapply settings or regenerate an image for those requests. Never restart or replay an unconfirmed or discarded operation automatically.'
+      :' Start each NEW user instruction with life_android_workflow_link BEGIN_COMMAND; reuse command_id within that instruction.')},
     handler:async(args,extra)=>{
       const device=chooseDevice(args?.device_id||null);
       const current=device?jhCommandVersion56(device):null;
