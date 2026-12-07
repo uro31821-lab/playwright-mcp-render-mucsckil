@@ -1,0 +1,284 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes, randomUUID, createHash} from 'node:crypto';
+import {once} from 'node:events';
+import {mkdtempSync, mkdirSync, rmSync} from 'node:fs';
+import {createServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {z} from 'zod';
+import {validateOwnerConfiguration, EXPECTED_ORIGIN, EXPECTED_CATALOG} from '../deployment/owner-config.mjs';
+import {installStationBridge, registerStationTools, WORKER_PATH} from './bridge.mjs';
+import {openEnrollment, SETUP_PATH, APPROVE_PATH} from './enrollment.mjs';
+import {createStationPeerCompat, STATION_PEER_MARKER, STATION_CHECKOUT_MARKER} from './compat.mjs';
+import {ADAPTER as PUBLIC_ADAPTER} from './contract.mjs';
+import {ADAPTER, receiptOutcomeForState} from '../station-checkout/contract.mjs';
+
+const CHECKOUT_PATH = '/station/checkout/worker';
+const digest = value => createHash('sha256').update(value).digest('hex');
+const ref = `r_${'a'.repeat(32)}`;
+const url = 'https://www.koreanair.com/checkout';
+const checkoutTask = (operation, sessionId, extra = {}) => ({kind: 'checkout', operation, sessionId,
+  actionId: randomUUID(), ...extra});
+const openTask = () => checkoutTask('open', randomUUID(), {merchantId: 'synthetic-reviewed-profile', url});
+const compatArgs = (input, marker = STATION_CHECKOUT_MARKER) => ({actor: 'development', requester: 'assistant_management',
+  purpose: 'Synthetic checkout HTTP and scope verification',
+  question: 'Execute this explicit versioned Station request.\n' + marker + JSON.stringify(input)});
+
+async function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'jh-checkout-http-'));
+  const config = validateOwnerConfiguration({version: 1, serverOrigin: EXPECTED_ORIGIN, catalogDigest: EXPECTED_CATALOG,
+    googleWebClientId: 'checkout-integration.apps.googleusercontent.com',
+    allowedPresenterClientIds: ['checkout-integration.apps.googleusercontent.com'],
+    ownerSubject: 'synthetic-checkout-integration-owner', ownerLabel: 'Synthetic checkout owner',
+    storageMount: dir, storageEpoch: 'synthetic-checkout-integration-0001'});
+  mkdirSync(config.stateDir, {mode: 0o700});
+  const key = randomBytes(32), token = randomBytes(32).toString('base64url');
+  const publicWorker = {workerId: randomUUID(), hostname: 'SYNTHETIC-REGISTERED-PC', adapter: PUBLIC_ADAPTER};
+  const checkoutWorker = {...publicWorker, adapter: ADAPTER};
+  const initialGrant = {owner: config.accountDigest, aud: config.serverOrigin, resource: config.serverOrigin + '/mcp',
+    client: 'synthetic-checkout-mcp-client', notebookGrant: randomUUID()};
+  const metadata = {'openai/session': 'synthetic-original-chat', 'openai/subject': 'synthetic-owner-subject'};
+  let grant = initialGrant, expectedNonce, enrollment, service, client;
+  let ordinaryFallbacks = 0;
+  const serverErrors = [];
+  // The Google proof is synthetic. The enrollment HTTP/cookie/CSRF workflow and
+  // persisted registration reopened by installStationBridge are real modules.
+  enrollment = openEnrollment({config, ownerKey: key, verifier: {async verify(proof, nonce) {
+    assert.equal(proof, 'synthetic-owner-proof');
+    assert.equal(nonce, expectedNonce);
+    return {accountDigest: config.accountDigest};
+  }}});
+  const listener = createServer(async (req, res) => {
+    try {
+      if (await (service ? service.worker(req, res) : enrollment.handle(req, res))) return;
+      if (!service || req.url !== '/mcp?catalog=103') {res.writeHead(404).end(); return;}
+      const server = new McpServer({name: 'synthetic-checkout-integration', version: '1'});
+      registerStationTools({z, register: (name, details, handler) => server.registerTool(name, details, handler),
+        session: () => grant, service: () => service});
+      const compat = createStationPeerCompat({service: () => service, session: () => grant});
+      server.registerTool('jh_ask_peer', {description: STATION_PEER_MARKER + ' or ' + STATION_CHECKOUT_MARKER,
+        inputSchema: {actor: z.string(), requester: z.string(), purpose: z.string(), question: z.string()},
+        annotations: {readOnlyHint: false, destructiveHint: false, openWorldHint: true}}, (args, extra) => {
+        const response = compat(args, extra);
+        if (response !== null) return response;
+        ordinaryFallbacks++;
+        return {content: [{type: 'text', text: 'Ordinary role fixture'}]};
+      });
+      const stream = new StreamableHTTPServerTransport({sessionIdGenerator: undefined});
+      res.on('close', () => {void server.close();});
+      await server.connect(stream);
+      await stream.handleRequest(req, res);
+    } catch (error) {
+      serverErrors.push(error);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const base = 'http://127.0.0.1:' + listener.address().port;
+  const legacyNames = ['JH_STATION_WORKER_TOKEN_SHA256', 'JH_STATION_WORKER_HOSTNAME'];
+  const previousLegacy = Object.fromEntries(legacyNames.map(name => [name, process.env[name]]));
+  for (const name of legacyNames) delete process.env[name];
+  t.after(async () => {
+    try { await client?.close(); } finally {
+      listener.closeAllConnections();
+      await new Promise(resolve => listener.close(resolve));
+      service?.close(); enrollment?.close(); key.fill(0);
+      rmSync(dir, {recursive: true, force: true});
+      for (const name of legacyNames) {
+        if (previousLegacy[name] === undefined) delete process.env[name]; else process.env[name] = previousLegacy[name];
+      }
+    }
+    assert.deepEqual(serverErrors, []);
+  });
+  const http = async (path, body, headers = {}, method = 'POST') => {
+    const response = await fetch(base + path, {method, headers: {
+      'content-type': 'application/json', authorization: 'Bearer ' + token, ...headers},
+      ...(method === 'GET' ? {} : {body: typeof body === 'string' ? body : JSON.stringify(body)})});
+    const text = await response.text();
+    return {http: response.status, ...(text ? JSON.parse(text) : {})};
+  };
+  const pending = await http(SETUP_PATH, {operation: 'start', worker: publicWorker});
+  assert.equal(pending.status, 'pending');
+  const page = await fetch(base + APPROVE_PATH + '?id=' + pending.requestId);
+  const html = await page.text(), cookie = page.headers.getSetCookie()[0].split(';')[0];
+  const csrf = html.match(/name="csrf" value="([a-f0-9]{64})"/)?.[1];
+  expectedNonce = html.match(/data-nonce="([a-f0-9]{64})"/)?.[1];
+  assert.match(expectedNonce, /^[a-f0-9]{64}$/u);
+  const approved = await fetch(base + APPROVE_PATH, {method: 'POST', headers: {origin: config.serverOrigin, cookie},
+    body: new URLSearchParams({id: pending.requestId, csrf, idToken: 'synthetic-owner-proof', consent: 'connect'})});
+  assert.equal(approved.status, 200);
+  assert.deepEqual(enrollment.registration(), {workerHash: digest(token), ...publicWorker});
+  enrollment.close(); enrollment = undefined;
+  // Reuse that existing registration, without a new checkout enrollment or a
+  // second worker credential. This is the production bridge factory.
+  service = installStationBridge(config, key);
+  client = new Client({name: 'synthetic-checkout-mcp-client', version: '1'}, {capabilities: {}});
+  await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp?catalog=103')));
+  const call = async (name, args, meta = metadata) => {
+    const response = await client.callTool({name, arguments: args, ...(meta ? {_meta: meta} : {})});
+    assert.notEqual(response.isError, true, JSON.stringify(response.content));
+    assert.deepEqual(JSON.parse(response.content[0].text), response.structuredContent);
+    return response.structuredContent;
+  };
+  return {config, service, publicWorker, checkoutWorker, initialGrant, metadata, http, call,
+    setGrant(value) {grant = value;}, get ordinaryFallbacks() {return ordinaryFallbacks;},
+    compat(input, marker = STATION_CHECKOUT_MARKER, meta = metadata) {return call('jh_ask_peer', compatArgs(input, marker), meta);},
+    submit(input, meta = metadata) {return call('jh_station_checkout_prepare', {requestId: randomUUID(), task: input}, meta);},
+    heartbeat(worker = checkoutWorker, health) {return http(worker.adapter === PUBLIC_ADAPTER ? WORKER_PATH : CHECKOUT_PATH,
+      {operation: 'heartbeat', worker, ...(health ? {health} : {})});},
+    claim() {return http(CHECKOUT_PATH, {operation: 'claim', worker: checkoutWorker});},
+  };
+}
+
+function evidence(f, claim, overrides = {}) {
+  const now = Date.now();
+  const result = {sessionId: claim.task.sessionId, actionId: claim.task.actionId,
+    state: 'ready', revision: (claim.task.revision ?? 0) + 1,
+    merchantId: 'synthetic-reviewed-profile', url, title: 'Synthetic page, no merchant was visited', controls: [], ...overrides,
+    execution: {...f.checkoutWorker, startedAt: now, finishedAt: now}};
+  return {operation: 'complete', jobId: claim.jobId, lease: claim.lease, taskDigest: claim.taskDigest,
+    outcome: receiptOutcomeForState(result.state), result, ...(result.reason ? {reason: result.reason} : {})};
+}
+
+test('existing owner registration authorizes the new adapter only on its exact authenticated worker route', async t => {
+  const f = await fixture(t), heartbeat = {operation: 'heartbeat', worker: f.checkoutWorker};
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {authorization: ''})).http, 401);
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {authorization: 'Bearer ' + randomBytes(32).toString('hex')})).http, 401);
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {origin: f.config.serverOrigin})).http, 400);
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {cookie: 'site=session'})).http, 400);
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {'content-type': 'text/plain'})).http, 400);
+  assert.equal((await f.http(CHECKOUT_PATH + '?override=1', heartbeat)).http, 404);
+  for (const worker of [f.publicWorker, {...f.checkoutWorker, workerId: randomUUID()}, {...f.checkoutWorker, hostname: 'OTHER-PC'}])
+    assert.equal((await f.http(CHECKOUT_PATH, {...heartbeat, worker})).http, 403);
+  assert.equal((await f.http(WORKER_PATH, heartbeat)).http, 403);
+  assert.equal((await f.heartbeat(f.publicWorker)).status, 'ready');
+  assert.equal((await f.call('jh_station_checkout_worker_status', {})).status, 'worker_not_connected');
+  assert.equal((await f.heartbeat()).status, 'ready');
+  const ready = await f.compat({operation: 'health'});
+  assert.equal(ready.status, 'ready');
+  assert.deepEqual(ready.worker, f.checkoutWorker);
+  assert.equal((await f.call('jh_station_worker_status', {})).worker.adapter, PUBLIC_ADAPTER);
+});
+
+test('MCP and compat require ordinary owner grant and host conversation; health gates dispatch separately', async t => {
+  const f = await fixture(t), input = openTask();
+  await f.heartbeat();
+  for (const grant of [null, {...f.initialGrant, owner: 'another-owner'},
+    {...f.initialGrant, resource: f.config.serverOrigin + '/station/mcp'}, {...f.initialGrant, notebookGrant: undefined}]) {
+    f.setGrant(grant);
+    assert.equal((await f.submit(input)).status, 'owner_authorization_required');
+    assert.equal((await f.compat({operation: 'health'})).status, 'owner_authorization_required');
+  }
+  f.setGrant(f.initialGrant);
+  assert.equal((await f.call('jh_station_checkout_prepare', {requestId: randomUUID(), task: input}, null)).status, 'chat_session_required');
+  const paused = {version: 1, phase: 'paused', reason: 'playwright_unavailable', consecutiveFailures: 1, observedAt: Date.now()};
+  assert.equal((await f.heartbeat(f.checkoutWorker, paused)).status, 'ready');
+  assert.equal((await f.compat({operation: 'health'})).status, 'worker_paused');
+  assert.equal((await f.submit(input)).status, 'worker_not_connected');
+  assert.equal((await f.claim()).status, 'idle');
+  await f.heartbeat(f.checkoutWorker, {...paused, phase: 'idle', reason: null, consecutiveFailures: 0});
+  assert.equal((await f.submit(input)).status, 'queued');
+});
+
+test('mixed markers, secret input and final submission never dispatch through either compatibility lane', async t => {
+  const f = await fixture(t);
+  await f.heartbeat(); await f.heartbeat(f.publicWorker);
+  const health = {operation: 'health'};
+  for (const [a, b] of [[STATION_PEER_MARKER, STATION_CHECKOUT_MARKER], [STATION_CHECKOUT_MARKER, STATION_PEER_MARKER]]) {
+    const args = compatArgs(health, b);
+    args.question = 'Mixed protocol ' + a + JSON.stringify(health) + '\n' + b + JSON.stringify(health);
+    assert.equal((await f.call('jh_ask_peer', args)).status, 'invalid_station_compat_request');
+  }
+  const duplicated = compatArgs(health);
+  duplicated.question += '\n' + STATION_CHECKOUT_MARKER + JSON.stringify(health);
+  assert.equal((await f.call('jh_ask_peer', duplicated)).status, 'invalid_station_compat_request');
+  const input = openTask();
+  for (const bad of [checkoutTask('submit_payment', input.sessionId),
+    checkoutTask('action', input.sessionId, {revision: 1, ref, action: 'submit', value: ''}),
+    checkoutTask('action', input.sessionId, {revision: 1, ref, action: 'fill', value: 'ignored', password: 'secret'}),
+    {...input, url: 'https://127.0.0.1/'}, {...input, script: 'untrusted script'}]) {
+    assert.equal((await f.submit(bad)).status, 'invalid_web_request');
+    assert.equal((await f.compat({operation: 'submit', requestId: randomUUID(), task: bad})).status, 'invalid_station_compat_request');
+  }
+  assert.equal((await f.compat({operation: 'submit', requestId: randomUUID(), task: input}, STATION_PEER_MARKER)).status, 'invalid_station_compat_request');
+  const publicForbidden = {kind: 'read', urls: [url]};
+  assert.equal((await f.call('jh_station_submit_web', {requestId: randomUUID(), task: publicForbidden})).status, 'invalid_web_request');
+  assert.equal((await f.compat({operation: 'submit', requestId: randomUUID(), task: publicForbidden}, STATION_PEER_MARKER)).status, 'invalid_station_compat_request');
+  assert.equal((await f.claim()).status, 'idle');
+  assert.equal((await f.http(WORKER_PATH, {operation: 'claim', worker: f.publicWorker})).status, 'idle');
+  assert.equal(f.ordinaryFallbacks, 0);
+});
+
+test('new marker, real worker HTTP receipt and SDK status complete a scoped preparation roundtrip', async t => {
+  const f = await fixture(t);
+  await f.heartbeat();
+  const input = openTask(), requestId = randomUUID();
+  const queued = await f.compat({operation: 'submit', requestId, task: input});
+  assert.equal(queued.status, 'queued');
+  assert.equal((await f.compat({operation: 'submit', requestId, task: input})).jobId, queued.jobId);
+  const claim = await f.claim();
+  assert.equal(claim.jobId, queued.jobId);
+  assert.deepEqual(claim.task, input);
+  const first = evidence(f, claim, {controls: [{ref, action: 'fill', label: 'Contact email', field: 'contact_email'}]});
+  assert.equal((await f.http(CHECKOUT_PATH, first)).status, 'completed');
+  const observed = await f.call('jh_station_checkout_status', {jobId: queued.jobId});
+  assert.deepEqual(observed.result, first.result);
+  assert.equal((await f.call('jh_station_web_status', {jobId: queued.jobId})).status, 'job_unavailable');
+  for (const metadata of [{...f.metadata, 'openai/session': 'foreign-chat'}, {...f.metadata, 'openai/subject': 'foreign-subject'}]) {
+    assert.equal((await f.compat({operation: 'status', jobId: queued.jobId}, STATION_CHECKOUT_MARKER, metadata)).status, 'job_unavailable');
+    assert.equal((await f.submit(checkoutTask('snapshot', input.sessionId), metadata)).status, 'checkout_session_unavailable');
+    assert.equal((await f.submit({...input, actionId: randomUUID()}, metadata)).status, 'checkout_session_unavailable');
+  }
+  const fill = checkoutTask('action', input.sessionId, {revision: observed.result.revision,
+    ref: observed.result.controls[0].ref, action: 'fill', value: 'synthetic-contact@example.com'});
+  const next = await f.submit(fill);
+  const assigned = await f.claim();
+  assert.equal(assigned.jobId, next.jobId);
+  assert.deepEqual(assigned.task, fill);
+  const wrong = evidence(f, assigned, {merchantId: 'wrong-merchant'});
+  assert.equal((await f.http(CHECKOUT_PATH, wrong)).status, 'evidence_unverified');
+  assert.equal((await f.http(CHECKOUT_PATH, evidence(f, assigned))).status, 'completed');
+  const finished = await f.compat({operation: 'status', jobId: next.jobId});
+  assert.equal(finished.result.revision, 2);
+  assert.equal(JSON.stringify(finished).includes(fill.value), false);
+});
+
+test('manual-auth evidence survives HTTP and payment handoff ends all automation except close', async t => {
+  const f = await fixture(t);
+  await f.heartbeat();
+  const input = openTask();
+  await f.submit(input);
+  const first = await f.claim();
+  const authentication = evidence(f, first, {state: 'needs_user', reason: 'checkout_authentication_required',
+    handoff: {surface: 'hospital_pc_window', reason: 'authentication'}});
+  assert.equal((await f.http(CHECKOUT_PATH, authentication)).status, 'needs_user');
+  assert.deepEqual((await f.call('jh_station_checkout_status', {jobId: first.jobId})).result, authentication.result);
+  await f.submit(checkoutTask('resume', input.sessionId, {revision: 1}));
+  const resume = await f.claim();
+  const payment = {state: 'ready_for_payment', reason: 'checkout_payment_ready',
+    summary: {merchant: 'Synthetic merchant', purpose: 'Synthetic selected room, not a live quote', amount: 230000,
+      currency: 'KRW', selectedOptions: ['2 adults', '1 night']},
+    finalControl: {label: '결제하기', observed: true, automatable: false}};
+  assert.equal((await f.http(CHECKOUT_PATH, evidence(f, resume, payment))).status, 'completed');
+  const state = (await f.call('jh_station_checkout_status', {jobId: resume.jobId})).result;
+  assert.equal(state.state, 'ready_for_payment');
+  assert.deepEqual(state.controls, []);
+  await f.submit(checkoutTask('handoff', input.sessionId, {revision: state.revision, reason: 'payment'}));
+  const handoff = await f.claim();
+  const terminal = evidence(f, handoff, {...payment, state: 'user_control', reason: 'checkout_user_control',
+    handoff: {surface: 'hospital_pc_window', reason: 'payment'}});
+  assert.equal((await f.http(CHECKOUT_PATH, terminal)).status, 'completed');
+  const result = (await f.call('jh_station_checkout_status', {jobId: handoff.jobId})).result;
+  assert.equal(result.state, 'user_control');
+  assert.deepEqual(result.handoff, {surface: 'hospital_pc_window', reason: 'payment'});
+  assert.equal((await f.submit(checkoutTask('snapshot', input.sessionId))).status, 'checkout_manual_control_only');
+  assert.equal((await f.submit(checkoutTask('resume', input.sessionId, {revision: result.revision}))).status, 'checkout_manual_control_only');
+  assert.equal((await f.submit(checkoutTask('close', input.sessionId))).status, 'queued');
+});

@@ -10,6 +10,8 @@ export const TASK_NAME='JHStation-PublicWeb';
 export const REQUIRED_PAYLOAD=Object.freeze([
   'station-web-worker/install.mjs','station-web-worker/worker.mjs','station-web-worker/local.mjs',
   'station-web-worker/browser.mjs','station-web-worker/setup-client.mjs','station-web-worker/managed-runtime.mjs','station-web/contract.mjs',
+  'station-web-worker/receiver-health.mjs','station-web-worker/checkout-client.mjs','station-web-worker/checkout-browser.mjs',
+  'station-web/health.mjs','station-checkout/contract.mjs',
   'notebooklm-worker/local.mjs','notebooklm-worker/session.mjs',
 ]);
 const ORIGIN='https://jh-secure-bridge-fix4.onrender.com';
@@ -230,7 +232,7 @@ export function validatePayload(bundleRoot) {
   const seen=new Set();
   for(const item of manifest.files) {
     if(!item||Object.keys(item).some(key=>!['path','sha256'].includes(key))||typeof item.path!=='string'||
-       !/^(?:station-web-worker|station-web|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/u.test(item.path)||seen.has(item.path)||!hex.test(item.sha256))fail('PACKAGE_PATH_INVALID');
+       !/^(?:station-web-worker|station-web|station-checkout|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/u.test(item.path)||seen.has(item.path)||!hex.test(item.sha256))fail('PACKAGE_PATH_INVALID');
     seen.add(item.path);const source=join(dataDirectory,item.path);normalDirectory(dirname(source));
     if(!existsSync(source))fail('PACKAGE_FILE_MISSING');normalFile(source,2*1024*1024);
     if(sha256(readFileSync(source))!==item.sha256)fail('PACKAGE_HASH_MISMATCH');

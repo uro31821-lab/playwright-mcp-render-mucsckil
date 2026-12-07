@@ -136,7 +136,7 @@ export async function buildBundle({output,cache,python='python',log=()=>{}}) {
   const {REQUIRED_PAYLOAD}=await import(pathToFileURL(join(directory,'install.mjs')).href);
   const payload=[];
   for(const path of REQUIRED_PAYLOAD) {
-    if(!/^(?:station-web-worker|station-web|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/.test(path))fail('BUILD_PAYLOAD_PATH_INVALID');
+    if(!/^(?:station-web-worker|station-web|station-checkout|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/.test(path))fail('BUILD_PAYLOAD_PATH_INVALID');
     const source=join(sourceRoot,path),destination=join(bundle,'data',path),bytes=readFileSync(source);
     mkdirSync(dirname(destination),{recursive:true});copyFileSync(source,destination);
     payload.push({path,sha256:sha256(bytes)});

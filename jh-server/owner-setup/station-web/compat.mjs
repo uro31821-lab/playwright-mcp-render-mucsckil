@@ -1,7 +1,10 @@
 import {normalizeTask, plainObject} from './contract.mjs';
+import {normalizeTask as normalizeCheckoutTask} from '../station-checkout/contract.mjs';
 
 export const STATION_PEER_MARKER = 'JH_STATION_WEB_V1=';
+export const STATION_CHECKOUT_MARKER = 'JH_STATION_CHECKOUT_V1=';
 const markerName = STATION_PEER_MARKER.slice(0, -1);
+const checkoutMarkerName = STATION_CHECKOUT_MARKER.slice(0, -1);
 const requestId = /^[A-Za-z0-9_-]{16,96}$/u;
 const jobId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const controls = /[\u0000-\u0009\u000b-\u001f\u007f]/u;
@@ -10,7 +13,9 @@ const exact = (value, fields) => plainObject(value) && Object.keys(value).length
 const reply = value => ({content: [{type: 'text', text: JSON.stringify(value)}], structuredContent: value});
 const invalid = () => reply({status: 'invalid_station_compat_request'});
 
-function decode(args) {
+function decode(args, checkout = false) {
+  const marker = checkout ? STATION_CHECKOUT_MARKER : STATION_PEER_MARKER;
+  const name = checkout ? checkoutMarkerName : markerName;
   // Keep the old tool's original 2,200-character question and 240-character
   // purpose limits. Larger requests must use the dedicated Station tools.
   if (!exact(args, ['actor', 'requester', 'question', 'purpose']) ||
@@ -19,12 +24,12 @@ function decode(args) {
       controls.test(args.question) || typeof args.purpose !== 'string' || !args.purpose.trim() ||
       Array.from(args.purpose).length > 240 || /[\u0000-\u001f\u007f]/u.test(args.purpose)) return null;
   const question = args.question;
-  if (question.split(markerName).length !== 2) return null;
+  if (question.split(name).length !== 2 || question.includes(checkout ? markerName : checkoutMarkerName)) return null;
   const newline = question.lastIndexOf('\n');
   if (newline < 1 || !question.slice(0, newline).trim()) return null;
   const prefix = question.slice(0, newline), finalLine = question.slice(newline + 1);
-  if (!finalLine.startsWith(STATION_PEER_MARKER) || /JH_[A-Z0-9_]+_V\d+=/u.test(prefix)) return null;
-  const encoded = finalLine.slice(STATION_PEER_MARKER.length);
+  if (!finalLine.startsWith(marker) || /JH_[A-Z0-9_]+_V\d+=/u.test(prefix)) return null;
+  const encoded = finalLine.slice(marker.length);
   if (!encoded || Buffer.byteLength(encoded, 'utf8') > 8192) return null;
   let input;
   try {
@@ -39,7 +44,7 @@ function decode(args) {
       typeof input.jobId === 'string' && jobId.test(input.jobId)) return {operation: 'status', args: {jobId: input.jobId}};
   if (input?.operation === 'submit' && exact(input, ['operation', 'requestId', 'task']) &&
       typeof input.requestId === 'string' && requestId.test(input.requestId)) {
-    const task = normalizeTask(input.task);
+    const task = (checkout ? normalizeCheckoutTask : normalizeTask)(input.task);
     if (task) return {operation: 'submit', args: {requestId: input.requestId, task}};
   }
   return null;
@@ -60,11 +65,12 @@ function decode(args) {
 export function createStationPeerCompat({service, session}) {
   if (typeof service !== 'function' || typeof session !== 'function') throw Error('station_compat_dependencies_required');
   return (args, extra) => {
-    if (typeof args?.question !== 'string' || !args.question.includes(markerName)) return null;
-    const request = decode(args);
+    if (typeof args?.question !== 'string' || (!args.question.includes(markerName) && !args.question.includes(checkoutMarkerName))) return null;
+    const checkout = args.question.includes(checkoutMarkerName);
+    const request = decode(args, checkout);
     if (!request) return invalid();
     return Promise.resolve().then(() => {
-      const bridge = service();
+      const station = service(), bridge = checkout ? station?.checkout : station;
       if (!bridge || typeof bridge[request.operation] !== 'function') return {status: 'worker_not_connected'};
       // Reuse the real bridge. It freshly reads owner claims and binds the host
       // conversation/subject to the grant; this adapter creates no new scope.

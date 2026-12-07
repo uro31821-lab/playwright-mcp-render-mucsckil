@@ -87,9 +87,11 @@ export function acquireLock(dir,{pid=process.pid,alive=pid=>{try{process.kill(pi
 
 // Execution recovery retains only encrypted receipts and the minimum lease
 // metadata. Queries and page text never appear in the filename or ordinary log.
-export function openOutbox(settings,token) {
+export function openOutbox(settings,token,{namespace='public'}={}) {
+  if(!['public','checkout'].includes(namespace))fail('outbox_unavailable');
   const dir=join(settings.dir,'outbox');privateDirectory(dir);
-  const key=createHmac('sha256',token).update('JH public web outbox v1\0'+settings.stationOrigin+'\0'+settings.worker.workerId).digest();
+  const prefix=namespace==='public'?'JH public web outbox v1\0':'JH assisted checkout outbox v1\0';
+  const key=createHmac('sha256',token).update(prefix+settings.stationOrigin+'\0'+settings.worker.workerId).digest();
   const path=id=>{if(!uuid.test(id))fail('invalid_job');return join(dir,id+'.local');};
   function save(record) {
     const file=path(record.jobId),bytes=Buffer.from(JSON.stringify(record));

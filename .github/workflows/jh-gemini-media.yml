@@ -8,6 +8,7 @@ on:
       - 'jh-server/owner-setup/notebooklm/**'
       - 'jh-server/owner-setup/notebooklm-worker/**'
       - 'jh-server/owner-setup/station-web/**'
+      - 'jh-server/owner-setup/station-checkout/**'
       - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
@@ -22,6 +23,7 @@ on:
       - 'jh-server/owner-setup/notebooklm/**'
       - 'jh-server/owner-setup/notebooklm-worker/**'
       - 'jh-server/owner-setup/station-web/**'
+      - 'jh-server/owner-setup/station-checkout/**'
       - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
@@ -66,10 +68,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends poppler-utils
-      - name: Verify Station public-web queue, authenticated return and PC receiver
+      - name: Verify Station queues, checkout preparation, authenticated return and PC receiver
         env:
           CI: 'true'
-        run: node --test --test-concurrency=1 jh-server/owner-setup/station-web/*.test.mjs jh-server/owner-setup/station-web-worker/*.test.mjs
+        run: node --test --test-concurrency=1 jh-server/owner-setup/station-web/*.test.mjs jh-server/owner-setup/station-checkout/*.test.mjs jh-server/owner-setup/station-web-worker/*.test.mjs
       - name: Verify private NotebookLM intake, worker and existing owner authorization
         env:
           CI: 'true'
@@ -101,4 +103,11 @@ jobs:
           CI: 'true'
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs jh-server/owner-setup/station-web-worker/repair-search.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the existing-Node Station upgrade and preserved native scheduler state
+        shell: powershell
+        env:
+          CI: 'true'
+        run: |
+          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/upgrade-station.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station-native.test.mjs jh-server/owner-setup/station-web-worker/receiver-health.test.mjs jh-server/owner-setup/station-web-worker/checkout-client.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
