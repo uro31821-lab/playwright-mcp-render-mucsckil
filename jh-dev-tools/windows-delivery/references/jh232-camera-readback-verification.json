@@ -1,0 +1,179 @@
+{
+  "schema": "JH232_REVIEWED_DELIVERY_PROFILE_V1",
+  "profileId": "JH232-CAMERA-READBACK-ORIGINAL-CERT-1",
+  "profileVersion": "1",
+  "reviewBasis": {
+    "schema": "JH232_WINDOWS_51_DELIVERY_VERIFICATION_V1",
+    "repository": "uro31821-lab/playwright-mcp-render-mucsckil",
+    "branch": "kabiseo-jh232-camera-readback-delivery-20261208",
+    "commit": "338e7e59375f369e73f526909729eedc0081b9f5",
+    "runId": 47860151391,
+    "jobId": 146771738863,
+    "url": "https://github.com/uro31821-lab/playwright-mcp-render-mucsckil/actions/runs/47860151391",
+    "conclusion": "success",
+    "platform": "Windows Server 2022",
+    "powershell": "5.1.20348.5773",
+    "cases": {
+      "passed": 56,
+      "total": 56,
+      "failed": 0,
+      "existingRetained": 44,
+      "added": 12,
+      "actualCmdHarmlessProcessCases": 5
+    },
+    "sourceFiles": [
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/internal/BOOTSTRAP.ps1",
+        "bytes": 10305,
+        "sha256": "ed83fbd3a39566435452a1e5d5be5af027ccbc79cba7ca84689cea63d3ba9ab2"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/internal/JH232-UPDATE.ps1",
+        "bytes": 39787,
+        "sha256": "709953b8e3f971001a80bc6faa0cab4a2887434f1270fc34d6ceaffed8586863"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/실행.cmd",
+        "bytes": 2121,
+        "sha256": "56364536ce3b7cf016ea82a76716ce4991a6f97f3dc5040fba52be1688a5161e"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/README_FIRST.md",
+        "bytes": 3399,
+        "sha256": "acd2f1b122c9c304d5b2536b5dbed1d56a221c7f57e5bdbc6174c70e46a91f57"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/BINARY_PATCH_PROVENANCE_FORMAT.md",
+        "bytes": 5023,
+        "sha256": "801bc6fccba10f884567ac37811b42ce7766764d3c3646f5066a0d29a6462c56"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/POWER_SHELL_ERROR_CHECKLIST.txt",
+        "bytes": 4736,
+        "sha256": "59ca1fc3f05ad324e06c1e7497852216767f858daf30f2cef2921c05f88fbaf6"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/delivery/DELIVERY_PINS.json",
+        "bytes": 638,
+        "sha256": "3126d25ec76f75c98bd6ac652f7ce7db344b499afb09223150d463455c83a056"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/tests/Test-JH232Delivery.ps1",
+        "bytes": 2992,
+        "sha256": "22a7ac2cca33024b432123163d3121613a9f0550387282c3ca8d2418da3f09e8"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/tests/Invoke-JH232Fixture.ps1",
+        "bytes": 30026,
+        "sha256": "87dede928f510f1f9186e847b0dddf95dbf77e895e445800ade06e69f2c60006"
+      },
+      {
+        "path": "jh-dev-tools/windows-delivery/jh232/tests/Invoke-JH232CmdFixture.ps1",
+        "bytes": 4669,
+        "sha256": "fd511d1cc23cc38dea681bee21acf103e78a36a6dc7fedf91461a299693768dd"
+      }
+    ],
+    "boundaries": {
+      "syntheticApks": true,
+      "harmlessExternalToolStubs": true,
+      "realPhoneCalls": 0,
+      "realSigning": 0,
+      "realInstallation": 0,
+      "phoneCameraReadbackVerified": false
+    },
+    "observedSummary": "JH232_WINDOWS_51_FIXTURE_TESTS: passed=56 total=56 failed=0"
+  },
+  "nativeApkSha256": "42717011242945713e80a5b2f9697ea8f01e7f346eb33ba3c2ea6d1dd113aac7",
+  "packageRequiredFiles": {
+    "APK_METADATA.txt": {
+      "sha256": "0baa2d955c19b52a44eedfdf0bc8cfb96d161ce28a60a9932249e84486b5c9b3",
+      "size": 6784
+    },
+    "BINARY_PATCH_PROVENANCE_FORMAT.md": {
+      "sha256": "801bc6fccba10f884567ac37811b42ce7766764d3c3646f5066a0d29a6462c56",
+      "size": 5023
+    },
+    "DELIVERY_PINS.json": {
+      "sha256": "3126d25ec76f75c98bd6ac652f7ce7db344b499afb09223150d463455c83a056",
+      "size": 638
+    },
+    "PACKAGE_SHA256.json": {
+      "sha256": "152965c39429ac779aaafd66dfd8b894698501fd2ba495af68a18bcd12077a0f",
+      "size": 2302
+    },
+    "POWER_SHELL_ERROR_CHECKLIST.txt": {
+      "sha256": "59ca1fc3f05ad324e06c1e7497852216767f858daf30f2cef2921c05f88fbaf6",
+      "size": 4736
+    },
+    "README_FIRST.md": {
+      "sha256": "acd2f1b122c9c304d5b2536b5dbed1d56a221c7f57e5bdbc6174c70e46a91f57",
+      "size": 3399
+    },
+    "internal/BOOTSTRAP.ps1": {
+      "sha256": "ed83fbd3a39566435452a1e5d5be5af027ccbc79cba7ca84689cea63d3ba9ab2",
+      "size": 10305
+    },
+    "internal/JH232-UPDATE.ps1": {
+      "sha256": "709953b8e3f971001a80bc6faa0cab4a2887434f1270fc34d6ceaffed8586863",
+      "size": 39787
+    },
+    "payload/BINARY_PATCH_PROVENANCE.json": {
+      "sha256": "929e2ddd44a16000f915db850f12e7f8de6332835f0d738b86f8af2926816c47",
+      "size": 193072
+    },
+    "payload/SOURCE_LOCK.json": {
+      "sha256": "cb930936ff066f3a93e72718bb95d2c101b3fb5fb19d7871194fe22de37e2317",
+      "size": 131505
+    },
+    "payload/app-release-unsigned.apk": {
+      "sha256": "42717011242945713e80a5b2f9697ea8f01e7f346eb33ba3c2ea6d1dd113aac7",
+      "size": 122965660
+    },
+    "verification/WINDOWS_CI_VERIFICATION.json": {
+      "sha256": "9652fefefc6a7571c65386dd096fc45bcc216102b449962f8d12ef79312d121a",
+      "size": 2972
+    },
+    "verification/actual-dex-runtime-summary.json": {
+      "sha256": "8792c870b00cb4d347d6ce0b3f0d6080ca51fc4e9bc4d887856c8c5abfc84a66",
+      "size": 2769
+    },
+    "verification/final-dex-runtime-binding.json": {
+      "sha256": "98df7e015f6d992780de1b519b51f9f6a26dcb90c7c458969fae8f7c2b354ffd",
+      "size": 4698
+    },
+    "verification/independent-dex-preservation.json": {
+      "sha256": "daf5a7a5a2bfc2640cdd236248451a8aa4472983db5b91d0e38d6ea4cb6e2e30",
+      "size": 2316
+    },
+    "verification/independent-package-review.json": {
+      "sha256": "12e9be4225381826232ccd927539a00692a8bc75813df6d811a28a3223b01925",
+      "size": 10587
+    },
+    "실행.cmd": {
+      "sha256": "56364536ce3b7cf016ea82a76716ce4991a6f97f3dc5040fba52be1688a5161e",
+      "size": 2121
+    }
+  },
+  "parentUnsignedApkSha256": "3e198708012ad2cc49dea6b8d28bf9ca7804a53ad7e0e08e76d4461aa32dcc88",
+  "nativeValidation": {
+    "changedMethodImplementations": 1,
+    "nonTargetDexClassesPreserved": 5623,
+    "manifestOnlyVersionChanged": true,
+    "baselineProfileOnlyTargetCrcChanged": true,
+    "originalOtherThreeDexPreserved": true,
+    "originalCandidateKotlinCases": 20,
+    "dexDerivedJvmCases": 10,
+    "dexDerivedConsumerCases": 10
+  },
+  "runtime": {
+    "signed": false,
+    "installed": false,
+    "phoneCameraReadbackVerified": false
+  },
+  "limitations": [
+    "Reviewed for this exact supplied JH231 saved-post-target parent and JH232 single-method binary patch only; no whole Android source build is claimed.",
+    "Windows Server 2022 / Windows PowerShell 5.1.20348.5773 ran 56 synthetic updater and harmless CMD scenarios, all passing; no real signing key, ADB device or phone installation was used.",
+    "DEX preservation and DEX-derived JVM tests do not replace ART/Dalvik device verification. Real signing, installation and camera readback remain NOT_RUN.",
+    "The original PC must supply its existing signing key and tools. The updater rejects a different installed parent payload or certificate and never deletes the existing app or clears its data."
+  ]
+}
