@@ -7,6 +7,8 @@ on:
       - 'jh-server/owner-setup/gemini-media/**'
       - 'jh-server/owner-setup/notebooklm/**'
       - 'jh-server/owner-setup/notebooklm-worker/**'
+      - 'jh-server/owner-setup/station-web/**'
+      - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
@@ -19,6 +21,8 @@ on:
       - 'jh-server/owner-setup/gemini-media/**'
       - 'jh-server/owner-setup/notebooklm/**'
       - 'jh-server/owner-setup/notebooklm-worker/**'
+      - 'jh-server/owner-setup/station-web/**'
+      - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
@@ -62,6 +66,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends poppler-utils
+      - name: Verify Station public-web queue, authenticated return and PC receiver
+        env:
+          CI: 'true'
+        run: node --test --test-concurrency=1 jh-server/owner-setup/station-web/*.test.mjs jh-server/owner-setup/station-web-worker/*.test.mjs
       - name: Verify private NotebookLM intake, worker and existing owner authorization
         env:
           CI: 'true'

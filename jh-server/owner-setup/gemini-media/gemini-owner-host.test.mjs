@@ -194,6 +194,7 @@ async function checkStation(base, config, media = false) {
 }
 const originalFetch = globalThis.fetch;
 const notebookFixture = await imp(ROOT + '/notebooklm/test-fixtures/catalog-probe.mjs');
+const stationWebFixture = await imp(ROOT + '/station-web/test-fixtures/catalog-probe.mjs');
 let externalFetchAttempts = 0, notebookDownloads = 0;
 globalThis.fetch = async (input, options) => {
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -298,6 +299,7 @@ try {
     const catalogList = await catalogClient.listTools();
     if(process.env.JH_PEER_PREPARATION_NOTICE_JSON){
       await notebookFixture.checkCatalog({base,config,catalogClient,downloads:()=>notebookDownloads});
+      await stationWebFixture.checkStationCatalog({base,config,catalogClient});
     }
     const catalogNames = catalogList.tools.map(x => x.name);
     const listedGemini = catalogNames.filter(x => x.startsWith('jh_gemini_media_')).sort();

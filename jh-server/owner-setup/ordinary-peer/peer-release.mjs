@@ -16,9 +16,11 @@ function read(file){
 export function composePeer(source){
   let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
-    'let peerChannel,notebookBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);httpServer.once("close",()=>notebookBridge.close());}\n'+source;
+    'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
+    'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{notebookBridge.close();stationBridge.close();});}\n'+source;
   const route='  const url=new URL(req.url||"/","http://localhost");\n';
   out=one(out,route,route+'  if(notebookBridge && await notebookBridge.worker(req,res))return;\n');
+  out=one(out,route,route+'  if(stationBridge && await stationBridge.worker(req,res))return;\n');
   out=one(out,'function createMcp(){','function createMcp(peerRequest){');
   out=one(out,'const server=createMcp();','const server=createMcp(req);');
   const registration='  jhAudioHost56.register({z,registerOAuthTool});';
@@ -29,6 +31,8 @@ export function composePeer(source){
     },handler);
     peerChannel.register(z,register,()=>peerChannel.current(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56));
     registerNotebookTools({z,register,service:()=>notebookBridge,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
+    registerStationTools({z,register,service:()=>stationBridge,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
