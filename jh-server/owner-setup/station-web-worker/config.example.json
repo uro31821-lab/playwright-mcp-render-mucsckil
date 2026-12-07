@@ -1,0 +1,7 @@
+{
+  "stationOrigin": "https://jh-secure-bridge-fix4.onrender.com",
+  "stateDirectory": "C:\\Users\\YOUR_USER\\AppData\\Local\\JHStation",
+  "playwrightRoot": "C:\\JH-STATION",
+  "browserChannel": "chrome",
+  "headless": true
+}
