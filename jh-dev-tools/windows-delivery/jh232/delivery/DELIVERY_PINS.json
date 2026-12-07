@@ -1,0 +1,13 @@
+{
+  "schema": "JH232_BINARY_PATCH_RELEASE_PINS_V1",
+  "package": "com.koreanlifehub.bridge",
+  "fromVersion": "231",
+  "fromName": "jh231-saved-post-target-secure56",
+  "toVersion": "232",
+  "toName": "jh232-camera-readbackv2-secure56",
+  "unsignedSha256": "42717011242945713e80a5b2f9697ea8f01e7f346eb33ba3c2ea6d1dd113aac7",
+  "unsignedBytes": 122965660,
+  "sourceLockSha256": "cb930936ff066f3a93e72718bb95d2c101b3fb5fb19d7871194fe22de37e2317",
+  "binaryPatchProvenanceSha256": "929e2ddd44a16000f915db850f12e7f8de6332835f0d738b86f8af2926816c47",
+  "certificateSha256": "7cc577efe48e865fdbe799b92aa9edf89724631361ae97979f2b8e4a940a288b"
+}

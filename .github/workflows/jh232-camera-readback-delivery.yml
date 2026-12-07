@@ -1,0 +1,41 @@
+name: JH232 camera readback delivery review
+
+on:
+  push:
+    branches: ['kabiseo-jh232-camera-readback-delivery-20261208']
+    paths:
+      - 'jh-dev-tools/windows-delivery/jh232/**'
+      - '.github/workflows/jh232-camera-readback-delivery.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jh232-camera-readback-delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-delivery:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Require Windows PowerShell 5.1
+        run: |
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 required' }
+          $PSVersionTable.PSVersion.ToString()
+      - name: Record reviewed updater and fixture hashes
+        run: |
+          Get-ChildItem './jh-dev-tools/windows-delivery/jh232/delivery' -File -Recurse | Sort-Object FullName | ForEach-Object { $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256; Write-Host ($hash.Hash.ToLowerInvariant() + '  ' + $_.FullName) }
+          Get-ChildItem './jh-dev-tools/windows-delivery/jh232/tests' -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256; Write-Host ($hash.Hash.ToLowerInvariant() + '  ' + $_.Name) }
+      - name: Validate exact scripts and harmless delivery scenarios
+        run: |
+          & './jh-dev-tools/windows-delivery/jh232/tests/Test-JH232Delivery.ps1' -KitRoot './jh-dev-tools/windows-delivery/jh232/delivery'
+          if (-not $?) { throw 'JH232 delivery regressions failed' }
+
