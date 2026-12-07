@@ -120,3 +120,34 @@ export function openOutbox(settings,token) {
   function settle(id) {const file=path(id);checkedFile(file,512*1024);unlinkSync(file);}
   return {save,read,list,settle,close(){key.fill(0);}};
 }
+
+// Setup contains only enrollment/verification references and an optional public
+// verification receipt. Bind it to the same local credential and machine.
+export function openSetupJournal(settings,token) {
+  const file=join(settings.dir,'setup.local');
+  const key=createHmac('sha256',token).update('JH public web setup v1\0'+settings.stationOrigin+'\0'+settings.worker.workerId).digest();
+  const aad=Buffer.from('JH-Station-setup-v1');
+  function read() {
+    if(!existsSync(file))return {version:1};
+    checkedFile(file,256*1024);
+    const value=readFileSync(file);let plain;
+    try {
+      if(value.length<29)fail('setup_state_unavailable');
+      const decipher=createDecipheriv('aes-256-gcm',key,value.subarray(0,12));
+      decipher.setAAD(aad);decipher.setAuthTag(value.subarray(-16));
+      plain=Buffer.concat([decipher.update(value.subarray(12,-16)),decipher.final()]);
+      const record=JSON.parse(plain.toString('utf8'));
+      if(record?.version!==1||Array.isArray(record)||Object.keys(record).some(k=>!['version','enrollment','verification'].includes(k)))fail('setup_state_unavailable');
+      return record;
+    } catch{fail('setup_state_unavailable');}finally{value.fill(0);plain?.fill(0);}
+  }
+  function save(record) {
+    const bytes=Buffer.from(JSON.stringify(record));
+    try {
+      if(record?.version!==1||bytes.length>240*1024)fail('setup_state_unavailable');
+      const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(aad);
+      atomicFile(file,Buffer.concat([iv,cipher.update(bytes),cipher.final(),cipher.getAuthTag()]));
+    } finally{bytes.fill(0);}
+  }
+  return {read,save,close(){key.fill(0);}};
+}

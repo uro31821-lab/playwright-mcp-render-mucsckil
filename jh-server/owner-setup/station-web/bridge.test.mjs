@@ -5,12 +5,12 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
-import {createStationBridge, WORKER_PATH} from './bridge.mjs';
+import {createStationBridge, WORKER_PATH, VERIFY_PATH, VERIFY_TASK} from './bridge.mjs';
 import {openStationQueue} from './queue.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const task = {kind: 'search', query: 'Jeju public airport information', provider: 'google', limit: 3};
-function setup(t) {
+function setup(t, {pinned = false} = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'jh-station-bridge-'));
   const config = {stateDir, accountDigest: hash('synthetic-owner'), serverOrigin: 'https://station.invalid'};
   const queue = openStationQueue(config, randomBytes(32));
@@ -18,7 +18,8 @@ function setup(t) {
   let workerHash = hash(token);
   const info = {workerId: randomUUID(), hostname: 'SYNTHETIC-HOSPITAL', adapter: 'playwright-public-web-v1'};
   const bridge = createStationBridge({config, queueFor: () => queue,
-    workerHash: () => workerHash, expectedHost: () => info.hostname});
+    workerHash: () => workerHash, expectedHost: () => info.hostname,
+    ...(pinned ? {registration: () => ({workerHash, ...info})} : {})});
   const grant = {owner: config.accountDigest, aud: config.serverOrigin, client: 'synthetic-client',
     resource: config.serverOrigin + '/mcp', notebookGrant: randomUUID()};
   const meta = {'openai/session': 'synthetic-chat', 'openai/subject': 'synthetic-subject'};
@@ -46,6 +47,49 @@ test('work dispatch requires verified owner, ordinary OAuth resource and host-su
   assert.equal(f.bridge.status({jobId: first.jobId}, () => f.grant, f.meta).status, 'queued');
 });
 
+test('one-session installation verification uses the real queue and stays separate from conversation jobs', async t => {
+  const f = setup(t, {pinned: true});
+  const server = createServer(async (req, res) => {if (!(await f.bridge.worker(req, res))) res.writeHead(404).end();});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const post = async (path, msg, headers = {}) => {
+    const r = await fetch('http://127.0.0.1:' + server.address().port + path, {
+      method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer ' + f.token, ...headers},
+      body: JSON.stringify(msg)
+    });
+    return {http: r.status, ...await r.json()};
+  };
+  const request = {operation: 'begin', worker: f.info, requestId: 'synthetic_setup_request_0001'};
+  assert.equal((await post(VERIFY_PATH, request, {authorization: ''})).http, 401);
+  assert.equal((await post(VERIFY_PATH, request, {origin: f.config.serverOrigin})).http, 400);
+  assert.equal((await post(VERIFY_PATH, {...request, task})).http, 400);
+  assert.equal((await post(VERIFY_PATH, {...request, worker: {...f.info, workerId: randomUUID()}})).http, 403);
+  assert.equal((await post(WORKER_PATH, {operation: 'heartbeat', worker: {...f.info, workerId: randomUUID()}})).http, 403);
+  const queued = await post(VERIFY_PATH, request);
+  assert.equal(queued.status, 'queued');
+  assert.equal((await post(VERIFY_PATH, request)).jobId, queued.jobId);
+  const claimed = await post(WORKER_PATH, {operation: 'claim', worker: f.info});
+  assert.equal(claimed.jobId, queued.jobId);
+  assert.deepEqual(claimed.task, VERIFY_TASK);
+  const at = Date.now(), url = VERIFY_TASK.urls[0];
+  const result = {pages: [{requestedUrl: url, url, title: 'Synthetic setup fixture',
+    text: 'Synthetic fixture; no hospital PC or live Google page was used.', capturedAt: at, links: []}],
+    execution: {...f.info, startedAt: at, finishedAt: at}};
+  const completed = await post(WORKER_PATH, {operation: 'complete', jobId: claimed.jobId,
+    lease: claimed.lease, taskDigest: claimed.taskDigest, outcome: 'completed', result});
+  assert.equal(completed.status, 'completed');
+  const status = await post(VERIFY_PATH, {operation: 'status', worker: f.info, jobId: queued.jobId});
+  assert.equal(status.status, 'completed');
+  assert.deepEqual(status.result, result);
+  assert.equal((await post(VERIFY_PATH, request)).jobId, queued.jobId);
+  assert.equal((await post(WORKER_PATH, {operation: 'claim', worker: f.info})).status, 'idle');
+  assert.equal(f.bridge.status({jobId: queued.jobId}, () => f.grant, f.meta).status, 'job_unavailable');
+  const chat = f.bridge.submit({requestId: 'synthetic_chat_job_000001', task}, () => f.grant, f.meta);
+  assert.equal(chat.status, 'queued');
+  assert.equal((await post(VERIFY_PATH, {operation: 'status', worker: f.info, jobId: chat.jobId})).status, 'job_unavailable');
+  assert.equal((await post(VERIFY_PATH, {operation: 'claim', worker: f.info})).http, 400);
+});
+
 test('unknown fields, private URLs and arbitrary execution do not enter the queue', t => {
   const f = setup(t);
   f.queue.heartbeat(hash(f.token), f.info);
@@ -58,6 +102,24 @@ test('unknown fields, private URLs and arbitrary execution do not enter the queu
     {task: {kind: 'search', query: 'a', provider: 'unregistered', limit: 2}}
   ]) assert.equal(f.bridge.submit({requestId: 'synthetic_request_0002', ...invalid}, () => f.grant, f.meta).status, 'invalid_web_request');
   assert.equal(f.queue.claim(hash(f.token), f.info).status, 'idle');
+});
+
+test('owner pinning invalidates an earlier legacy observation for a different machine UUID', t => {
+  const f = setup(t);
+  let registered = {workerHash: hash(f.token), hostname: f.info.hostname};
+  const bridge = createStationBridge({config: f.config, queueFor: () => f.queue,
+    registration: () => registered});
+  f.queue.heartbeat(hash(f.token), f.info);
+  assert.equal(bridge.health({}, () => f.grant, f.meta).status, 'ready');
+  const pinned = {...f.info, workerId: randomUUID()};
+  registered = {workerHash: hash(f.token), ...pinned};
+  assert.equal(bridge.health({}, () => f.grant, f.meta).status, 'worker_not_connected');
+  assert.equal(bridge.submit({requestId: 'synthetic_pin_transition_01', task}, () => f.grant, f.meta).status, 'worker_not_connected');
+  assert.equal(f.queue.claim(hash(f.token), pinned).status, 'idle');
+  assert.equal(bridge.health({}, () => f.grant, f.meta).worker.workerId, pinned.workerId);
+  const accepted = bridge.submit({requestId: 'synthetic_pin_transition_01', task}, () => f.grant, f.meta);
+  assert.equal(accepted.status, 'queued');
+  assert.equal(f.queue.claim(hash(f.token), pinned).jobId, accepted.jobId);
 });
 
 test('HTTP worker authentication, hostname binding and heartbeat cannot be bypassed by browser requests', async t => {
@@ -96,6 +158,32 @@ test('HTTP worker authentication, hostname binding and heartbeat cannot be bypas
   f.rotate();
   assert.equal((await post(completed)).http, 401);
   assert.equal(f.bridge.health({}, () => f.grant, f.meta).status, 'worker_not_connected');
+});
+
+test('owner pinning rejects completion of an earlier machine assignment through the real HTTP path', async t => {
+  const f = setup(t);
+  let registered = {workerHash: hash(f.token), hostname: f.info.hostname};
+  const bridge = createStationBridge({config: f.config, queueFor: () => f.queue, registration: () => registered});
+  const server = createServer(async (req, res) => {if (!(await bridge.worker(req, res))) res.writeHead(404).end();});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const post = async body => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + WORKER_PATH, {
+      method: 'POST', headers: {'content-type': 'application/json', authorization: 'Bearer ' + f.token},
+      body: JSON.stringify(body)
+    });
+    return {http: response.status, ...await response.json()};
+  };
+  await post({operation: 'heartbeat', worker: f.info});
+  const accepted = bridge.submit({requestId: 'synthetic_claim_before_pin_01', task}, () => f.grant, f.meta);
+  const claim = await post({operation: 'claim', worker: f.info});
+  assert.equal(claim.jobId, accepted.jobId);
+  registered = {workerHash: hash(f.token), ...f.info, workerId: randomUUID()};
+  assert.equal((await post({operation: 'heartbeat', worker: f.info})).http, 403);
+  const rejected = await post({operation: 'complete', jobId: claim.jobId, lease: claim.lease,
+    taskDigest: claim.taskDigest, outcome: 'failed', reason: 'web_timeout'});
+  assert.equal(rejected.status, 'evidence_unverified');
+  assert.equal(bridge.status({jobId: accepted.jobId}, () => f.grant, f.meta).status, 'claimed');
 });
 
 test('a bounded multibyte three-page receipt crosses the HTTP boundary without truncation', async t => {

@@ -4,8 +4,11 @@ import {join} from 'node:path';
 import {assertConfig} from '../deployment/owner-config.mjs';
 import {normalizeTask, workerInfo} from './contract.mjs';
 import {openStationQueue} from './queue.mjs';
+import {openEnrollment} from './enrollment.mjs';
 
 export const WORKER_PATH = '/station/web/worker';
+export const VERIFY_PATH = '/station/web/verify';
+export const VERIFY_TASK = Object.freeze({kind: 'read', urls: Object.freeze(['https://www.google.com/'])});
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const line = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max &&
@@ -20,9 +23,26 @@ const unavailable = () => ({status: 'worker_not_connected'});
  * not by a task's arguments or by a website. */
 export function createStationBridge({config, queueFor,
   workerHash = () => process.env.JH_STATION_WORKER_TOKEN_SHA256,
-  expectedHost = () => process.env.JH_STATION_WORKER_HOSTNAME}) {
-  const registered = () => typeof workerHash() === 'string' && /^[a-f0-9]{64}$/.test(workerHash()) &&
-    typeof expectedHost() === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(expectedHost());
+  expectedHost = () => process.env.JH_STATION_WORKER_HOSTNAME,
+  registration, enrollmentHandler}) {
+  const active = () => {
+    try {
+      const value = registration ? registration() : {workerHash: workerHash(), hostname: expectedHost()};
+      if (!value || !/^[a-f0-9]{64}$/.test(value.workerHash ?? '') ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.hostname ?? '') ||
+          (value.workerId != null && !workerInfo({workerId: value.workerId, hostname: value.hostname, adapter: value.adapter}))) return null;
+      return value;
+    } catch { return null; }
+  };
+  const matches = (info, current) => info && current && info.hostname === current.hostname &&
+    (current.workerId == null || (info.workerId === current.workerId && info.adapter === current.adapter));
+  const receiverState = current => {
+    if (!current) return unavailable();
+    const observed = queueFor().health(current.workerHash, current.hostname);
+    return observed.status === 'ready' && matches(observed.worker, current) ? observed : unavailable();
+  };
+  const verificationBinding = (hash, info) => JSON.stringify(['station-installation-verification-v1',
+    config.accountDigest, hash, info.workerId, info.hostname, info.adapter]);
   function scope(claims) {
     return claims?.owner === config.accountDigest && claims?.aud === config.serverOrigin &&
       [config.serverOrigin, config.serverOrigin + '/mcp', config.serverOrigin + '/mcp?catalog=103'].includes(claims?.resource) &&
@@ -43,8 +63,11 @@ export function createStationBridge({config, queueFor,
       return {status: 'invalid_web_request'};
     const task = normalizeTask(args.task);
     if (!task) return {status: 'invalid_web_request'};
-    if (!registered()) return unavailable();
-    return queueFor().enqueue(owner.value, args.requestId, task, workerHash(), expectedHost());
+    const current = active();
+    if (!current) return unavailable();
+    const observed = queueFor().health(current.workerHash, current.hostname);
+    if (observed.status === 'ready' && !matches(observed.worker, current)) return unavailable();
+    return queueFor().enqueue(owner.value, args.requestId, task, current.workerHash, current.hostname);
   }
   function status(args, session, metadata) {
     const owner = binding(session, metadata);
@@ -55,10 +78,12 @@ export function createStationBridge({config, queueFor,
   function health(_args, session, metadata) {
     const owner = binding(session, metadata);
     if (owner.error) return {status: owner.error};
-    return registered() ? queueFor().health(workerHash(), expectedHost()) : unavailable();
+    const current = active();
+    return receiverState(current);
   }
   async function worker(req, res) {
-    if (req.url !== WORKER_PATH) return false;
+    if (enrollmentHandler && await enrollmentHandler(req, res)) return true;
+    if (![WORKER_PATH, VERIFY_PATH].includes(req.url)) return false;
     const send = (code, data) => {
       if (!res.destroyed && !res.writableEnded) res.writeHead(code, {
         'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
@@ -67,13 +92,17 @@ export function createStationBridge({config, queueFor,
       return true;
     };
     const auth = req.headers.authorization ?? '';
-    const authorized = () => registered() && typeof auth === 'string' && /^Bearer [A-Za-z0-9_-]{32,256}$/.test(auth) &&
-      timingSafeEqual(Buffer.from(digest(auth.slice(7)), 'hex'), Buffer.from(workerHash(), 'hex'));
-    if (!authorized()) return send(401, {status: 'worker_unauthorized'});
+    const authorized = () => {
+      const current = active();
+      return current && typeof auth === 'string' && /^Bearer [A-Za-z0-9_-]{32,256}$/.test(auth) &&
+        timingSafeEqual(Buffer.from(digest(auth.slice(7)), 'hex'), Buffer.from(current.workerHash, 'hex')) ? current : null;
+    };
+    const registrationAtStart = authorized();
+    if (!registrationAtStart) return send(401, {status: 'worker_unauthorized'});
     if (req.method !== 'POST' || req.headers.origin || req.headers.cookie || req.headers['content-encoding'] ||
       req.headers['content-type']?.split(';')[0].trim() !== 'application/json')
       return send(400, {status: 'invalid_worker_request'});
-    const hash = workerHash(), hostname = expectedHost();
+    const hash = registrationAtStart.workerHash, hostname = registrationAtStart.hostname;
     const chunks = [];
     let size = 0;
     const timer = setTimeout(() => req.destroy(), 15000);
@@ -84,18 +113,34 @@ export function createStationBridge({config, queueFor,
         if (size > 256 * 1024) return send(413, {status: 'invalid_worker_request'});
         chunks.push(chunk);
       }
-      if (!authorized() || hash !== workerHash() || hostname !== expectedHost())
+      const current = authorized();
+      if (!current || hash !== current.workerHash || hostname !== current.hostname ||
+          registrationAtStart.workerId !== current.workerId || registrationAtStart.adapter !== current.adapter)
         return send(401, {status: 'worker_unauthorized'});
       const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (req.url === VERIFY_PATH) {
+        const info = workerInfo(msg?.worker);
+        if (!matches(info, current)) return send(403, {status: 'worker_identity_mismatch'});
+        if (msg.operation === 'begin' && keys(msg, ['operation', 'worker', 'requestId']) &&
+            typeof msg.requestId === 'string' && /^[A-Za-z0-9_-]{16,96}$/.test(msg.requestId)) {
+          const ready = queueFor().heartbeat(hash, info);
+          if (ready.status !== 'ready') return send(409, ready);
+          return send(200, queueFor().enqueue(verificationBinding(hash, info), msg.requestId, VERIFY_TASK, hash, hostname));
+        }
+        if (msg.operation === 'status' && keys(msg, ['operation', 'worker', 'jobId']) && uuid(msg.jobId))
+          return send(200, queueFor().status(verificationBinding(hash, info), msg.jobId));
+        return send(400, {status: 'invalid_worker_request'});
+      }
       if (['claim', 'heartbeat'].includes(msg?.operation) && keys(msg, ['operation', 'worker'])) {
         const info = workerInfo(msg.worker);
-        if (!info || info.hostname !== hostname) return send(403, {status: 'worker_identity_mismatch'});
+        if (!matches(info, current)) return send(403, {status: 'worker_identity_mismatch'});
         return send(200, queueFor()[msg.operation](hash, info));
       }
       if (msg?.operation === 'complete' && keys(msg, ['operation', 'jobId', 'lease', 'taskDigest', 'outcome', 'reason', 'result']) &&
         uuid(msg.jobId) && /^[a-f0-9]{64}$/.test(msg.lease ?? '') && /^[a-f0-9]{64}$/.test(msg.taskDigest ?? '') &&
         ['completed', 'needs_user', 'failed', 'outcome_unknown'].includes(msg.outcome))
-        return send(200, queueFor().complete(msg, hash));
+        return send(200, queueFor().complete(msg, hash, current.workerId == null ? null :
+          {workerId: current.workerId, hostname: current.hostname, adapter: current.adapter}));
       return send(400, {status: 'invalid_worker_request'});
     } catch {
       return send(400, {status: 'invalid_worker_request'});
@@ -114,8 +159,15 @@ export function installStationBridge(config, ownerKey) {
   let queue;
   const queueFor = () => queue ??= openStationQueue(config, key);
   if (existsSync(join(config.stateDir, 'private-station-web.sqlite'))) queueFor();
-  const bridge = createStationBridge({config, queueFor});
-  return {...bridge, close() { queue?.close(); key.fill(0); }};
+  const enrollment = openEnrollment({config, ownerKey, legacyRegistration: () => {
+    const workerHash = process.env.JH_STATION_WORKER_TOKEN_SHA256, hostname = process.env.JH_STATION_WORKER_HOSTNAME;
+    return workerHash || hostname ? {workerHash, hostname} : null;
+  }});
+  const bridge = createStationBridge({config, queueFor, registration: () => enrollment.registration(),
+    enrollmentHandler: (req, res) => enrollment.handle(req, res)});
+  return {...bridge, close() {
+    try { enrollment.close(); } finally { try { queue?.close(); } finally { key.fill(0); } }
+  }};
 }
 
 export function registerStationTools({z, register, session, service}) {
