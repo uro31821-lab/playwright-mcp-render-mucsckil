@@ -34,7 +34,7 @@
     "owner-setup/deployment/durable-live-clean-restart-generated.mjs": "362847687a38b11f9d2cfe2bc116ff1500692ff89153e4b17d586e91bbb22410",
     "owner-setup/deployment/durable-live-release.mjs": "3c30c9fc22aec99bcac0cbc86104bb435f43eb065e62e8923e6b81439415b13c",
     "owner-setup/deployment/durable-manual-circuit-fence.mjs": "7bf45d5ca86b8c62fef6bacf090afc6f4052efc5be09c87431d01598b7aefc30",
-    "owner-setup/deployment/durable-mcp-workflow-patch.mjs": "f44ac0d05eda94b72df777e1fa65ccbb010c1a6baef6ee73b82212b7a590aa62",
+    "owner-setup/deployment/durable-mcp-workflow-patch.mjs": "72850756d7e24848d0b70b351d89c1698282131b34ad1a4c54687ff0550d0c39",
     "owner-setup/deployment/durable-native-host.mjs": "c697aa4c3811fcd5dbf4baa41afb2d6328b7ad33cb04137e05cb45bb822cd12e",
     "owner-setup/deployment/durable-native-job-policy.mjs": "cad7cbb2458946900ac6ad3de5e942175da9d1e24a53922eb35851e6349a017e",
     "owner-setup/deployment/durable-native-runtime-candidate.mjs": "e9deb75480dcae84dd053c85a70ef2332c72dd0cc278a8f0415d0a748103ed17",
