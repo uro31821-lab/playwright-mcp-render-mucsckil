@@ -16,12 +16,44 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.notEqual(result.isError, true);
     return result.structuredContent ?? JSON.parse(result.content[0].text);
   };
+  const compatArguments = payload => ({actor: 'development', requester: 'assistant_management',
+    purpose: 'Synthetic actual MCP compatibility verification',
+    question: 'Process this explicit Station protocol request.\nJH_STATION_WEB_V1=' + JSON.stringify(payload)});
+  const compat = (client, payload, metadata = meta) => call(client, 'jh_ask_peer', compatArguments(payload), metadata);
   const listed = (await catalogClient.listTools()).tools;
   assert.deepEqual(listed.filter(tool => tool.name.startsWith('jh_station_')).map(tool => tool.name).sort(),
     ['jh_station_submit_web', 'jh_station_web_status', 'jh_station_worker_status']);
   assert.equal((await call(catalogClient, 'jh_station_submit_web', request)).status, 'owner_authorization_required');
+  const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
+  assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
+  assert.equal(peerDefinition.annotations.openWorldHint, true);
+  assert.equal((await compat(catalogClient, {operation: 'health'})).status, 'owner_authorization_required');
+  assert.equal((await compat(catalogClient, {operation: 'submit', ...request})).status, 'owner_authorization_required');
   for (const tool of listed.filter(tool => tool.name.startsWith('jh_station_')))
     assert(tool._meta.securitySchemes.some(scheme => scheme.type === 'oauth2'));
+  const unauthenticated = await fetch(base + '/mcp?catalog=103', {method: 'POST',
+    headers: {'content-type': 'application/json', accept: 'application/json, text/event-stream'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name: 'jh_ask_peer', arguments: compatArguments({operation: 'health'}), _meta: meta}})});
+  // The existing transport represents a tool-call OAuth challenge as an MCP
+  // error in HTTP 200, before invoking any tool handler.
+  assert.equal(unauthenticated.status, 200);
+  const unauthenticatedText = await unauthenticated.text();
+  const unauthenticatedJson = unauthenticated.headers.get('content-type')?.startsWith('text/event-stream') ?
+    unauthenticatedText.split(/\r?\n/u).find(line => line.startsWith('data: '))?.slice(6) : unauthenticatedText;
+  const unauthenticatedResult = JSON.parse(unauthenticatedJson).result;
+  assert.equal(unauthenticatedResult.isError, true);
+  assert.equal(unauthenticatedResult.content[0].text, 'Authentication required.');
+  assert(unauthenticatedResult._meta['mcp/www_authenticate'][0].includes('insufficient_scope'),
+    'public catalog access never authorizes Station work');
+  const readonlyAsOrdinary = await fetch(base + '/oauth/authorize?' + new URLSearchParams({
+    response_type: 'code', client_id: 'https://chatgpt.com/oauth/client.json',
+    redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect', scope: 'jh.secure',
+    resource: config.serverOrigin + '/station/mcp', code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(randomBytes(32)).digest('base64url')
+  }), {redirect: 'manual'});
+  assert.equal(readonlyAsOrdinary.status, 400, 'the read-only resource cannot issue ordinary work authority');
+  await readonlyAsOrdinary.body?.cancel();
 
   async function ownerClient() {
     const verifier = randomBytes(32).toString('base64url');
@@ -67,11 +99,76 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal(response.status, 200);
     return response.json();
   };
+  const setup = async value => {
+    const response = await fetch(base + '/station/web/setup', {method: 'POST', headers: {
+      'content-type': 'application/json', authorization: 'Bearer ' + token
+    }, body: JSON.stringify(value)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  async function enrollThroughOwnerPage() {
+    const pending = await setup({operation: 'start', worker: info});
+    assert.equal(pending.status, 'pending');
+    assert.deepEqual(pending.worker, info);
+    const verification = new URL(pending.verificationUrl);
+    assert.equal(verification.origin, config.serverOrigin);
+    assert.equal(verification.pathname, '/station/web/setup/approve');
+    assert.equal(verification.searchParams.get('id'), pending.requestId);
+    const blocked = await fetch(base + '/station/web/worker', {method: 'POST', headers: {
+      'content-type': 'application/json', authorization: 'Bearer ' + token
+    }, body: JSON.stringify({operation: 'heartbeat', worker: info})});
+    assert.equal(blocked.status, 401, 'pending enrollment is not a worker credential');
+    await blocked.body?.cancel();
+    const page = await fetch(base + verification.pathname + verification.search, {redirect: 'error'});
+    assert.equal(page.status, 200, 'the exact setup route precedes the read-only Station prefix');
+    const cookie = page.headers.getSetCookie().find(header => header.startsWith('__Host-jh-station-setup='))?.split(';')[0];
+    const html = await page.text();
+    const nonce = html.match(/data-nonce="([a-f0-9]{64})"/)?.[1];
+    const csrf = html.match(/name="csrf" value="([a-f0-9]{64})"/)?.[1];
+    const id = html.match(/name="id" value="([a-f0-9]{64})"/)?.[1];
+    assert(cookie && nonce && csrf && id);
+    assert.equal(id, pending.requestId);
+    assert(html.includes(info.hostname) && html.includes(info.workerId));
+    assert(html.includes('name="consent" value="connect" required'));
+    const now = Math.floor(Date.now() / 1000);
+    const idToken = jwt({iss: 'https://accounts.google.com', aud: config.googleWebClientId,
+      sub: config.ownerSubject, azp: config.googleWebClientId, nonce, iat: now, exp: now + 180});
+    const Google = createRequire(new URL('../../owner-enrollment/package.json', import.meta.url))('google-auth-library').OAuth2Client;
+    const original = Google.prototype.getFederatedSignonCertsAsync;
+    let approved, certificateLookups = 0;
+    try {
+      Google.prototype.getFederatedSignonCertsAsync = async () => {
+        certificateLookups++;
+        return {certs: {fixture: cert}, format: 'PEM'};
+      };
+      approved = await fetch(base + verification.pathname, {method: 'POST', redirect: 'manual',
+        headers: {origin: config.serverOrigin, cookie},
+        body: new URLSearchParams({id, csrf, idToken, consent: 'connect'})});
+    } finally {Google.prototype.getFederatedSignonCertsAsync = original;}
+    assert.equal(certificateLookups, 1, 'the real Google verifier checked the synthetic signed identity');
+    assert.equal(approved.status, 200);
+    assert((await approved.text()).includes('PC 연결 완료'));
+    const registered = await setup({operation: 'poll', requestId: pending.requestId});
+    assert.equal(registered.status, 'registered');
+    assert.deepEqual(registered.worker, info);
+    assert.equal((await setup({operation: 'start', worker: info})).status, 'registered', 'the same installation does not prompt again');
+    assert.equal((await post({operation: 'heartbeat', worker: info})).status, 'ready',
+      'owner-approved enrollment works before legacy environment credentials are set');
+  }
+  const previousHash = process.env.JH_STATION_WORKER_TOKEN_SHA256;
+  const previousHost = process.env.JH_STATION_WORKER_HOSTNAME;
   try {
     assert.equal((await call(owner, 'jh_station_worker_status', {})).status, 'worker_not_connected');
+    assert.equal((await compat(owner, {operation: 'health'})).status, 'worker_not_connected');
+    assert.equal((await compat(owner, {operation: 'health'}, {})).status, 'chat_session_required');
+    await enrollThroughOwnerPage();
+    const enrolledHealth = await compat(owner, {operation: 'health'});
+    assert.equal(enrolledHealth.status, 'ready');
+    assert.deepEqual(enrolledHealth.worker, info);
     process.env.JH_STATION_WORKER_TOKEN_SHA256 = checksum(token);
     process.env.JH_STATION_WORKER_HOSTNAME = info.hostname;
     assert.equal((await post({operation: 'heartbeat', worker: info})).status, 'ready');
+    assert.equal((await compat(owner, {operation: 'health'})).status, 'ready', 'the same legacy hash preserves approved enrollment');
     assert.equal((await call(owner, 'jh_station_submit_web', request, {})).status, 'chat_session_required');
     const queued = await call(owner, 'jh_station_submit_web', request);
     assert.equal(queued.status, 'queued');
@@ -94,9 +191,46 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal(result.result.pages[0].text, done.result.pages[0].text);
     assert.equal((await call(owner, 'jh_station_web_status', {jobId: queued.jobId},
       {...meta, 'openai/session': 'other-chat'})).status, 'job_unavailable');
+    assert.equal((await compat(owner, {operation: 'status', jobId: queued.jobId})).status, 'completed');
+
+    const compatRequest = {...request, requestId: 'synthetic_station_compat_0001'};
+    const compatQueued = await compat(owner, {operation: 'submit', ...compatRequest});
+    assert.equal(compatQueued.status, 'queued', 'the old tool actually dispatches through the Station bridge');
+    assert.equal((await compat(owner, {operation: 'submit', ...compatRequest})).jobId, compatQueued.jobId);
+    assert.equal((await call(owner, 'jh_station_submit_web', compatRequest)).jobId, compatQueued.jobId);
+    assert.equal((await compat(other, {operation: 'status', jobId: compatQueued.jobId})).status, 'job_unavailable');
+    assert.equal((await compat(owner, {operation: 'status', jobId: compatQueued.jobId},
+      {...meta, 'openai/session': 'other-compat-chat'})).status, 'job_unavailable');
+    const compatAssigned = await post({operation: 'claim', worker: info});
+    assert.equal(compatAssigned.jobId, compatQueued.jobId);
+    assert.equal((await post({operation: 'claim', worker: info})).status, 'idle');
+    const completedAt = Date.now();
+    const compatDone = {...done, jobId: compatAssigned.jobId, lease: compatAssigned.lease, taskDigest: compatAssigned.taskDigest,
+      result: {pages: done.result.pages.map(page => ({...page, capturedAt: completedAt})),
+        execution: {...info, startedAt: completedAt, finishedAt: completedAt}}};
+    assert.equal((await post(compatDone)).status, 'completed');
+    const compatResult = await compat(owner, {operation: 'status', jobId: compatQueued.jobId});
+    assert.equal(compatResult.status, 'completed');
+    assert.deepEqual(compatResult.result.execution, compatDone.result.execution);
+    assert.equal(compatResult.result.pages[0].text, compatDone.result.pages[0].text);
+    assert.equal(new URL(compatResult.result.pages[0].requestedUrl).searchParams.get('q'), request.task.query);
+    assert.equal(new URL(compatResult.result.pages[0].url).searchParams.get('q'), request.task.query);
+    assert.equal((await compat(owner, {operation: 'status', jobId: compatQueued.jobId},
+      {...meta, 'openai/subject': 'other-compat-subject'})).status, 'job_unavailable');
+    const ordinary = await call(owner, 'jh_ask_peer', {actor: 'development', requester: 'assistant_management',
+      question: 'Review the supplied synthetic development note.', purpose: 'Preserve ordinary peer behavior',
+      retryKey: 'synthetic_ordinary_peer_0001'});
+    assert.equal(ordinary.status, 'awaiting_role_work');
+    assert.equal(ordinary.actor, 'development');
+    assert.equal(ordinary.requester, 'assistant_management');
+    const returned = await call(owner, 'jh_return_peer', {requestRef: ordinary.requestRef, returnToken: ordinary.returnToken,
+      actor: 'development', requester: 'assistant_management', text: 'Synthetic role result only.', basis: 'conversation_material'});
+    assert.equal(returned.status, 'returned_to_model');
   } finally {
-    delete process.env.JH_STATION_WORKER_TOKEN_SHA256;
-    delete process.env.JH_STATION_WORKER_HOSTNAME;
+    if (previousHash === undefined) delete process.env.JH_STATION_WORKER_TOKEN_SHA256;
+    else process.env.JH_STATION_WORKER_TOKEN_SHA256 = previousHash;
+    if (previousHost === undefined) delete process.env.JH_STATION_WORKER_HOSTNAME;
+    else process.env.JH_STATION_WORKER_HOSTNAME = previousHost;
     await owner.close(); await other.close();
   }
 }

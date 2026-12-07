@@ -61,36 +61,83 @@ interaction. A pending receipt should be queried, not submitted as a new task.
 
 ## PC enrollment and rollout
 
-The Windows bundle has a single `실행.cmd` entry. It locates existing Node and
-Playwright, checks the chosen installed browser, verifies its payload manifest,
-and places this receiver in a separate versioned directory below the existing
-user's JHStation state. It preserves existing workers and browser profiles.
 
-The receiver generates a dedicated random bearer locally. Windows CurrentUser
-DPAPI protects the bearer together with the exact bridge origin. Its raw value
-never goes in the bundle, process arguments, logs, source control or chat.
+The delivery installer uses the already installed Node, Playwright and Chrome or
+Edge. Its `worker.mjs --setup` invocation creates or reuses a dedicated local
+credential protected by Windows CurrentUser DPAPI, then calls the exact
+`/station/web/setup` endpoint. The installer opens the returned same-origin owner
+confirmation page and continues polling in the same process.
 
-The installer reports only these registration values in `RESULT.txt`:
+The existing registered Google owner explicitly confirms the displayed machine.
+The server binds the token hash, worker UUID, hostname and adapter in its private
+encrypted registration database. A pending setup request cannot claim a job.
+No secret is delivered in the ZIP, copied into the browser approval URL, printed
+in a result file, or passed through ChatGPT.
 
-- `JH_STATION_WORKER_TOKEN_SHA256`: SHA-256 fingerprint of that PC's bearer.
-- `JH_STATION_WORKER_HOSTNAME`: actual `os.hostname()` from the receiver.
+After approval the installer runs a fixed public Google homepage read through
+`/station/web/verify`, the real queue, receiver and browser adapter. This result
+uses a separate installation scope. It proves a PC-to-server web roundtrip; it
+does not itself prove that a ChatGPT conversation received a requested result.
+The local encrypted setup journal and outbox allow recovery of the same job
+without rerunning browser work.
 
-The operator must register those exact two values on the intended existing
-bridge. A fingerprint alone is not a bearer credential. A deployment with neither
-value configured leaves dispatch unavailable and does not authorize a PC.
-Do not substitute a fabricated fingerprint or copy another worker's token.
+New installations do not require manually setting worker environment variables.
+Existing `JH_STATION_WORKER_TOKEN_SHA256` and `JH_STATION_WORKER_HOSTNAME` values
+remain supported. If present, they must agree with the registered machine. An
+owner approval can pin a matching legacy credential to its actual worker UUID;
+it cannot replace another registered PC or silently rotate its credential.
 
-After server registration, rerunning the same entry checks the authenticated
-heartbeat and registers `JHStation-PublicWeb` for the same Windows user's logon.
-It uses an interactive, non-elevated task because the credential belongs to that
-Windows user. The PC must be powered on, awake, online and logged in; service
-account execution and running while logged out are not claimed. Task removal
-retains the user's encrypted state and prior results.
 
-An installation/heartbeat success is still not a browser-task success. Submit a
-public query, obtain the result through the ordinary MCP, and compare its worker
-hostname, task digest, timestamps and actual page content. Hospital-PC E2E must
-be recorded separately from local synthetic tests.
+The native Node installer verifies its payload, prepares a separate versioned
+runtime and registers the same Windows user’s non-elevated logon task only after
+verification succeeds. Existing matching installations reuse their encrypted
+receipt and current authentication without stopping an active receiver. The PC
+must be powered on, awake, online and logged in. No service-account or logged-out
+execution is claimed.
+
+## Existing tool catalog compatibility
+
+For clients whose installed tool catalog has not refreshed, the ordinary
+`jh_ask_peer` tool advertises an explicit versioned compatibility protocol. Use
+`actor: "development"`, `requester: "assistant_management"`, a nonempty `purpose`,
+and omit `workInput` and `retryKey`. The final line of `question` must be the
+following marker followed immediately by one compact `JSON.stringify` object:
+
+```text
+Check the currently connected Station receiver.
+JH_STATION_WEB_V1={"operation":"health"}
+```
+
+The supported payloads are:
+
+```json
+{"operation":"health"}
+{"operation":"submit","requestId":"example_station_request_0001","task":{"kind":"search","query":"제주 공항 공식 안내","provider":"google","limit":3}}
+{"operation":"status","jobId":"00000000-0000-4000-8000-000000000000"}
+```
+
+The example job ID is a placeholder. Use the actual returned job ID for status.
+This compatibility handler invokes the same bridge with the same real owner and
+chat checks. It does not bypass a client permission decision. An ordinary peer
+question without the marker continues through the original peer handler.
+
+
+## Exact routing and registration state
+
+
+The Station handler must run before the generated host's broad `/station/*`
+read-only handler. It handles only the exact setup, owner approval, verification
+and worker paths. Keep the existing NotebookLM worker handler ahead of that
+prefix as well. The generated-host regression covers the combined production
+configuration and the unchanged read-only tool catalog.
+
+Registration and pending approval state are encrypted in
+`private-station-web-enrollment.sqlite`; execution state uses
+`private-station-web.sqlite`. Both belong to the existing private persistent
+state directory. Keep those databases with the original owner key and policy.
+Deleting them is not a reconnect procedure. Key, owner, policy or legacy
+registration conflicts fail closed.
+
 
 ## Worker protocol
 
@@ -104,8 +151,8 @@ only in the Authorization header to the locally configured HTTPS origin.
 3. The PC reserves locally before execution. It writes an encrypted recovery
    record before starting the browser and the final encrypted receipt before
    sending `complete`.
-4. `complete` must match the worker, lease, task digest, bounded result contract
-   and execution interval. An identical receipt can be recovered after a lost
+4. A new `complete` must match the currently registered worker, original
+   assignment, lease, task digest, bounded result contract and execution interval. An identical receipt can be recovered after a lost
    response. A changed receipt is a conflict.
 
 The worker's machine/timestamp fields are authenticated software reports, not
@@ -166,3 +213,9 @@ claiming, encrypted restart recovery, lost/changed receipts, URL/DNS/redirect
 restrictions, bounded browser output and preservation of existing tool scopes.
 Injected synthetic pages and loopback fixtures are labeled as such; they are not
 live Korean Air, hotel or hospital-PC execution evidence.
+
+Windows CI additionally runs the actual CMD-to-Node entry, separate-process
+CurrentUser DPAPI recovery in Korean/space paths, native Task Scheduler XML
+registration with an isolated no-op test task, and installer success/failure
+ordering. Synthetic owner/browser fixtures and injected task tests are labelled;
+none is evidence that the user has installed this package on the hospital PC.

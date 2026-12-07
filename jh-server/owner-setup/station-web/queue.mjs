@@ -167,9 +167,11 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
         claimedAt: at, expiresAt, worker: info};
     });
   }
-  function complete(rawInput, workerHash) {
+  function complete(rawInput, workerHash, expectedWorker = null) {
     const input = normalizeReceipt(rawInput);
     if (!input || !hashPattern.test(workerHash)) return unavailable();
+    const expectedInfo = expectedWorker == null ? null : workerInfo(expectedWorker);
+    if (expectedWorker != null && !expectedInfo) return {status: 'evidence_unverified'};
     return transaction(() => {
       const at = now(); expire(at);
       const row = db.prepare('SELECT * FROM station_web_jobs WHERE id=?').get(input.jobId);
@@ -187,6 +189,12 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
         ? {status: row.state, jobId: row.id, taskDigest: row.task_digest} : {status: 'receipt_conflict'};
       if (row.state === 'outcome_unknown') return {status: 'outcome_unknown', jobId: row.id, taskDigest: row.task_digest};
       if (row.state !== 'claimed' || row.expires <= at) return unavailable();
+      // An owner-pinned installation may replace a legacy machine UUID while a
+      // lease is outstanding. Every new terminal receipt, including failures,
+      // must still belong to the currently registered machine. The exact receipt
+      // and tombstone acknowledgements above only repeat immutable history;
+      // they do not authorize a new completion after that registration changes.
+      if (expectedInfo && row.machine !== mac(['machine', expectedInfo])) return {status: 'evidence_unverified'};
       let result;
       if (input.outcome === 'completed') {
         result = validResult(input.result, {task: open(row.id + '/task', row.payload), taskDigest: row.task_digest,

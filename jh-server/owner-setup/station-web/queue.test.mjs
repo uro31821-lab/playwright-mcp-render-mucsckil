@@ -130,6 +130,49 @@ test('completed receipt is idempotent but conflicting receipt cannot overwrite i
   assert.equal(f.queue.status(binding, claim.jobId).result.pages[0].text, receipt.result.pages[0].text);
 });
 
+test('owner pinning to another UUID blocks every new terminal receipt from an outstanding legacy lease', t => {
+  const pinned = {...info, workerId: 'cbf36f9f-1dd9-4818-839c-b081590dfb01'};
+  for (const [outcome, reason] of [['completed', null], ['failed', 'web_page_unavailable'],
+    ['needs_user', 'web_challenge_required'], ['outcome_unknown', 'execution_interrupted']]) {
+    const f = fixture(t); f.enqueue(); const claim = f.claim(); f.advance(2);
+    const receipt = outcome === 'completed' ? completed(claim) :
+      {jobId: claim.jobId, lease: claim.lease, taskDigest: claim.taskDigest, outcome, reason};
+    assert.deepEqual(f.queue.complete(receipt, workerHash, pinned), {status: 'evidence_unverified'}, outcome);
+    assert.equal(f.queue.status(binding, claim.jobId).status, 'claimed');
+    assert.equal(Object.hasOwn(f.queue.status(binding, claim.jobId), 'result'), false);
+    f.restart();
+    assert.deepEqual(f.queue.complete(receipt, workerHash, pinned), {status: 'evidence_unverified'});
+    // A matching registered UUID retains the same legitimate completion path.
+    assert.equal(f.queue.complete(receipt, workerHash, info).status, outcome);
+  }
+});
+
+test('malformed expected worker registration fails closed without disabling the completion pin', t => {
+  const f = fixture(t); f.enqueue(); const claim = f.claim(), receipt = completed(claim); f.advance(2);
+  for (const invalid of [false, [], {}, {workerId: info.workerId}, {...info, adapter: 'shell'},
+    {...info, workerId: 'not-a-uuid'}, {...info, extra: 'unregistered-field'}]) {
+    assert.deepEqual(f.queue.complete(receipt, workerHash, invalid), {status: 'evidence_unverified'});
+    assert.equal(f.queue.status(binding, claim.jobId).status, 'claimed');
+  }
+  assert.equal(f.queue.complete(receipt, workerHash, info).status, 'completed');
+});
+
+test('a new owner pin preserves exact historical receipt and tombstone acknowledgements without permitting replacements', t => {
+  const f = fixture(t); f.enqueue(); const claim = f.claim(), receipt = completed(claim); f.advance(2);
+  assert.equal(f.queue.complete(receipt, workerHash, info).status, 'completed');
+  const pinned = {...info, workerId: 'cbf36f9f-1dd9-4818-839c-b081590dfb01'};
+  const changed = structuredClone(receipt); changed.result.pages[0].text = 'Replacement after the owner changed the UUID';
+  f.restart();
+  assert.equal(f.queue.complete(receipt, workerHash, pinned).status, 'completed');
+  assert.equal(f.queue.complete(changed, workerHash, pinned).status, 'receipt_conflict');
+  assert.equal(f.queue.status(binding, claim.jobId).result.pages[0].text, receipt.result.pages[0].text);
+  f.advance(RETENTION_MS);
+  const historical = {status: 'result_expired', jobId: claim.jobId, taskDigest: claim.taskDigest, outcome: 'completed'};
+  assert.deepEqual(f.queue.complete(receipt, workerHash, pinned), historical);
+  assert.equal(f.queue.complete(changed, workerHash, pinned).status, 'receipt_conflict');
+  assert.equal(f.claim().status, 'idle');
+});
+
 test('a lost lease is outcome_unknown and is never requeued or completed late', t => {
   const f = fixture(t); f.enqueue(); const claim = f.claim(); f.advance(LEASE_MS);
   assert.equal(f.queue.status(binding, claim.jobId).status, 'outcome_unknown');

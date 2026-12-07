@@ -1,0 +1,74 @@
+import {normalizeTask, plainObject} from './contract.mjs';
+
+export const STATION_PEER_MARKER = 'JH_STATION_WEB_V1=';
+const markerName = STATION_PEER_MARKER.slice(0, -1);
+const requestId = /^[A-Za-z0-9_-]{16,96}$/u;
+const jobId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+const controls = /[\u0000-\u0009\u000b-\u001f\u007f]/u;
+const exact = (value, fields) => plainObject(value) && Object.keys(value).length === fields.length &&
+  fields.every(field => Object.hasOwn(value, field));
+const reply = value => ({content: [{type: 'text', text: JSON.stringify(value)}], structuredContent: value});
+const invalid = () => reply({status: 'invalid_station_compat_request'});
+
+function decode(args) {
+  // Keep the old tool's original 2,200-character question and 240-character
+  // purpose limits. Larger requests must use the dedicated Station tools.
+  if (!exact(args, ['actor', 'requester', 'question', 'purpose']) ||
+      args.actor !== 'development' || args.requester !== 'assistant_management' ||
+      typeof args.question !== 'string' || Array.from(args.question).length > 2200 ||
+      controls.test(args.question) || typeof args.purpose !== 'string' || !args.purpose.trim() ||
+      Array.from(args.purpose).length > 240 || /[\u0000-\u001f\u007f]/u.test(args.purpose)) return null;
+  const question = args.question;
+  if (question.split(markerName).length !== 2) return null;
+  const newline = question.lastIndexOf('\n');
+  if (newline < 1 || !question.slice(0, newline).trim()) return null;
+  const prefix = question.slice(0, newline), finalLine = question.slice(newline + 1);
+  if (!finalLine.startsWith(STATION_PEER_MARKER) || /JH_[A-Z0-9_]+_V\d+=/u.test(prefix)) return null;
+  const encoded = finalLine.slice(STATION_PEER_MARKER.length);
+  if (!encoded || Buffer.byteLength(encoded, 'utf8') > 8192) return null;
+  let input;
+  try {
+    input = JSON.parse(encoded);
+    // A single JSON.stringify serialization is the versioned wire format. This
+    // rejects duplicate keys, trailing material, hidden multiline payloads and
+    // alternate encodings without adding an ambiguous second JSON parser.
+    if (JSON.stringify(input) !== encoded) return null;
+  } catch {return null;}
+  if (input?.operation === 'health' && exact(input, ['operation'])) return {operation: 'health', args: {}};
+  if (input?.operation === 'status' && exact(input, ['operation', 'jobId']) &&
+      typeof input.jobId === 'string' && jobId.test(input.jobId)) return {operation: 'status', args: {jobId: input.jobId}};
+  if (input?.operation === 'submit' && exact(input, ['operation', 'requestId', 'task']) &&
+      typeof input.requestId === 'string' && requestId.test(input.requestId)) {
+    const task = normalizeTask(input.task);
+    if (task) return {operation: 'submit', args: {requestId: input.requestId, task}};
+  }
+  return null;
+}
+
+/** Explicit legacy-input compatibility, never natural-language dispatch.
+ *
+ * Register on ordinary owner OAuth only. The host wrapper must publish the
+ * Station marker in the tool description and openWorldHint:true. It must also
+ * supply currentNotebookSession(), rather than the weaker ordinary peer claims.
+ * This does not authorize bypassing a client permission or approval decision.
+ *
+ * A nonmarker returns literal null synchronously so the original peer handler
+ * can receive the untouched request. A malformed marker returns an error result
+ * and must never fall through. Valid markers return a Promise of the ordinary
+ * Station result. Task arguments cannot supply claims or ChatGPT metadata.
+ */
+export function createStationPeerCompat({service, session}) {
+  if (typeof service !== 'function' || typeof session !== 'function') throw Error('station_compat_dependencies_required');
+  return (args, extra) => {
+    if (typeof args?.question !== 'string' || !args.question.includes(markerName)) return null;
+    const request = decode(args);
+    if (!request) return invalid();
+    return Promise.resolve().then(() => {
+      const bridge = service();
+      if (!bridge || typeof bridge[request.operation] !== 'function') return {status: 'worker_not_connected'};
+      // Reuse the real bridge. It freshly reads owner claims and binds the host
+      // conversation/subject to the grant; this adapter creates no new scope.
+      return bridge[request.operation](request.args, session, extra?._meta);
+    }).then(reply, () => reply({status: 'service_unavailable'}));
+  };
+}

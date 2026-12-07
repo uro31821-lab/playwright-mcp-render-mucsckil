@@ -17,6 +17,7 @@ export function composePeer(source){
   let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
+    'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
     'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{notebookBridge.close();stationBridge.close();});}\n'+source;
   const route='  const url=new URL(req.url||"/","http://localhost");\n';
   // Gemini composition installs its read-only /station/* handler immediately
@@ -29,9 +30,19 @@ export function composePeer(source){
   const registration='  jhAudioHost56.register({z,registerOAuthTool});';
   out=one(out,registration,registration+`
   if(peerChannel){
+    const stationPeerCompat=createStationPeerCompat({service:()=>stationBridge,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
     const register=(name,options,handler)=>server.registerTool(name,{
-      ...options,securitySchemes:oauthSchemes56,_meta:{...options._meta,securitySchemes:oauthSchemes56}
-    },handler);
+      ...options,
+      ...(name==='jh_ask_peer'?{
+        description:options.description+' 기존 도구 목록을 유지하는 Station 호환 API: actor=development, requester=assistant_management로만 사용하고 workInput·retryKey를 생략합니다. question의 설명 다음 마지막 줄에 JH_STATION_WEB_V1=와 공백 없는 JSON.stringify 객체를 넣습니다. operation=health, submit(requestId,task), status(jobId)를 지원하며 일반 소유자 OAuth와 실제 현재 대화 식별이 필수입니다. submit은 등록된 PC의 공개 웹 작업을 실행하므로 queued를 완료로 보지 말고 status로 원 결과를 확인합니다. 이 호환 경로는 클라이언트 권한 거절을 우회하지 않습니다.',
+        annotations:{...options.annotations,openWorldHint:true}
+      }:{}),
+      securitySchemes:oauthSchemes56,_meta:{...options._meta,securitySchemes:oauthSchemes56}
+    },name==='jh_ask_peer'?(args,extra)=>{
+      const handled=stationPeerCompat(args,extra);
+      return handled===null?handler(args,extra):handled;
+    }:handler);
     peerChannel.register(z,register,()=>peerChannel.current(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56));
     registerNotebookTools({z,register,service:()=>notebookBridge,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});

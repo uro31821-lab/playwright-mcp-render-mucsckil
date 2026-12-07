@@ -218,10 +218,20 @@ test('Windows delivery entry is ASCII CRLF and does not weaken PowerShell policy
   const cmd=readFileSync(new URL('실행.cmd',base));
   assert.equal([...cmd].some(byte=>byte>127),false);
   assert.equal(cmd.toString('ascii').replace(/\r\n/g,'').includes('\n'),false);
-  assert.match(cmd.toString('ascii'),/data\\station-web-worker\\install\.ps1/);
-  const script=readFileSync(new URL('install.ps1',base));
-  assert.equal(script.subarray(0,3).toString('hex'),'efbbbf');
-  const source=script.toString('utf8');
+  assert.match(cmd.toString('ascii'),/data\\station-web-worker\\install\.mjs/);
+  assert.doesNotMatch(cmd.toString('ascii'),/-File\s|ExecutionPolicy|Invoke-Expression/);
+  const source=readFileSync(new URL('install.mjs',base),'utf8');
   assert.doesNotMatch(source,/Set-ExecutionPolicy|ExecutionPolicy\s+Bypass|RunLevel\s+Highest|Verb\s+RunAs/);
-  assert.match(source,/JH_STATION_WORKER_TOKEN_SHA256/);assert.match(source,/--probe/);
+  assert.match(source,/--setup/);assert.match(source,/setup_complete/);
+  assert.doesNotMatch(source,/Share RESULT\.txt|JH_STATION_WORKER_TOKEN_SHA256=/);
 });
+
+test('Windows DPAPI stores a nonplaintext credential and decrypts only for its configured origin',
+  {skip:process.platform!=='win32'},t=>{
+    const f=fixture(t),token=credential(f.settings,true);
+    const stored=readFileSync(join(f.settings.dir,'credential.local'),'utf8');
+    assert.equal(stored.includes(token),false);
+    assert.equal(stored.includes(f.settings.stationOrigin),false);
+    assert.equal(credential(f.settings),token);
+    assert.throws(()=>credential({...f.settings,stationOrigin:'https://different.example.test'}),/credential_origin_mismatch/);
+  });

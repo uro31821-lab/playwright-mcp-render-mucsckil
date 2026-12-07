@@ -3,13 +3,14 @@ import {join,resolve} from 'node:path';
 import {lstatSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
-import {credential,digest,localSettings,reserve,acquireLock,openOutbox} from './local.mjs';
+import {credential,digest,localSettings,reserve,acquireLock,openOutbox,openSetupJournal} from './local.mjs';
 import {normalizeTask,taskDigest,workerInfo,safeReasons,validResult} from '../station-web/contract.mjs';
 import {executePublicWeb} from './browser.mjs';
+import {runSetup,setupReasons} from './setup-client.mjs';
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hex64=/^[a-f0-9]{64}$/;
-const localReasons=new Set([...safeReasons,'credential_unavailable','credential_origin_mismatch','credential_protection_unavailable',
+const localReasons=new Set([...safeReasons,...setupReasons,'credential_unavailable','credential_origin_mismatch','credential_protection_unavailable',
   'unsafe_worker_state','invalid_settings','invalid_station_origin','invalid_worker_identity','worker_already_running',
   'worker_recovery_required','server_unauthorized','worker_not_registered','outbox_unavailable','playwright_unavailable',
   'node_version_unsupported','server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed']);
@@ -84,13 +85,14 @@ export async function recoverOutbox({post,outbox}) {
   return results;
 }
 
-export async function runOne({settings,post,outbox,run,clock=Date.now,claim=reserve,signal}) {
+export async function runOne({settings,post,outbox,run,clock=Date.now,claim=reserve,signal,onClaim=()=>{}}) {
   const recovered=await recoverOutbox({post,outbox});
   if(recovered.length)return {status:'receipts_recovered',count:recovered.length,results:recovered};
   if(signal?.aborted)return {status:'stopped'};
   const raw=await post({operation:'claim',worker:settings.worker});
   if(raw?.status==='idle')return {status:'idle'};
   const job=validatedClaim(raw,settings,clock());
+  await onClaim(job);
   let receipt;
   if(!claim(settings.dir,job.jobId)) {
     receipt=completion(job,'outcome_unknown',{reason:'duplicate_job'});
@@ -154,25 +156,30 @@ export function browserBinaryAvailable(settings,{platform=process.platform,envir
 export async function main(command,file,{signal}={}) {
   const [major,minor]=process.versions.node.split('.').map(Number);
   if(major<22||(major===22&&minor<13))throw Error('node_version_unsupported');
-  if(!['--enroll','--check','--probe','--once','--watch'].includes(command))throw Error('invalid_settings');
+  if(!['--enroll','--check','--probe','--once','--watch','--setup'].includes(command))throw Error('invalid_settings');
   const settings=localSettings(file);
   if(command==='--enroll')return {status:'credential_enrolled',sha256:digest(credential(settings,true)),worker:settings.worker};
   const chromium=loadPlaywright(settings);
   if(command==='--check')return {status:'local_configuration_verified',playwrightReady:true,
     browserChannel:settings.browserChannel,browserBinaryPresent:browserBinaryAvailable(settings),worker:settings.worker,browserExecution:'NOT_RUN',serverConnection:'NOT_RUN'};
   if(process.platform==='win32'&&!browserBinaryAvailable(settings))throw Error('browser_unavailable');
-  const token=credential(settings),post=transport(settings,token);
+  const token=credential(settings,command==='--setup'),post=transport(settings,token);
   if(command==='--probe') {
     const response=await post({operation:'heartbeat',worker:settings.worker});
     if(response?.status!=='ready'||!sameWorker(response.worker,settings.worker))throw Error('server_not_ready');
     return {status:'server_authenticated',worker:settings.worker,browserExecution:'NOT_RUN'};
   }
-  const release=acquireLock(settings.dir);let outbox;
+  const release=acquireLock(settings.dir);let outbox,journal;
   try {
     outbox=openOutbox(settings,token);
-    const poll=()=>runOne({settings,post,outbox,signal,run:(task,options)=>executePublicWeb(task,{chromium,settings,...options})});
+    const poll=(options={})=>runOne({settings,post,outbox,signal,...options,run:(task,options)=>executePublicWeb(task,{chromium,settings,...options})});
+    if(command==='--setup') {
+      journal=openSetupJournal(settings,token);
+      return await runSetup({settings,token,journal,workerPost:post,pollWorker:poll,signal,
+        report:value=>console.log(JSON.stringify(value))});
+    }
     return command==='--once'?await poll():await watch({poll,signal,report:value=>console.log(JSON.stringify(value))});
-  } finally{outbox?.close();release();}
+  } finally{journal?.close();outbox?.close();release();}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
