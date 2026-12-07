@@ -2,14 +2,14 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {appendFileSync,closeSync,copyFileSync,existsSync,fsyncSync,lstatSync,mkdirSync,openSync,readFileSync,realpathSync,renameSync,unlinkSync,writeFileSync,constants} from 'node:fs';
 import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
-import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
+import {provisionBundledRuntime} from './managed-runtime.mjs';
 
 export const TASK_NAME='JHStation-PublicWeb';
 export const REQUIRED_PAYLOAD=Object.freeze([
   'station-web-worker/install.mjs','station-web-worker/worker.mjs','station-web-worker/local.mjs',
-  'station-web-worker/browser.mjs','station-web-worker/setup-client.mjs','station-web/contract.mjs',
+  'station-web-worker/browser.mjs','station-web-worker/setup-client.mjs','station-web-worker/managed-runtime.mjs','station-web/contract.mjs',
   'notebooklm-worker/local.mjs','notebooklm-worker/session.mjs',
 ]);
 const ORIGIN='https://jh-secure-bridge-fix4.onrender.com';
@@ -226,7 +226,7 @@ export function validatePayload(bundleRoot) {
   normalDirectory(dataDirectory);normalFile(manifestFile,65536);let manifest;
   const bytes=readFileSync(manifestFile);
   try{manifest=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u,''));}catch{fail('PACKAGE_MANIFEST_INVALID');}
-  if(manifest?.version!==1||!Array.isArray(manifest.files)||manifest.files.length<8||manifest.files.length>32||Object.keys(manifest).some(key=>!['version','files'].includes(key)))fail('PACKAGE_MANIFEST_INVALID');
+  if(manifest?.version!==1||!Array.isArray(manifest.files)||manifest.files.length<REQUIRED_PAYLOAD.length||manifest.files.length>32||Object.keys(manifest).some(key=>!['version','files'].includes(key)))fail('PACKAGE_MANIFEST_INVALID');
   const seen=new Set();
   for(const item of manifest.files) {
     if(!item||Object.keys(item).some(key=>!['path','sha256'].includes(key))||typeof item.path!=='string'||
@@ -237,17 +237,6 @@ export function validatePayload(bundleRoot) {
   }
   if(REQUIRED_PAYLOAD.some(file=>!seen.has(file)))fail('PACKAGE_FILE_MISSING');
   return {manifest,dataDirectory,candidateId:sha256(bytes).slice(0,16)};
-}
-function hasPlaywright(directory) {
-  try{normalDirectory(directory);const module=createRequire(join(directory,'package.json'))('playwright');return typeof module.chromium?.launch==='function';}catch{return false;}
-}
-async function chooseFolder({environment,native}) {
-  const powershell=join(environment.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
-  // A single OS folder picker, not an installer script or execution-policy change.
-  const command='Add-Type -AssemblyName System.Windows.Forms; $picker=New-Object System.Windows.Forms.FolderBrowserDialog; $picker.Description="Select the existing JH-STATION folder containing Playwright. No program will be installed."; $picker.ShowNewFolderButton=$false; try { if($picker.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false); [Console]::Write($picker.SelectedPath) } else { exit 2 } } finally { $picker.Dispose() }';
-  const reply=await native(powershell,['-NoProfile','-STA','-Command',command],{timeoutMs:300000});
-  if(reply.status!==0)fail('EXISTING_STATION_FOLDER_REQUIRED');
-  return decodeNative(reply.stdout).trim();
 }
 function browserChannel(environment) {
   const roots=[environment.ProgramFiles,environment.LOCALAPPDATA,environment['ProgramFiles(x86)']].filter(Boolean);
@@ -312,7 +301,7 @@ const sameWorker=(a,b)=>!!a&&!!b&&a.workerId===b.workerId&&a.hostname===b.hostna
 function goodVerification(value,worker) {return value?.status==='verified'&&uuid.test(value.jobId)&&hex.test(value.taskDigest)&&sameWorker(value.worker??worker,worker)&&value.chatgptConversationVerified===false;}
 
 export async function runInstaller({bundleRoot,remove=false,launchId=randomUUID()},deps={}) {
-  const environment=deps.environment??process.env,platform=deps.platform??process.platform,nodePath=deps.nodePath??process.execPath;
+  const environment=deps.environment??process.env,platform=deps.platform??process.platform,bootstrapNodePath=deps.nodePath??process.execPath;
   const native=deps.native??runNative,worker=deps.worker??runWorker,delay=deps.delay??pause,clock=deps.clock??Date.now;
   const inspectReceiver=deps.receiverAlive??receiverAlive,inspectEvidence=deps.existingEvidence??existingEvidence;
   const signal=deps.signal,log=deps.log??(value=>console.log(value));
@@ -322,14 +311,21 @@ export async function runInstaller({bundleRoot,remove=false,launchId=randomUUID(
   const lines=[`JH Station launch: ${runId}`];
   const report=text=>{const line=new Date(clock()).toISOString()+' '+text;lines.push(line);log(line);if(logPath)appendFileSync(logPath,line+'\r\n','utf8');};
   try {
-    if(platform!=='win32'||!stationState||!environment.SystemRoot||!isAbsolute(nodePath))fail('WINDOWS_NODE_REQUIRED');
+    if(platform!=='win32'||!stationState||!environment.SystemRoot||!isAbsolute(bootstrapNodePath))fail('WINDOWS_NODE_REQUIRED');
     const [major,minor]=process.versions.node.split('.').map(Number);if(major<22||(major===22&&minor<13))fail('NODE_22_13_OR_LATER_REQUIRED');
     normalDirectory(bundlePath);normalDirectory(stationState,{create:true});release=installationLock(stationState);
     const logs=join(bundlePath,'logs');normalDirectory(logs,{create:true});logPath=join(logs,runId+'.log');writeNew(logPath,'');
     if(existsSync(resultPath)){normalFile(resultPath,128*1024);const archive=join(logs,'previous-'+runId+'-RESULT.txt');copyFileSync(resultPath,archive,constants.COPYFILE_EXCL);unlinkSync(resultPath);}
-    report('설치를 시작합니다. 기존 프로그램 확인부터 소유자 승인과 실제 웹 작업 검사까지 한 번에 진행합니다.');
+    report('설치를 시작합니다. 동봉 실행 환경 준비부터 소유자 승인과 실제 웹 작업 검사까지 한 번에 진행합니다.');
     const payload=validatePayload(bundlePath);report('확인 완료: 전달 파일 SHA-256과 상대 경로');
+    stage='bundled_runtime';
+    report('동봉된 Node와 Playwright를 확인하고 이 PC의 전용 실행 폴더에 준비합니다.');
+    const managed=await(deps.provisionRuntime??provisionBundledRuntime)({bundleRoot:bundlePath,stationState,verifyOnly:remove});
+    if(!managed||!isAbsolute(managed.nodePath??'')||!isAbsolute(managed.playwrightRoot??'')||!hex.test(managed.runtimeDigest))fail('MANAGED_RUNTIME_INVALID');
+    const {nodePath,playwrightRoot}=managed;
     normalFile(nodePath,128*1024*1024);
+    normalDirectory(playwrightRoot);
+    report('확인 완료: 전용 실행 환경. 다운로드 폴더와 관계없이 같은 위치에서 실행됩니다.');
     const configurationFile=join(stationState,'station-web-config.json');
     const runtimeDirectory=join(stationState,'public-web-runtime',payload.candidateId);
     const workerPath=join(runtimeDirectory,'station-web-worker','worker.mjs');
@@ -356,21 +352,17 @@ export async function runInstaller({bundleRoot,remove=false,launchId=randomUUID(
       }
       report('확인 완료: 기존 설치와 분리된 실행 파일 준비');
       if(!existsSync(configurationFile)) {
-        const checkPlaywright=deps.hasPlaywright??hasPlaywright;
-        const candidates=[stationState,environment.USERPROFILE&&join(environment.USERPROFILE,'JH-STATION'),'C:\\JH-STATION','C:\\JHStation'].filter(Boolean);
-        let playwrightRoot=candidates.find(candidate=>checkPlaywright(candidate));
-        if(!playwrightRoot){playwrightRoot=await(deps.chooseFolder??chooseFolder)({environment,native});if(!isAbsolute(playwrightRoot)||!checkPlaywright(playwrightRoot))fail('PLAYWRIGHT_NOT_FOUND_IN_SELECTED_FOLDER');}
         const configuration={stationOrigin:ORIGIN,stateDirectory:stationState,playwrightRoot,browserChannel:browserChannel(environment),headless:true};
         writeNew(configurationFile,JSON.stringify(configuration,null,2)+'\n');
       }
       normalFile(configurationFile,16384);
       let configuration;try{configuration=JSON.parse(readFileSync(configurationFile,'utf8').replace(/^\uFEFF/u,''));}catch{fail('LOCAL_CONFIGURATION_BLOCKED');}
-      if(configuration.stationOrigin!==ORIGIN||configuration.stateDirectory!==stationState)fail('EXISTING_CONFIGURATION_MISMATCH');
+      if(configuration.stationOrigin!==ORIGIN||configuration.stateDirectory!==stationState||configuration.playwrightRoot!==playwrightRoot)fail('EXISTING_CONFIGURATION_MISMATCH');
       stage='local_configuration';
       const invoke=command=>worker({nodePath,workerPath,command,configPath:configurationFile,report,signal});
       const check=await invoke('--check');
       if(check?.status!=='local_configuration_verified'||!check.browserBinaryPresent||!uuid.test(check.worker?.workerId))fail('LOCAL_CONFIGURATION_BLOCKED');
-      report('확인 완료: 기존 Node, Playwright, 브라우저 파일');
+      report('확인 완료: 동봉 Node, Playwright와 이 PC의 브라우저 파일');
       if(present) {
         stage='existing_installation_reuse';
         const evidence=await inspectEvidence({runtimeDirectory,configPath:configurationFile});
