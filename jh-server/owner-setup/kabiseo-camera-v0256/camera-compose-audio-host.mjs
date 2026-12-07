@@ -55,6 +55,15 @@ export function composeCameraRuntime(audioRuntime){
   if(typeof audioRuntime!=='string'||(!audioRuntime.includes('JH_EBISEO_AUDIO')&&!audioRuntime.includes('jhAudioHost56')))
     fail('CAMERA_AUDIO_PARENT_REQUIRED');
   let out=audioRuntime;
+  // Specialize metadata only inside the camera candidate. The shared command
+  // source, audio parent, OAuth registrar and command handler remain untouched.
+  const commandDescription="    description:(config.description||'')+' Start each NEW user instruction with life_android_workflow_link BEGIN_COMMAND; reuse command_id within that instruction.'},";
+  const cameraDescription=[
+    "    description:(config.description||'')+(['life_android_camera_goal_v1','life_android_camera_settings','life_android_camera_settings_v2'].includes(name)",
+    "      ?' Start a NEW authorized camera device operation with life_android_workflow_link BEGIN_COMMAND; reuse its command_id unchanged for settings and status calls within that same task. Repeating existing guidance (including three-line guidance), explanation, development and completion reports are not new camera device operations: do not BEGIN_COMMAND, read status, reapply settings or regenerate an image for those requests. Never restart or replay an unconfirmed or discarded operation automatically.'",
+    "      :' Start each NEW user instruction with life_android_workflow_link BEGIN_COMMAND; reuse command_id within that instruction.')},"
+  ].join('\n');
+  out=one(out,commandDescription,cameraDescription,'CAMERA_COMMAND_DESCRIPTION_ANCHOR_CHANGED');
   const audioImport='import {createAudioHostIntegration} from "../ebiseo-audio-v05/audio-host-integration.mjs";';
   out=one(out,audioImport,audioImport+'\nimport {createCameraHostIntegration} from "../kabiseo-camera-v0256/camera-host-integration.mjs";\nimport {createGoalFramePort} from "../kabiseo-camera-v0256/camera-goal-frame.mjs";');
 

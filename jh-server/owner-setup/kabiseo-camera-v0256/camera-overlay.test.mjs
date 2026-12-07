@@ -16,9 +16,20 @@ assert.equal(
   'a329fc7e71fb518a711a28146d34c5093a3f31486dc7ea8a9bd547e52d5118c6'
 );
 
+const sharedCommandSource=readFileSync(path.join(root,'deployment/durable-mcp-workflow-patch.mjs'),'utf8');
+const wrapperStart='function jhCommandTool56(name,config,handler){';
+const wrapperEnd='const jhWorkflowTtl56=';
+assert.equal(sharedCommandSource.split(wrapperStart).length,2);
+assert.equal(sharedCommandSource.split(wrapperEnd).length,2);
+const commandWrapper=sharedCommandSource.slice(sharedCommandSource.indexOf(wrapperStart),
+  sharedCommandSource.indexOf(wrapperEnd));
+const commandDescription="    description:(config.description||'')+' Start each NEW user instruction with life_android_workflow_link BEGIN_COMMAND; reuse command_id within that instruction.'},";
+assert.equal(commandWrapper.split(commandDescription).length,2);
+
 const audioRuntime=[
   'import {createAudioHostIntegration} from "../ebiseo-audio-v05/audio-host-integration.mjs";',
   'const jhAudioHost56={}; // JH_EBISEO_AUDIO',
+  commandWrapper,
   'function cleanFrameWaiters56(){}',
   'function mk(type,p,targetDeviceId){',
   '  jhAudioHost56.beforeMk(type,p,targetDeviceId);',
@@ -39,6 +50,24 @@ assert.ok(composed.runtime.includes('jhCameraHost56.beforeMk(type,p,targetDevice
 assert.ok(composed.runtime.includes('jhCameraHost56.register({z,registerOAuthTool,textResult});'));
 assert.ok(composed.runtime.includes('jhCameraHost56.classify(job,payload)??jhAudioHost56.classify(job,payload)'));
 assert.ok(composed.runtime.includes('jhAudioHost56.beforeMk(type,p,targetDeviceId);'));
+const composedWrapper=composed.runtime.slice(composed.runtime.indexOf(wrapperStart),
+  composed.runtime.indexOf('function cleanFrameWaiters56(){'));
+const metadataStart=commandWrapper.indexOf('    description:');
+const handlerStart=commandWrapper.indexOf('    handler:async(args,extra)=>{');
+const composedHandlerStart=composedWrapper.indexOf('    handler:async(args,extra)=>{');
+assert.equal(composedWrapper.slice(0,metadataStart),commandWrapper.slice(0,metadataStart));
+// The camera host insertion follows the original wrapper. Compare its entire
+// handler suffix by the original boundary, so new metadata cannot hide edits.
+assert.equal(composedWrapper.slice(composedHandlerStart,
+  composedHandlerStart+commandWrapper.length-handlerStart),commandWrapper.slice(handlerStart));
+assert.match(composedWrapper.slice(metadataStart,composedHandlerStart),/Start a NEW authorized camera device operation/);
+assert.equal(composed.parentSha256,sha(audioRuntime));
+assert.equal(readFileSync(path.join(root,'deployment/durable-mcp-workflow-patch.mjs'),'utf8'),sharedCommandSource);
+assert.throws(()=>composeCameraRuntime(audioRuntime.replace(commandDescription,
+  commandDescription.replace('Start each NEW','Unreviewed changed wording'))),
+  {code:'CAMERA_COMMAND_DESCRIPTION_ANCHOR_CHANGED'});
+assert.throws(()=>composeCameraRuntime(audioRuntime+'\n'+commandDescription),
+  {code:'CAMERA_COMMAND_DESCRIPTION_ANCHOR_CHANGED'});
 
 const classifier=createCameraDurableClassifier({getCatalogDigest:()=>BASE_CATALOG_DIGEST});
 const common={
