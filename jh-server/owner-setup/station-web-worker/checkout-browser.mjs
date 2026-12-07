@@ -477,7 +477,14 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
         const permitted = final.length ? session.handedOff && session.humanPayment && final.some(rule => session.current?.finalControl?.requestRules.includes(rule.id)) :
           matches.some(rule => rule.mode === 'read' || rule.mode === 'prepare' && session.rules.has(rule.id) ||
             rule.mode === 'authentication' && !!session.manual);
-        if (!permitted || navigation && !pageCandidates(profile, input.url).length) {
+        const reviewedPage = !navigation || pageCandidates(profile, input.url).length > 0;
+        // A reviewed login form may POST to a processing endpoint which is not
+        // itself a display page. Only the user's manual authentication POST can
+        // pass through it, and its response must still land on a reviewed page.
+        // Final payment rules always take precedence over authentication rules.
+        const authenticationTransit = navigation && input.method === 'POST' && session.manual === 'authentication' &&
+          !final.length && matches.some(rule => rule.mode === 'authentication');
+        if (!permitted || !reviewedPage && !authenticationTransit) {
           if (!session.handedOff && (navigation || !['GET', 'HEAD'].includes(input.method))) session.blocked = final.length ? 'checkout_final_submission_blocked' : 'checkout_navigation_blocked';
           await route.abort('blockedbyclient'); return;
         }
@@ -493,6 +500,9 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           if (!permittedRedirect) {session.blocked = 'checkout_navigation_blocked'; await route.abort('blockedbyclient'); return;}
           session.redirect = next.url; await route.fulfill({status: 204, headers: response.headers, body: ''}); return;
         }
+        // Do not render an unreviewed document (or execute its scripts) when a
+        // processing endpoint responds without the required reviewed redirect.
+        if (!reviewedPage) {session.blocked = 'checkout_navigation_blocked'; await route.abort('blockedbyclient'); return;}
         await route.fulfill(response);
       } catch (error) {
         if (!session.handedOff) session.blocked = safeError(error);

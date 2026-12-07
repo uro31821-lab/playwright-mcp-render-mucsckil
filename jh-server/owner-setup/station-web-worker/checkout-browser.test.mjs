@@ -95,7 +95,7 @@ test('an action reservation survives engine/process recreation and cannot be exe
   await assert.rejects(restarted.execute(same), {message: 'checkout_action_already_used'});
 });
 
-function fixture() {
+function fixture({authenticationResponse = {}} = {}) {
   const state = {seen: [], prepared: [], payments: 0, authenticated: 0};
   const shell = (title, body) => '<!doctype html><meta charset="utf-8"><title>' + title + '</title><h1>' + title + '</h1>' + body;
   const html = path => {
@@ -128,7 +128,8 @@ function fixture() {
       if (options.path === '/prepare' && options.method === 'POST') {state.prepared.push(JSON.parse(body)); responseBody = '{}'; headers['content-type'] = 'application/json';}
       else if (options.path === '/pay' && options.method === 'POST') {state.payments++; responseBody = '{"status":"SYNTHETIC_PAID"}'; headers['content-type'] = 'application/json';}
       else if (options.path === '/authenticate' && options.method === 'POST') {
-        state.authenticated++; status = 303; headers.location = '/checkout'; responseBody = '';
+        state.authenticated++; status = authenticationResponse.status ?? 303;
+        headers.location = authenticationResponse.location ?? '/checkout'; responseBody = authenticationResponse.body ?? '';
         headers['set-cookie'] = ['synthetic_auth=yes; Path=/; Secure; HttpOnly; SameSite=Lax'];
       } else if (options.method === 'GET') {
         responseBody = html(options.path);
@@ -147,9 +148,9 @@ function fixture() {
 // synthetic merchant above. No production merchant, real account or money.
 const live = {timeout: 60000, skip: process.env.CI !== 'true' && !process.env.CHROME_BIN ?
   'Actual Chromium NOT_RUN locally; set CHROME_BIN (required in CI)' : false};
-async function liveBrowser(t, profiles = [profile()]) {
+async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}) {
   const {chromium: realChromium} = await import('playwright');
-  const contexts = [], launched = [], f = fixture();
+  const contexts = [], launched = [], f = fixture(fixtureOptions);
   const chromium = {launchPersistentContext: async (path, options) => {
     launched.push({path, options});
     const actual = {...options, headless: true}; // CI has no interactive desktop; production default is checked below.
@@ -269,11 +270,42 @@ test('actual browser keeps manual login/OTP in the same persistent session, then
   await page.getByLabel('OTP', {exact: true}).fill('123456');
   await page.getByRole('button', {name: 'Sign in', exact: true}).click();
   await page.waitForTimeout(200);
+  assert.equal(f.state.authenticated, 1, 'the exact reviewed manual POST reaches the authentication processing endpoint');
+  assert.deepEqual(f.state.seen.filter(row => row.method === 'POST').map(row => row.path), ['/authenticate']);
   result = await f.engine.execute(task(sessionId, 'resume', {revision: result.revision}));
   assert.equal(result.state, 'ready', JSON.stringify(result)); assert.equal(result.url, origin + '/checkout');
   assert.equal(f.contexts.length, 1); assert.equal(f.state.authenticated, 1); assert.equal(f.state.payments, 0);
   assert.ok(f.state.seen.some(row => row.path === '/checkout' && row.headers.cookie?.includes('synthetic_auth=yes')));
   assert.ok(!JSON.stringify(result).includes('synthetic-password'));
+});
+
+test('manual authentication cannot render an unreviewed response or follow an unreviewed redirect', live, async t => {
+  for (const response of [
+    {status: 200, body: '<!doctype html><title>UNREVIEWED AUTH RESPONSE</title><script>window.unreviewedAuthExecuted=true</script>'},
+    {status: 303, location: '/unreviewed-account'},
+    {status: 303, location: 'https://unreviewed.example/account'},
+  ]) await t.test(String(response.status) + ':' + (response.location ?? 'unreviewed-document'), async child => {
+    const auth = profile(); auth.id = 'synthetic-auth'; auth.startUrl = origin + '/login';
+    const f = await liveBrowser(child, [auth], {authenticationResponse: response}), sessionId = randomUUID();
+    let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.startUrl}));
+    assert.equal(result.reason, 'checkout_authentication_required');
+    result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'authentication'}));
+    const page = f.contexts[0].pages()[0];
+    await page.getByLabel('Username', {exact: true}).fill('synthetic-user');
+    await page.getByLabel('Password', {exact: true}).fill('synthetic-password');
+    await page.getByLabel('OTP', {exact: true}).fill('123456');
+    await page.getByRole('button', {name: 'Sign in', exact: true}).click();
+    await page.waitForTimeout(200);
+    assert.equal(f.state.authenticated, 1);
+    assert.deepEqual(f.state.seen.map(row => row.path), ['/login', '/authenticate'],
+      'no unreviewed landing URL was sent to the HTTPS broker');
+    assert.notEqual(await page.title(), 'UNREVIEWED AUTH RESPONSE');
+    assert.notEqual(await page.evaluate(() => window.unreviewedAuthExecuted), true);
+    const observed = await f.engine.execute(task(sessionId, 'snapshot'));
+    assert.equal(observed.state, 'needs_user');
+    assert.equal(observed.reason, 'checkout_navigation_blocked');
+    assert.equal(f.state.payments, 0);
+  });
 });
 
 test('actual browser rejects changed live controls and unreviewed write side effects', live, async t => {
