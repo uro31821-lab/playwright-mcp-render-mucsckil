@@ -100,5 +100,5 @@ jobs:
         env:
           CI: 'true'
         run: |
-          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs jh-server/owner-setup/station-web-worker/repair-search.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
