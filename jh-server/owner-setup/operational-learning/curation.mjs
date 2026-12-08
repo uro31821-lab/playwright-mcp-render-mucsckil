@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { addLesson, ingest } from './engine.mjs';
 import { bindRegression } from './regression.mjs';
+import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
 
 const DOMAINS = new Set(['connection', 'device', 'web', 'output', 'research', 'calculation', 'routine', 'development', 'orchestration']);
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
@@ -62,7 +63,7 @@ function within(value, scope) {
 function stateCheck(state) {
   fields(state, ['schema', 'revision', 'events', 'attempts', 'lessons', 'proposals'], [], 'state');
   if (state.schema !== 'jh.operational-learning.v1' || !Number.isSafeInteger(state.revision) || state.revision < 0) fail('Invalid learning state');
-  for (const [key, limit] of Object.entries({ events: 10000, attempts: 3000, lessons: 1000, proposals: 1000 })) {
+  for (const [key, limit] of Object.entries(LEARNING_STATE_LIMITS)) {
     object(state[key], key);
     if (Object.keys(state[key]).length > limit) fail('Learning state exceeds its bounds');
   }

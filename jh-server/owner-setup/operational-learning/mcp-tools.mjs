@@ -1,4 +1,6 @@
 /** Owner-authenticated memory tools. They never dispatch a device action. */
+import { learningCapacityDetails } from './state-capacity.mjs';
+
 export function registerLearningTools({ registerOAuthTool, z, textResult, getController }) {
   if ([registerOAuthTool, textResult, getController].some(fn => typeof fn !== 'function') || !z) {
     throw new TypeError('LEARNING_REGISTRAR_REQUIRED');
@@ -10,6 +12,8 @@ export function registerLearningTools({ registerOAuthTool, z, textResult, getCon
     }
     try { return textResult(await controller[method](...args)); }
     catch (error) {
+      const capacity = learningCapacityDetails(error);
+      if (capacity) return textResult({ ok: false, code: 'LEARNING_CAPACITY_REACHED', capacity, replayAllowed: false });
       const code = ['LEARNING_REVISION_CONFLICT', 'LEARNING_DECISION_CONFLICT',
         'LEARNING_OBSERVATION_CONFLICT'].includes(error?.code)
         ? error.code : 'LEARNING_REQUEST_INVALID';

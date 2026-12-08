@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
+import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 const REF = /^(?:sha256|event|fixture|user|artifact|library|regression|test|source|commit):[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
@@ -81,7 +82,7 @@ function stateCheck(state) {
   fields(state, ['schema', 'revision', 'events', 'attempts', 'lessons', 'proposals'], [], 'learning state');
   if (state.schema !== 'jh.operational-learning.v1') fail('Invalid learning state schema');
   integer(state.revision, 0, Number.MAX_SAFE_INTEGER - 1, 'learning revision');
-  for (const [key, max] of Object.entries({ events: 10000, attempts: 3000, lessons: 1000, proposals: 1000 })) {
+  for (const [key, max] of Object.entries(LEARNING_STATE_LIMITS)) {
     object(state[key], key);
     if (Object.keys(state[key]).length > max) fail('Learning state exceeds its bounds');
   }

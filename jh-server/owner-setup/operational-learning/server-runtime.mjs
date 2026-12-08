@@ -10,6 +10,7 @@ import { bindRegression, runRegression } from './regression.mjs';
 import { evaluateConstraints } from './constraints.mjs';
 import { evaluateTrajectory } from './trajectory.mjs';
 import { hostMemoryContext, hostMemoryTaskView, observeHostMemory } from './host-memory-bridge.mjs';
+import { LEARNING_STATE_LIMITS, LEARNING_STORE_MAX_BYTES, learningCapacityDetails } from './state-capacity.mjs';
 
 const RECEIPT_TOOLS = new Set([
   'life_job_status', 'job_status', 'life_android_pending_approval_receipt_status',
@@ -46,6 +47,7 @@ const STORE_CODES = new Set([
   'LEARNING_STORE_INVALID', 'LEARNING_STATE_INVALID', 'LEARNING_STORE_CORRUPT',
   'LEARNING_STORE_BUSY', 'LEARNING_REVISION_CONFLICT', 'LEARNING_REVISION_INVALID',
   'LEARNING_STORE_CAPACITY', 'LEARNING_STORE_SYMLINK', 'LEARNING_SHUTDOWN_INCOMPLETE',
+  'LEARNING_CAPACITY_REACHED',
 ]);
 const ENGINE = 'jh-server';
 const ACTIVE_BINDINGS = new Map();
@@ -629,6 +631,12 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
     let saved;
     try { saved = await store.transact(value => observeHostMemory(value, input, { now: clock() })); }
     catch (error) {
+      const capacity = learningCapacityDetails(error);
+      if (capacity) {
+        failed(error);
+        return { ok: false, code: 'LEARNING_CAPACITY_REACHED', capacity, ...hostBoundary,
+          existingObservationReadbackRequired: true, preserveOriginalObservationPayload: true };
+      }
       const storageFailure = (STORE_CODES.has(error?.code) &&
         !['LEARNING_REVISION_CONFLICT', 'LEARNING_REVISION_INVALID'].includes(error.code)) ||
         ['EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EIO', 'EMFILE', 'ENFILE'].includes(error?.code);
@@ -671,6 +679,7 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
       revision: known?.revision ?? null,
       counts: Object.fromEntries(['events', 'attempts', 'lessons', 'proposals'].map(key => [key,
         known ? Object.keys(known[key]).length : null])),
+      capacity: { limits: { ...LEARNING_STATE_LIMITS, bytes: LEARNING_STORE_MAX_BYTES } },
       pending: attempts.filter(item => item.outcome === 'pending').length, queuedWrites: queued,
       inFlight: inFlight.size,
       attemptOutcomes: Object.fromEntries([...new Set(attempts.map(item => item.outcome))].sort()

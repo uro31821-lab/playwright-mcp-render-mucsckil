@@ -50,7 +50,7 @@ test('current HEAD composition retains latest feature layers and exact completio
     piece(parent,'  const completeMatch=','  const frameMatch='));
   assert.ok(current.indexOf('jhAudioHost56.beforeDispatch(next)')<current.indexOf('trustedSessionAuthority56.beforeDispatch(next)'));
   assert.ok(current.includes('mobile13ActionMode:"EXPLICIT_SIGNED_ANDROID_RIGHT_13_V1",classifyExtension:jhAudioHost56.classify'));
-  assert.equal(verifyCurrentAudioSources(root).files,322);
+  assert.equal(verifyCurrentAudioSources(root).files,323);
 });
 
 test('current evidence Search remains byte-identical and opt-in beside the audio delta',()=>{
@@ -98,6 +98,56 @@ test('both newly imported evidence sources are pinned before composition or sele
       assert.throws(()=>selectAudioCandidateRuntime(root,env),{code:'AUDIO_UPSTREAM_SOURCE_CHANGED'});
     }finally{writeFileSync(file,original);}
   }
+});
+
+const capacityPaths=['curation.mjs','decisions.mjs','engine.mjs','host-observations.mjs',
+  'lesson-view.mjs','mcp-tools.mjs','proposal-context.mjs','rule-use-review.mjs',
+  'server-runtime.mjs','state-capacity.mjs','store.mjs','verify.mjs']
+  .map(name=>'owner-setup/operational-learning/'+name);
+
+test('the reviewed capacity transition reconstructs the exact prior manifest and preserves all other input pins',()=>{
+  const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
+  const review=manifest.learningCapacityReview;
+  assert.equal(review.commit,'ee21f54cda54ceb431df9b3964bba6afefaa0ab8');
+  assert.equal(review.previousCommit,'5e10a78ab82e8f68f15b94dabdf0531442de31c5');
+  assert.equal(review.previousManifestSha256,'782b6ea84d2a0f84b4496a0328d8295cfb6d1d9149808c8627e1b80fd93bbfd0');
+  assert.deepEqual(review.paths,capacityPaths);
+  assert.deepEqual(Object.keys(review.inputs),capacityPaths);
+  const previous=structuredClone(manifest);
+  delete previous.learningCapacityReview;
+  for(const name of capacityPaths){
+    const input=review.inputs[name];
+    assert.equal(input.reviewedSha256,manifest.files[name],name);
+    assert.notEqual(input.previousSha256,input.reviewedSha256,name);
+    if(name==='owner-setup/operational-learning/state-capacity.mjs'){
+      assert.equal(input.previousSha256,null);
+      delete previous.files[name];
+    }else{
+      assert.match(input.previousSha256,/^[a-f0-9]{64}$/);
+      previous.files[name]=input.previousSha256;
+    }
+  }
+  // Reversing only the reviewed eleven replacements and one addition must
+  // restore the complete original document, including all 311 untouched pins,
+  // sourceCommit/sourceTree and the baseline and reservation review evidence.
+  assert.equal(Object.keys(manifest.files).length,323);
+  assert.equal(Object.keys(previous.files).length,322);
+  assert.equal(Object.keys(previous.files).filter(name=>!capacityPaths.includes(name)).length,311);
+  assert.equal(sha(JSON.stringify(previous,null,2)+'\n'),review.previousManifestSha256);
+});
+
+test('every reviewed capacity input is checked before composition and installed selection',async t=>{
+  const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
+  for(const name of capacityPaths)await t.test(name,async()=>{
+    const file=path.join(path.dirname(root),name),original=readFileSync(file,'utf8');
+    assert.equal(sha(original),manifest.files[name],name);
+    writeFileSync(file,original+'\n// Synthetic capacity-source drift; never an accepted pin.\n');
+    try{
+      assert.throws(()=>verifyCurrentAudioSources(root),{code:'AUDIO_UPSTREAM_SOURCE_CHANGED'});
+      await assert.rejects(buildCurrentAudioReleaseCandidate(root,env),{code:'AUDIO_UPSTREAM_SOURCE_CHANGED'});
+      assert.throws(()=>selectAudioCandidateRuntime(root,env),{code:'AUDIO_UPSTREAM_SOURCE_CHANGED'});
+    }finally{writeFileSync(file,original);}
+  });
 });
 
 test('installed selector revalidates original attestation and rejects audio output drift',()=>{

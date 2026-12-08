@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { addLesson, evaluateLesson, recallContexts } from './engine.mjs';
+import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 const META = ['memoryKind', 'provenance', 'validFrom', 'validUntil', 'supersedes', 'conflictKey', 'reflection'];
@@ -57,7 +58,7 @@ function validateState(state) {
   fields(state, ['schema', 'revision', 'events', 'attempts', 'lessons', 'proposals'], [], 'learning state');
   if (state.schema !== 'jh.operational-learning.v1' || !Number.isSafeInteger(state.revision) ||
       state.revision < 0 || state.revision >= Number.MAX_SAFE_INTEGER) fail('Invalid learning state');
-  for (const [key, limit] of Object.entries({ events: 10000, attempts: 3000, lessons: 1000, proposals: 1000 })) {
+  for (const [key, limit] of Object.entries(LEARNING_STATE_LIMITS)) {
     object(state[key], 'learning state map');
     if (Object.keys(state[key]).length > limit) fail('Learning state capacity exceeded');
   }
