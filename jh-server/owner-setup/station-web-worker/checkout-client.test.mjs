@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {ADAPTER, taskDigest, normalizeReceipt} from '../station-checkout/contract.mjs';
-import {checkoutCapabilitiesFromProfiles, normalizeCheckoutCapabilities} from '../station-checkout/capabilities.mjs';
+import {checkoutCapabilitiesFromProfiles, checkoutProfileBinding, normalizeCheckoutCapabilities} from '../station-checkout/capabilities.mjs';
 import {taskDigest as publicDigest} from '../station-web/contract.mjs';
 import {openOutbox, privateDirectory, reserve, localSettings, credential, openSetupJournal} from './local.mjs';
 import {runCheckoutOne, recoverCheckoutOutbox, validatedCheckoutClaim, validateCheckoutHeartbeat,
@@ -39,6 +39,11 @@ const metadata = job => ({jobId: job.jobId, lease: job.lease, taskDigest: job.ta
 test('forged task, adapter, machine and inverted/expired leases never reach the browser', async t => {
   const f = fixture(t); let executions = 0;
   assert.deepEqual(validatedCheckoutClaim(f.job, f.settings, f.now), f.job);
+  const boundTask = {...f.task, profileBinding: {reviewRevision: 'synthetic-v1', profileDigest: 'a'.repeat(64)}};
+  const boundJob = {...f.job, task: boundTask, taskDigest: taskDigest(boundTask)};
+  assert.deepEqual(validatedCheckoutClaim(boundJob, f.settings, f.now), boundJob);
+  assert.throws(() => validatedCheckoutClaim({...boundJob, task: {...boundTask,
+    profileBinding: {...boundTask.profileBinding, profileDigest: 'b'.repeat(64)}}}, f.settings, f.now), /invalid_job/);
   for (const change of [{taskDigest: 'a'.repeat(64)}, {task: {...f.task, script: 'arbitrary code'}},
     {worker: {...f.job.worker, adapter: 'playwright-public-web-v1'}}, {worker: {...f.job.worker, workerId: randomUUID()}},
     {worker: {...f.job.worker, hostname: 'OTHER-PC'}}, {expiresAt: f.now},
@@ -50,8 +55,10 @@ test('forged task, adapter, machine and inverted/expired leases never reach the 
   assert.throws(() => validateCheckoutHeartbeat({status: 'ready', worker: {...f.job.worker, adapter: 'shell'}, lastSeenAt: f.now}, f.job.worker));
 });
 
-test('receipt loss and process reopen resend the exact encrypted receipt without rerunning an action', async t => {
+test('receipt loss and process reopen retain a bound task digest even after the selected profile changes', async t => {
   const f = fixture(t); let executions = 0, claims = 0, first;
+  f.task.profileBinding = {reviewRevision: 'synthetic-v1', profileDigest: 'a'.repeat(64)};
+  f.job.taskDigest = taskDigest(f.task); const originalDigest = f.job.taskDigest;
   await assert.rejects(runCheckoutOne({...f, clock: () => f.now, run: async () => {
     executions++;
     assert.equal(f.outbox.read(f.job.jobId).phase, 'reserved');
@@ -64,12 +71,15 @@ test('receipt loss and process reopen resend the exact encrypted receipt without
   }}), /worker_response_unavailable/);
   const bytes = readFileSync(join(f.settings.dir, 'outbox', f.job.jobId + '.local'));
   for (const value of [f.job.lease, f.output.title, f.output.url]) assert.equal(bytes.includes(Buffer.from(value)), false);
+  f.task.profileBinding = {reviewRevision: 'synthetic-v2', profileDigest: 'b'.repeat(64)};
+  f.job.taskDigest = taskDigest(f.task); assert.notEqual(f.job.taskDigest, originalDigest);
   const reopened = openOutbox(f.settings, f.token, {namespace: 'checkout'});
   try {
     const recovered = await runCheckoutOne({...f, outbox: reopened, clock: () => f.now, run: async () => {executions++;},
       post: async body => {assert.equal(JSON.stringify(body), first); return ack(body);}});
     assert.equal(recovered.status, 'receipts_recovered');
     assert.equal(recovered.results[0].status, 'completed');
+    assert.equal(JSON.parse(first).taskDigest, originalDigest);
     assert.equal(executions, 1); assert.equal(claims, 1); assert.deepEqual(reopened.list(), []);
   } finally {reopened.close();}
 });
@@ -142,7 +152,7 @@ test('client uses the existing worker credential with a private headed checkout 
       ? (heartbeat = body, {status: 'ready', worker: f.settings.worker, lastSeenAt: f.now}) : ack(body),
     browserFactory: options => {factories++; seen = options; return {execute: async () => f.output, close: async () => {closes++;}};}});
   await client.heartbeat({version: 1, phase: 'idle', reason: null, consecutiveFailures: 0, observedAt: f.now});
-  assert.deepEqual(heartbeat.capabilities, {version: 1, profiles: []});
+  assert.deepEqual(heartbeat.capabilities, {version: 2, profiles: []});
   assert.equal(factories, 0);
   await client.poll({clock: () => f.now});
   assert.equal(factories, 1); assert.equal(seen.settings.headless, false);
@@ -155,12 +165,15 @@ test('client uses the existing worker credential with a private headed checkout 
 test('client advertises and executes the same revalidated profile snapshot despite caller or transport mutation', async t => {
   const f = fixture(t), profiles = [{...syntheticProfile(), id: f.task.merchantId}];
   const verified = structuredClone(profiles), expected = checkoutCapabilitiesFromProfiles(verified), heartbeats = [];
+  f.task.profileBinding = checkoutProfileBinding(verified[0]); f.task.url = verified[0].startUrl;
+  f.job.taskDigest = taskDigest(f.task); f.output.url = f.task.url;
   let browserProfiles;
   const client = createCheckoutClient({settings: f.settings, token: f.token, chromium: {}, profiles,
     post: async body => {
       if (body.operation === 'heartbeat') {
         heartbeats.push(structuredClone(body.capabilities));
         body.capabilities.profiles[0].entryDigests[0] = 'f'.repeat(64);
+        body.capabilities.profiles[0].profileDigest = 'f'.repeat(64);
         return {status: 'ready', worker: f.settings.worker, lastSeenAt: f.now};
       }
       assert.equal(Object.hasOwn(body, 'capabilities'), false);
@@ -168,7 +181,9 @@ test('client advertises and executes the same revalidated profile snapshot despi
     },
     browserFactory: options => {
       browserProfiles = options.profiles;
-      return {execute: async () => f.output, close: async () => {}};
+      return {execute: async task => {
+        assert.deepEqual(task.profileBinding, checkoutProfileBinding(browserProfiles[0])); return f.output;
+      }, close: async () => {}};
     }});
   t.after(() => client.close());
   profiles[0].reviewed = false; profiles[0].startUrl = 'https://unreviewed.example/'; profiles.push(syntheticProfile());
@@ -277,7 +292,7 @@ test('actual main loads a deployed merchant profile and the checkout engine enfo
   assert.deepEqual(check.checkoutProfiles, {status: 'configured', merchantIds: [profile.id]});
   t.mock.method(loadPlaywright(f.settings), 'launchPersistentContext', async () => assert.fail('unreviewed URL must not launch Chromium'));
   const task = {kind: 'checkout', operation: 'open', sessionId: randomUUID(), actionId: randomUUID(),
-    merchantId: profile.id, url: 'https://merchant.example/not-reviewed'};
+    merchantId: profile.id, url: 'https://merchant.example/not-reviewed', profileBinding: checkoutProfileBinding(profile)};
   const worker = {...f.settings.worker, adapter: ADAPTER}, now = Date.now();
   const job = {status: 'claimed', jobId: randomUUID(), lease: 'c'.repeat(64), task, taskDigest: taskDigest(task), worker,
     claimedAt: now - 100, expiresAt: now + 119000};
@@ -317,7 +332,7 @@ test('actual dual main waits for both adapter heartbeats before either queue can
       ...(Object.hasOwn(body, 'capabilities') ? {capabilities: body.capabilities} : {})});
     assert.equal(options.headers.Authorization, 'Bearer ' + f.token);
     if (body.operation === 'heartbeat') {
-      if (path === '/station/checkout/worker') assert.deepEqual(body.capabilities, {version: 1, profiles: []});
+      if (path === '/station/checkout/worker') assert.deepEqual(body.capabilities, {version: 2, profiles: []});
       else assert.equal(Object.hasOwn(body, 'capabilities'), false);
       if (path === '/station/checkout/worker' && firstCheckout) {firstCheckout = false; entered.resolve(); await release.promise;}
       return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});

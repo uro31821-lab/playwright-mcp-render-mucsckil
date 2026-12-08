@@ -68,7 +68,11 @@ export function createStationBridge({config, queueFor,
     if (!profile) return {status: 'profile_review_required', reason: 'checkout_profile_review_required'};
     if (!profile.entryDigests.includes(checkoutEntryDigest(url)))
       return {status: 'entry_review_required', reason: 'checkout_navigation_blocked'};
-    return {status: 'configured', reason: null, reviewRevision: profile.reviewRevision, observedAt: report.observedAt};
+    if (report.value.version !== 2)
+      return {status: 'receiver_update_required', reason: 'checkout_receiver_update_required'};
+    return {status: 'configured', reason: null, reviewRevision: profile.reviewRevision,
+      profileBinding: {reviewRevision: profile.reviewRevision, profileDigest: profile.profileDigest},
+      observedAt: report.observedAt};
   };
   const verificationBinding = (hash, info) => JSON.stringify(['station-installation-verification-v1',
     config.accountDigest, hash, info.workerId, info.hostname, info.adapter]);
@@ -98,7 +102,11 @@ export function createStationBridge({config, queueFor,
     if (observed.status === 'ready' && !matches(observed.worker, current)) return unavailable();
     const admission = isCheckout && task.operation === 'open' ? () => {
       const configuration = entryConfiguration(task.merchantId, task.url, current, receiverState(current));
-      return configuration.status === 'configured' ? null : {status: configuration.reason};
+      if (configuration.status !== 'configured') return {status: configuration.reason};
+      if (!task.profileBinding) return {status: 'checkout_profile_review_required'};
+      return task.profileBinding.reviewRevision === configuration.profileBinding.reviewRevision &&
+        task.profileBinding.profileDigest === configuration.profileBinding.profileDigest
+        ? null : {status: 'checkout_profile_changed'};
     } : undefined;
     // The queue evaluates admission after its durable replay and conversation
     // checks, so a retry still retrieves an earlier job after a report expires.
@@ -120,7 +128,8 @@ export function createStationBridge({config, queueFor,
     return {...observed, checkoutProfiles: report ? {
       status: report.value.profiles.length ? 'configured' : 'not_configured', observedAt: report.observedAt,
       profiles: report.value.profiles.map(profile => ({merchantId: profile.merchantId,
-        reviewRevision: profile.reviewRevision, entryCount: profile.entryDigests.length}))
+        reviewRevision: profile.reviewRevision, entryCount: profile.entryDigests.length,
+        ...(report.value.version === 2 ? {profileDigest: profile.profileDigest} : {})}))
     } : {status: 'unavailable', profiles: []}};
   }
   function sites(args, session, metadata) {
@@ -277,7 +286,7 @@ export function registerStationTools({z, register, session, service}) {
     title: '주문·예약 사이트 선정과 현재 지원 설정 확인',
     description: '쇼핑·예약·여행 후보를 읽거나 목적과 선택 링크에 맞는 사이트를 정합니다. 기본은 삼성닷컴입니다. ' +
       '선택한 링크는 홈페이지로 바꾸지 않습니다. execution.status=configured는 연결된 PC에 정확한 진입 규칙이 있다는 뜻이며 실제 주문·예약 성공이 아닙니다. ' +
-      '사이트 목록이나 같은 도메인이라는 이유만으로 실행 권한을 부여하지 않습니다.',
+      '새 open에는 execution.profileBinding을 그대로 넣고 같은 요청의 재조회에는 원래 task와 requestId를 유지합니다. 사이트 목록이나 같은 도메인이라는 이유만으로 실행 권한을 부여하지 않습니다.',
     inputSchema: {operation: z.enum(['list', 'resolve']), category: z.enum(['shopping', 'reservation', 'travel']).optional(),
       siteId: z.string().min(1).max(80).optional(), url: z.string().max(4096).optional()},
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
@@ -285,7 +294,7 @@ export function registerStationTools({z, register, session, service}) {
   register('jh_station_checkout_prepare', {
     title:'병원 PC에서 선택한 예약·주문을 결제 직전까지 준비',
     description:'소유자가 선택한 사이트의 검토된 화면에서 입력·옵션 선택·다음 단계 이동을 수행합니다. '+
-      'open 후 현재 snapshot의 revision/ref로만 action을 요청합니다. 임의 스크립트·CSS·비밀번호·인증번호·카드정보·최종 결제 제출은 지원하지 않습니다. '+
+      'open은 사이트 resolve가 돌려준 profileBinding을 그대로 포함하며 설정이 바뀌면 다시 검토합니다. 같은 요청은 원래 task와 requestId로 조회하고 새 설정으로 자동 재접수하지 않습니다. open 후 현재 snapshot의 revision/ref로만 action을 요청합니다. 임의 스크립트·CSS·비밀번호·인증번호·카드정보·최종 결제 제출은 지원하지 않습니다. '+
       'ready_for_payment는 실제 총액과 최종 버튼을 관찰한 상태이며 구매 완료가 아닙니다. handoff payment 후에는 사용자가 동일 병원 PC 창을 조작합니다. 휴대폰 원격 화면을 제공한다고 가정하지 마세요.',
     inputSchema:{requestId:z.string().regex(/^[A-Za-z0-9_-]{16,96}$/),task:z.unknown()},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}

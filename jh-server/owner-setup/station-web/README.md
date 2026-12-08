@@ -45,13 +45,38 @@ Naver Shopping, Coupang and Trip.com remain explicit alternatives. Given a
 selected link, resolution preserves that canonical URL and rejects conflicting
 site/category selections rather than substituting a homepage.
 
-The receiver advertises bounded profile IDs, review revisions and exact-entry
-URL digests only on its authenticated checkout heartbeat. The server exposes
-configuration separately from transport readiness and accepts a new checkout
-`open` only when a fresh report covers that exact entry. Legacy, expired or
-missing reports do not prove configuration. Previously accepted requests retain
-their durable replay result even after the report disappears. Browser execution
-still independently enforces the reviewed local profile and final-action stop.
+The receiver advertises bounded profile IDs, review revisions, canonical profile
+SHA-256 digests and exact-entry URL digests on its authenticated version-2
+checkout heartbeat. It never sends selectors, request rules or entered values.
+The server exposes configuration separately from transport readiness. Resolve
+the selected URL with `jh_station_checkout_sites`, then copy the returned
+`execution.profileBinding` unchanged into a new `open` task. The binding has
+exactly `reviewRevision` and `profileDigest`; it participates in `taskDigest`.
+The server admits the task only when the current report covers the exact entry
+and matches both fields. The PC independently checks the entire validated local
+profile before DNS or browser launch, so a receiver update while the job is
+queued cannot silently substitute different execution rules, including changes
+that retained the same revision label.
+
+Profile hashing sorts object keys recursively, preserves array order and hashes
+the canonical UTF-8 JSON. Reformatting a JSON object does not change the binding;
+changing a page, control, request rule, entry or revision does. A profile hash
+identifies installed rules, not a successful merchant visit or a new permission.
+
+Keep the original task and `requestId` when retrieving an accepted request. The
+queue checks durable replay before fresh admission, so a changed, removed or
+expired capability report does not turn a retry into new work or rewrite its
+binding. Changing the task under the same request ID remains a conflict.
+Do not automatically replace rejected work with a new action ID. A new browser
+session requires a fresh reviewed selection; an existing session retains its
+cloned profile and its normal snapshot/action/manual-handoff rules.
+
+Version-1 capability reports remain readable for health and old results, but
+new `open` admission returns `checkout_receiver_update_required` because those
+receivers cannot enforce this binding. Legacy unbound task bytes remain
+normalizable for durable receipts; the new browser refuses to execute an
+unbound `open`. Public-web tasks, existing authentication, payment handoff and
+the empty production merchant-profile list are unchanged.
 
 Example tool arguments (synthetic query):
 

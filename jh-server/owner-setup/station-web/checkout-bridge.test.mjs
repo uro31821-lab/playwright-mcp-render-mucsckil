@@ -23,11 +23,13 @@ const CHECKOUT_PATH = '/station/checkout/worker';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const ref = `r_${'a'.repeat(32)}`;
 const url = 'https://www.koreanair.com/checkout';
-const syntheticCapabilities = () => ({version: 1, profiles: [{merchantId: 'synthetic-reviewed-profile',
-  reviewRevision: 'synthetic-capability-v1', entryDigests: [checkoutEntryDigest(url)]}]});
+const syntheticBinding = () => ({reviewRevision: 'synthetic-capability-v1', profileDigest: 'a'.repeat(64)});
+const syntheticCapabilities = () => ({version: 2, profiles: [{merchantId: 'synthetic-reviewed-profile',
+  ...syntheticBinding(), entryDigests: [checkoutEntryDigest(url)]}]});
 const checkoutTask = (operation, sessionId, extra = {}) => ({kind: 'checkout', operation, sessionId,
   actionId: randomUUID(), ...extra});
-const openTask = () => checkoutTask('open', randomUUID(), {merchantId: 'synthetic-reviewed-profile', url});
+const openTask = () => checkoutTask('open', randomUUID(), {merchantId: 'synthetic-reviewed-profile', url,
+  profileBinding: syntheticBinding()});
 const compatArgs = (input, marker = STATION_CHECKOUT_MARKER) => ({actor: 'development', requester: 'assistant_management',
   purpose: 'Synthetic checkout HTTP and scope verification',
   question: 'Execute this explicit versioned Station request.\n' + marker + JSON.stringify(input)});
@@ -207,23 +209,25 @@ test('site choice is read-only, preserves the selected link and distinguishes an
 
 test('authenticated exact-entry reports gate new work while retries survive removal, expiry and legacy heartbeats', async t => {
   const f = await fixture(t), selectedUrl = 'https://www.samsung.com/sec/accessories/synthetic-item/?colour=black';
-  const capabilities = {version: 1, profiles: [{merchantId: 'samsung-kr', reviewRevision: 'synthetic-site-v1',
+  const profileBinding = {reviewRevision: 'synthetic-site-v1', profileDigest: 'b'.repeat(64)};
+  const capabilities = {version: 2, profiles: [{merchantId: 'samsung-kr', ...profileBinding,
     entryDigests: [checkoutEntryDigest(selectedUrl)]}]};
   const heartbeat = {operation: 'heartbeat', worker: f.checkoutWorker, capabilities};
   assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {authorization: 'Bearer ' + randomBytes(32).toString('hex')})).http, 401);
   await f.heartbeat(f.checkoutWorker, undefined, capabilities);
   const exact = await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl});
   assert.equal(exact.execution.status, 'configured');
+  assert.deepEqual(exact.execution.profileBinding, profileBinding);
   assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve'})).execution.status, 'entry_review_required');
   const health = await f.compat({operation: 'health'});
-  assert.deepEqual(health.checkoutProfiles.profiles, [{merchantId: 'samsung-kr', reviewRevision: 'synthetic-site-v1', entryCount: 1}]);
+  assert.deepEqual(health.checkoutProfiles.profiles, [{merchantId: 'samsung-kr', ...profileBinding, entryCount: 1}]);
   assert(!JSON.stringify(health).includes(selectedUrl));
   assert(!JSON.stringify(health).includes(capabilities.profiles[0].entryDigests[0]));
   for (const invalid of [{...capabilities, urls: [selectedUrl]}, {version: 1, profiles: [capabilities.profiles[0], capabilities.profiles[0]]}])
     assert.equal((await f.http(CHECKOUT_PATH, {...heartbeat, capabilities: invalid})).http, 400);
   assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl})).execution.status, 'configured');
   assert.equal((await f.http(WORKER_PATH, {...heartbeat, worker: f.publicWorker})).http, 400);
-  const input = {...openTask(), merchantId: 'samsung-kr', url: selectedUrl}, requestId = randomUUID();
+  const input = {...openTask(), merchantId: 'samsung-kr', url: selectedUrl, profileBinding}, requestId = randomUUID();
   const submit = task => f.call('jh_station_checkout_prepare', {requestId, task});
   assert.equal((await f.submit({...input, url: selectedUrl.replace('black', 'white')})).status, 'checkout_navigation_blocked');
   assert.equal((await f.claim()).status, 'idle');
@@ -245,6 +249,51 @@ test('authenticated exact-entry reports gate new work while retries survive remo
   assert.equal((await f.compat({operation: 'health'})).checkoutProfiles.status, 'unavailable');
   assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl})).execution.status, 'capabilities_unavailable');
   assert.equal((await submit(input)).jobId, queued.jobId);
+});
+
+test('new opens bind the reported profile while accepted requests retain their original binding', async t => {
+  const f = await fixture(t), input = openTask(), requestId = randomUUID();
+  const submit = task => f.compat({operation: 'submit', requestId, task});
+  await f.heartbeat();
+  const {profileBinding, ...unbound} = input;
+  assert.equal((await submit(unbound)).status, 'checkout_profile_review_required');
+  for (const changed of [{...profileBinding, reviewRevision: 'another-review'},
+    {...profileBinding, profileDigest: 'b'.repeat(64)}])
+    assert.equal((await submit({...input, profileBinding: changed})).status, 'checkout_profile_changed');
+  assert.equal((await f.claim()).status, 'idle', 'rejection does not reserve the session, action or request');
+  const accepted = await submit(input);
+  assert.equal(accepted.status, 'queued');
+  const replacement = {reviewRevision: 'replacement-review', profileDigest: 'c'.repeat(64)};
+  const updated = syntheticCapabilities(); Object.assign(updated.profiles[0], replacement);
+  await f.heartbeat(f.checkoutWorker, undefined, updated);
+  assert.equal((await submit(input)).jobId, accepted.jobId, 'same accepted task is never rebound to the latest report');
+  assert.equal((await submit({...input, profileBinding: replacement})).status, 'request_conflict');
+  assert.equal((await f.submit({...input, sessionId: randomUUID(), actionId: randomUUID()})).status, 'checkout_profile_changed');
+  assert.equal((await f.submit(input)).status, 'checkout_action_already_used');
+  const claimed = await f.claim();
+  assert.equal(claimed.jobId, accepted.jobId);
+  assert.deepEqual(claimed.task, input, 'the worker receives the original binding and independently rejects profile drift');
+  assert.equal(claimed.taskDigest, accepted.taskDigest);
+});
+
+test('legacy capability reports remain readable but cannot admit new checkout work', async t => {
+  const f = await fixture(t), input = openTask(), capabilities = syntheticCapabilities();
+  const {profileDigest, ...legacyProfile} = capabilities.profiles[0];
+  const legacy = {version: 1, profiles: [legacyProfile]};
+  assert.equal((await f.heartbeat(f.checkoutWorker, undefined, legacy)).status, 'ready');
+  const health = await f.compat({operation: 'health'});
+  assert.equal(health.status, 'ready');
+  assert.deepEqual(health.checkoutProfiles.profiles, [{merchantId: input.merchantId,
+    reviewRevision: input.profileBinding.reviewRevision, entryCount: 1}]);
+  assert.equal((await f.submit(input)).status, 'checkout_receiver_update_required');
+  assert.equal((await f.claim()).status, 'idle');
+  await f.heartbeat(f.checkoutWorker, undefined, capabilities);
+  const requestId = randomUUID();
+  const accepted = await f.compat({operation: 'submit', requestId, task: input});
+  assert.equal(accepted.status, 'queued');
+  await f.heartbeat(f.checkoutWorker, undefined, legacy);
+  assert.equal((await f.compat({operation: 'submit', requestId, task: input})).jobId, accepted.jobId);
+  assert.deepEqual((await f.claim()).task.profileBinding, input.profileBinding);
 });
 
 test('MCP and compat require ordinary owner grant and host conversation; health gates dispatch separately', async t => {

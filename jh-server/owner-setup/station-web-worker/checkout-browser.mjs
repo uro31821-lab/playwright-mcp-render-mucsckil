@@ -7,6 +7,7 @@ import {gunzipSync, inflateSync, brotliDecompressSync} from 'node:zlib';
 import {setTimeout as pause} from 'node:timers/promises';
 import {isPublicIPv4} from './browser.mjs';
 import {allowedEntryUrl, normalizeCheckoutTask, validateSnapshotAction, safeFields, safeReasons} from '../station-checkout/contract.mjs';
+import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
 
 // A merchant profile is trusted LOCAL deployment material. It is never taken
 // from a task, page, snapshot, model-generated selector, or tool argument.
@@ -440,7 +441,10 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
   }
   async function open(task, signal) {
     const profile = catalog.find(profile => profile.id === task.merchantId);
-    if (!profile) return issue(task, null, 'checkout_profile_review_required');
+    if (!profile || !task.profileBinding) return issue(task, null, 'checkout_profile_review_required');
+    const profileBinding = checkoutProfileBinding(profile);
+    if (!profileBinding || task.profileBinding.reviewRevision !== profileBinding.reviewRevision ||
+        task.profileBinding.profileDigest !== profileBinding.profileDigest) return issue(task, null, 'checkout_profile_changed');
     if (task.url !== profile.startUrl && !profile.entryUrls?.includes(task.url)) return issue(task, null, 'checkout_navigation_blocked');
     if (sessions.has(task.sessionId) || [...sessions.values()].some(session => session.profile.id === profile.id)) return issue(task, null, 'checkout_action_in_progress');
     privateDirectory(userDataRoot);

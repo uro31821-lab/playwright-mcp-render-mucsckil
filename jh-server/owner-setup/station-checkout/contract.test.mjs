@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {
-  ADAPTER, allowedEntryUrl, normalizeTask, normalizeCheckoutTask, normalizeCheckoutResult,
+  ADAPTER, allowedEntryUrl, normalizeTask, normalizeCheckoutTask, normalizeCheckoutResult, normalizeProfileBinding,
   taskDigest, workerInfo, validResult, normalizeReceipt, validateSnapshotAction,
   createSessionRecord, canRunTask, reserveAction, markActionDispatched, finishAction,
   rejectReservedAction, recoverInterruptedAction,
@@ -29,6 +29,27 @@ test('checkout is a distinct task/adapter; public search/read policy remains clo
   assert.equal(publicUrl('https://www.koreanair.com/checkout'), null);
   assert.equal(publicTask({kind: 'read', urls: ['https://www.koreanair.com/checkout']}), null);
   assert.equal(normalizeTask({kind: 'read', urls: ['https://www.example.com/']}), null);
+});
+
+test('open binds an exact reviewed profile without rewriting historical unbound task digests', () => {
+  assert.equal(taskDigest(open), 'a6991e741a4098d27d2a8f33305499fe0ffc09d69ac23ab505b3013b6de92d13');
+  const binding = {reviewRevision: 'synthetic-reviewed-v1', profileDigest: 'a'.repeat(64)};
+  const pinned = {...open, profileBinding: binding}, normalized = normalizeTask(pinned);
+  assert.deepEqual(normalizeProfileBinding(binding), binding);
+  assert.deepEqual(normalized, pinned); assert.notEqual(normalized.profileBinding, binding);
+  assert.notEqual(taskDigest(pinned), taskDigest(open));
+  assert.equal(taskDigest({...open, profileBinding: {profileDigest: binding.profileDigest, reviewRevision: binding.reviewRevision}}), taskDigest(pinned));
+  for (const change of [{reviewRevision: 'synthetic-reviewed-v2'}, {profileDigest: 'b'.repeat(64)}])
+    assert.notEqual(taskDigest({...pinned, profileBinding: {...binding, ...change}}), taskDigest(pinned));
+  for (const invalid of [null, undefined, [], {}, binding.reviewRevision,
+    {...binding, reviewRevision: ''}, {...binding, reviewRevision: ' padded '}, {...binding, reviewRevision: 'x'.repeat(161)},
+    {...binding, reviewRevision: 'bad\nrevision'}, {...binding, profileDigest: 'A'.repeat(64)}, {...binding, profileDigest: 'a'.repeat(63)},
+    {...binding, profileDigest: null}, {...binding, selector: '#unreviewed'}]) {
+    assert.equal(normalizeProfileBinding(invalid), null);
+    assert.equal(normalizeTask({...open, profileBinding: invalid}), null);
+  }
+  for (const operation of ['snapshot', 'action', 'resume', 'handoff', 'close'])
+    assert.equal(normalizeTask(task(operation, {profileBinding: binding})), null);
 });
 
 test('task input accepts only typed observed controls and contains no secret/final-submit escape hatch', () => {
@@ -143,6 +164,11 @@ test('leased worker receipts bind the exact task, session, action, worker and bo
     {execution: {...result.execution, finishedAt: 250000}}]) assert.equal(validResult({...result, ...change}, job, worker), null);
   assert.equal(workerInfo({...worker, adapter: 'playwright-public-web-v1'}), null);
   assert.equal(validResult(result, {...job, taskDigest: '0'.repeat(64)}, worker), null);
+  const bound = {...open, profileBinding: {reviewRevision: 'reviewed-v1', profileDigest: 'a'.repeat(64)}};
+  const boundJob = {...job, task: bound, taskDigest: taskDigest(bound)};
+  assert.ok(validResult(result, boundJob, worker));
+  assert.equal(validResult(result, {...boundJob, task: {...bound,
+    profileBinding: {...bound.profileBinding, profileDigest: 'b'.repeat(64)}}}, worker), null);
   const action = task('action', {revision: 1, ref, action: 'click'});
   assert.equal(validResult({...result, actionId: action.actionId}, {...job, task: action, taskDigest: taskDigest(action)}, worker), null);
   assert.equal(validResult({...result, state: 'closed'}, job, worker), null);

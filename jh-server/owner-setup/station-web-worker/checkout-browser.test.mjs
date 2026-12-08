@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
+import {existsSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import test from 'node:test';
 import {createCheckoutBrowser, validateCheckoutProfile} from './checkout-browser.mjs';
 import * as checkoutContract from '../station-checkout/contract.mjs';
 import {normalizeCheckoutResult} from '../station-checkout/contract.mjs';
+import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
 import {openStationQueue} from '../station-web/queue.mjs';
 
 const origin = 'https://merchant.example';
@@ -49,14 +50,15 @@ function selectedProductProfile() {
   p.network.push(rule('product', path, 'read', {query}));
   return p;
 }
-const task = (sessionId, operation, extra = {}) => ({kind: 'checkout', operation, sessionId, actionId: randomUUID(), ...extra});
+const task = (sessionId, operation, extra = {}) => ({kind: 'checkout', operation, sessionId, actionId: randomUUID(),
+  ...(operation === 'open' ? {profileBinding: checkoutProfileBinding(profile())} : {}), ...extra});
 const action = (snapshot, label, value) => {
   const control = snapshot.controls.find(control => control.label === label);
   assert.ok(control, 'snapshot has the reviewed control: ' + label);
   return task(snapshot.sessionId, 'action', {revision: snapshot.revision, ref: control.ref, action: control.action,
     ...(['fill', 'select'].includes(control.action) ? {value} : {})});
 };
-const directory = t => {const path = mkdtempSync(join(tmpdir(), 'jh-checkout-')); t.after(() => rmSync(path, {recursive: true, force: true})); return path;};
+const directory = t => {const path = realpathSync(mkdtempSync(join(tmpdir(), 'jh-checkout-'))); t.after(() => rmSync(path, {recursive: true, force: true})); return path;};
 
 test('checkout profiles require exact reviewed pages, safe fields and disjoint final request rules', () => {
   assert.ok(validateCheckoutProfile(profile()));
@@ -129,7 +131,7 @@ test('entry selection rejects unlisted product, query and page changes before DN
     selectedProductUrl.replace('merchant.example', 'other.example'),
     origin + '/checkout', origin + '/review',
   ]) {
-    const result = await browser.execute(task(randomUUID(), 'open', {merchantId: p.id, url}));
+    const result = await browser.execute(task(randomUUID(), 'open', {merchantId: p.id, url, profileBinding: checkoutProfileBinding(p)}));
     assert.equal(result.state, 'needs_user', url);
     assert.equal(result.reason, 'checkout_navigation_blocked', url);
     assert.equal(result.revision, 0); assert.equal(result.url, '');
@@ -143,6 +145,63 @@ test('missing merchant profile returns review-required without launching a brows
   assert.equal(out.state, 'needs_user'); assert.equal(out.reason, 'checkout_profile_review_required');
   assert.equal(out.url, ''); assert.equal(out.revision, 0); assert.equal(launched, 0);
   assert.ok(normalizeCheckoutResult(out));
+});
+
+test('unbound or changed profile opens stop before DNS, broker requests or a persistent browser', async t => {
+  const p = profile(), binding = checkoutProfileBinding(p);
+  let resolved = 0, requested = 0, launched = 0;
+  const browser = createCheckoutBrowser({userDataRoot: directory(t), profiles: [p],
+    chromium: {launchPersistentContext: async () => {launched++; assert.fail('profile must match before browser launch');}},
+    lookup: async () => {resolved++; assert.fail('profile must match before DNS');},
+    request: () => {requested++; assert.fail('profile must match before network work');}});
+  t.after(() => browser.close());
+  for (const [profileBinding, reason] of [[null, 'checkout_profile_review_required'],
+    [{...binding, reviewRevision: 'different-review'}, 'checkout_profile_changed'],
+    [{...binding, profileDigest: '0'.repeat(64)}, 'checkout_profile_changed']]) {
+    const input = task(randomUUID(), 'open', {merchantId: p.id, url: p.startUrl, profileBinding});
+    if (profileBinding === null) delete input.profileBinding;
+    const result = await browser.execute(input);
+    assert.equal(result.state, 'needs_user'); assert.equal(result.reason, reason);
+    assert.equal(result.revision, 0); assert.equal(result.url, ''); assert.deepEqual(result.controls, []);
+    assert.ok(normalizeCheckoutResult(result));
+  }
+  assert.equal(resolved, 0); assert.equal(requested, 0); assert.equal(launched, 0);
+});
+
+test('a durable queued open cannot run a replacement profile even when its merchant, entry and review label are unchanged', async t => {
+  for (const change of ['revision', 'same-revision-content']) {
+    const approved = profile(), replacement = profile(), sessionId = randomUUID();
+    if (change === 'revision') replacement.reviewRevision = 'synthetic-reviewed-fixture-v2';
+    else replacement.pages[0].controls[0].label = 'Changed reviewed label';
+    assert.ok(validateCheckoutProfile(replacement));
+    const queueDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'jh-checkout-profile-binding-')));
+    const config = {stateDir: queueDirectory, accountDigest: 'c'.repeat(64)}, key = Buffer.alloc(32, 9);
+    const options = {protocol: checkoutContract, queueKind: 'checkout'};
+    const workerHash = 'a'.repeat(64), owner = JSON.stringify(['synthetic-owner', change]);
+    const worker = {workerId: randomUUID(), hostname: 'SYNTHETIC-CHECKOUT-PC', adapter: checkoutContract.ADAPTER};
+    let queue = openStationQueue(config, key, options);
+    queue.heartbeat(workerHash, worker);
+    const input = task(sessionId, 'open', {merchantId: approved.id, url: approved.startUrl, profileBinding: checkoutProfileBinding(approved)});
+    const enqueued = queue.enqueue(owner, randomUUID(), input, workerHash, worker.hostname);
+    assert.equal(enqueued.status, 'queued'); queue.close();
+    queue = openStationQueue(config, key, options);
+    t.after(() => {queue.close(); rmSync(queueDirectory, {recursive: true, force: true});});
+    queue.heartbeat(workerHash, worker);
+    const claimed = queue.claim(workerHash, worker);
+    assert.deepEqual(claimed.task.profileBinding, input.profileBinding);
+    assert.equal(claimed.taskDigest, enqueued.taskDigest);
+    const browser = createCheckoutBrowser({userDataRoot: directory(t), profiles: [replacement],
+      chromium: {launchPersistentContext: async () => assert.fail('a queued old profile must not launch the replacement')},
+      lookup: async () => assert.fail('a queued old profile must not resolve a host'),
+      request: () => assert.fail('a queued old profile must not send any request')});
+    t.after(() => browser.close());
+    const startedAt = Date.now(), result = await browser.execute(claimed.task);
+    assert.equal(result.state, 'needs_user'); assert.equal(result.reason, 'checkout_profile_changed');
+    const receipt = {jobId: claimed.jobId, lease: claimed.lease, taskDigest: claimed.taskDigest,
+      outcome: 'needs_user', reason: result.reason, result: {...result, execution: {...worker, startedAt, finishedAt: Date.now()}}};
+    assert.equal(queue.complete(receipt, workerHash, worker).status, 'needs_user');
+    assert.equal(queue.status(owner, enqueued.jobId).result.reason, 'checkout_profile_changed');
+  }
 });
 
 test('mixed public/private DNS is rejected before the persistent context launches', async t => {
@@ -238,12 +297,12 @@ test('actual browser opens the exact selected product entry without replacing it
   const p = selectedProductProfile(), f = await liveBrowser(t, [p]);
   for (const url of [selectedProductUrl.replace('synthetic-001', 'synthetic-002'),
     selectedProductUrl.replace('black', 'white'), origin + '/checkout']) {
-    const blocked = await f.engine.execute(task(randomUUID(), 'open', {merchantId: p.id, url}));
+    const blocked = await f.engine.execute(task(randomUUID(), 'open', {merchantId: p.id, url, profileBinding: checkoutProfileBinding(p)}));
     assert.equal(blocked.reason, 'checkout_navigation_blocked');
   }
   assert.equal(f.launched.length, 0); assert.deepEqual(f.state.seen, []);
   const sessionId = randomUUID();
-  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: selectedProductUrl}));
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: selectedProductUrl, profileBinding: checkoutProfileBinding(p)}));
   assert.equal(result.state, 'ready', JSON.stringify(result)); assert.ok(normalizeCheckoutResult(result));
   const page = f.contexts[0].pages()[0];
   assert.equal(page.url(), selectedProductUrl, 'the selected product and option query remain in the actual browser');
@@ -257,9 +316,11 @@ test('actual browser opens the exact selected product entry without replacing it
 });
 
 test('actual persistent browser prepares search→selection→details→review; only local human handoff can pay', live, async t => {
-  const f = await liveBrowser(t), sessionId = randomUUID();
+  const p = profile(), f = await liveBrowser(t, [p]), sessionId = randomUUID();
   let result = await f.engine.execute(task(sessionId, 'open', {merchantId: 'synthetic-merchant', url: origin + '/'}));
   assert.equal(result.state, 'ready'); assert.ok(normalizeCheckoutResult(result));
+  // Later actions retain the profile clone accepted by this bound open.
+  p.reviewRevision = 'caller-mutated-after-open'; p.pages[0].controls.length = 0;
   assert.equal(f.launched.length, 1); assert.equal(f.launched[0].options.headless, false);
   assert.equal(f.launched[0].options.serviceWorkers, 'block'); assert.equal(f.launched[0].options.acceptDownloads, false);
   assert.match(f.launched[0].path, /[a-f0-9]{64}$/u);
@@ -328,7 +389,7 @@ test('actual browser and durable queue re-review changed totals before a new pay
     assert.equal(queue.status(binding, claimed.jobId).result.revision, output.revision);
     return output;
   }
-  let current = await execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl}));
+  let current = await execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
   assert.equal(current.state, 'ready_for_payment', JSON.stringify(current));
   assert.equal(current.summary.amount, 240000);
   const page = f.contexts[0].pages()[0], oldRevision = current.revision;
@@ -353,7 +414,7 @@ test('actual browser and durable queue re-review changed totals before a new pay
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {
   const auth = profile(); auth.id = 'synthetic-auth'; auth.entryUrls = [origin + '/login'];
   const f = await liveBrowser(t, [auth]), sessionId = randomUUID();
-  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.entryUrls[0]}));
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.entryUrls[0], profileBinding: checkoutProfileBinding(auth)}));
   assert.equal(result.state, 'needs_user'); assert.equal(result.reason, 'checkout_authentication_required');
   assert.deepEqual(result.controls, []); assert.ok(normalizeCheckoutResult(result));
   result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'authentication'}));
@@ -380,7 +441,7 @@ test('manual authentication cannot render an unreviewed response or follow an un
   ]) await t.test(String(response.status) + ':' + (response.location ?? 'unreviewed-document'), async child => {
     const auth = profile(); auth.id = 'synthetic-auth'; auth.startUrl = origin + '/login';
     const f = await liveBrowser(child, [auth], {authenticationResponse: response}), sessionId = randomUUID();
-    let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.startUrl}));
+    let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.startUrl, profileBinding: checkoutProfileBinding(auth)}));
     assert.equal(result.reason, 'checkout_authentication_required');
     result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'authentication'}));
     const page = f.contexts[0].pages()[0];
@@ -404,7 +465,7 @@ test('manual authentication cannot render an unreviewed response or follow an un
 test('actual browser rejects changed live controls and unreviewed write side effects', live, async t => {
   const p = profile(); p.startUrl = origin + '/checkout';
   const f = await liveBrowser(t, [p]), sessionId = randomUUID();
-  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl}));
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
   const page = f.contexts[0].pages()[0], request = action(result, 'Guest name', 'SHOULD NOT BE FILLED');
   await page.locator('#guest').evaluate(node => {node.type = 'password';});
   result = await f.engine.execute(request);
