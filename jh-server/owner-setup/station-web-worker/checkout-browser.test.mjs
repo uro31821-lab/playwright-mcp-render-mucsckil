@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {EventEmitter, once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, isAbsolute, join} from 'node:path';
 import test from 'node:test';
 import {createCheckoutBrowser, validateCheckoutProfile, PHONE_FRAME_MAX_AGE_MS} from './checkout-browser.mjs';
 import * as checkoutContract from '../station-checkout/contract.mjs';
 import {normalizeCheckoutResult} from '../station-checkout/contract.mjs';
 import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
 import {openStationQueue} from '../station-web/queue.mjs';
-import {normalizePhoneResult, PHONE_COMMAND_MS} from '../station-web/phone-contract.mjs';
+import {normalizePhoneResult, PHONE_COMMAND_MS, MAX_FRAME_BYTES} from '../station-web/phone-contract.mjs';
 import {createStationPhone} from '../station-web/phone-broker.mjs';
 import {createPhoneHttp} from '../station-web/phone-http.mjs';
 import {validateOwnerConfiguration, EXPECTED_ORIGIN, EXPECTED_CATALOG} from '../deployment/owner-config.mjs';
@@ -493,11 +493,55 @@ test('actual phone frames reject stale content and replay; only a current human 
 
 test('reviewed card fields stay private to phone payment while password and OTP challenges still block model preparation', live, async t => {
   const p = profile(); p.startUrl = origin + '/review';
-  const diagnostics = [];
+  const diagnostics = [], captures = []; let captureCount = 0, reported = false;
   const f = await liveBrowser(t, [p], {}, {onPhoneDiagnostic: stage => diagnostics.push(stage)}), sessionId = randomUUID();
-  const frameReason = reply => (reply.reason ?? reply.status) + '; stale stage=' + (diagnostics.at(-1) ?? 'none');
+  const frameReason = reply => {
+    const stage = diagnostics.at(-1) ?? 'none', directory = process.env.JH_STATION_PHONE_DIAGNOSTICS_DIR;
+    // This single synthetic-merchant fixture may retain two failed-comparison
+    // images for CI diagnosis. No production engine or client stores a frame.
+    if (reply.status !== 'frame' && !reported && isAbsolute(directory ?? '') && captures.length === 2 &&
+        captures.every(item => item.bytes.length <= MAX_FRAME_BYTES)) {
+      reported = true;
+      const [expected, observed] = captures;
+      const segments = bytes => {
+        const rows = []; let at = 2;
+        if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8) return rows;
+        while (rows.length < 64 && at + 4 <= bytes.length && bytes[at] === 0xff) {
+          const marker = bytes[at + 1], size = bytes.readUInt16BE(at + 2) + 2;
+          if (size < 4 || at + size > bytes.length) break;
+          const end = marker === 0xda ? bytes.length : at + size;
+          rows.push({marker, start: at, end}); at = end;
+        }
+        return rows;
+      };
+      const a = segments(expected.bytes), b = segments(observed.bytes);
+      const comparison = {fixture: 'synthetic-card-review', realAccount: false, stage,
+        expected: {capture: expected.index, bytes: expected.bytes.length},
+        observed: {capture: observed.index, bytes: observed.bytes.length}, bytesEqual: expected.bytes.equals(observed.bytes),
+        segmentCountEqual: a.length === b.length, segments: a.map((part, index) => ({marker: part.marker,
+          expectedBytes: part.end - part.start, observedBytes: b[index] ? b[index].end - b[index].start : null,
+          equal: !!b[index] && part.marker === b[index].marker &&
+            expected.bytes.subarray(part.start, part.end).equals(observed.bytes.subarray(b[index].start, b[index].end))}))};
+      try {
+        mkdirSync(directory, {recursive: true, mode: 0o700});
+        writeFileSync(join(directory, 'synthetic-card-expected.jpg'), expected.bytes, {flag: 'wx', mode: 0o600});
+        writeFileSync(join(directory, 'synthetic-card-observed.jpg'), observed.bytes, {flag: 'wx', mode: 0o600});
+        writeFileSync(join(directory, 'synthetic-card-comparison.json'), JSON.stringify(comparison, null, 2) + '\n', {flag: 'wx', mode: 0o600});
+        t.diagnostic('Synthetic card comparison: ' + JSON.stringify(comparison));
+      } catch {t.diagnostic('Synthetic card comparison artifact unavailable');}
+    }
+    return (reply.reason ?? reply.status) + '; stale stage=' + stage;
+  };
   let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
   const page = f.contexts[0].pages()[0];
+  const screenshot = page.screenshot.bind(page);
+  page.screenshot = async options => {
+    const bytes = await screenshot(options);
+    captures.push({index: ++captureCount, bytes: Buffer.from(bytes)});
+    if (captures.length > 2) captures.shift().bytes.fill(0);
+    return bytes;
+  };
+  t.after(() => {page.screenshot = screenshot; for (const capture of captures) capture.bytes.fill(0);});
   await page.locator('#pay').evaluate(node => node.insertAdjacentHTML('beforebegin',
     '<label>Card number <input id="card-number" autocomplete="cc-number"></label>'));
   result = await f.engine.execute(task(sessionId, 'snapshot'));

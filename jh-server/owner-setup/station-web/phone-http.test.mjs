@@ -297,15 +297,33 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   t.after(() => browser.close());
   const context = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   let dropActionResponse = true;
+  let stage = 'setup';
+  const events = [], authExchanges = [];
+  const safe = value => String(value ?? '').replace(/https?:\/\/[^\s"'<>]+/gu, value => {
+    try {const url=new URL(value); return url.origin+url.pathname;} catch {return '[url]';}
+  }).replace(/data:[^\s"'<>]+/gu,'[data]').replace(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+/gu,'[token]')
+    .replace(/[a-f0-9]{64}/gu,'[id]').slice(0,400);
+  const requestPath = raw => {const url=new URL(raw); return ['http:','https:'].includes(url.protocol)?url.pathname.slice(0,160):url.protocol;};
+  const trace = (kind,value) => {events.push({stage,kind,...value}); if(events.length>32)events.shift();};
   // All navigation stays in intercepted synthetic HTTPS/loopback. The only
   // owner token is signed by the existing synthetic test certificate.
   await context.route('**/*',async route => {
     const url = new URL(route.request().url());
+    try {
     if (url.origin===f.config.serverOrigin) {
       const request = route.request(), headers = {...await request.allHeaders()};
+      trace('forward',{path:url.pathname,method:request.method()});
       delete headers.host; delete headers['content-length'];
       const response = await fetch(f.base+url.pathname+url.search,{method:request.method(),headers,
         ...(request.postDataBuffer()?{body:request.postDataBuffer()}:{}),redirect:'manual'});
+      trace('upstream',{path:url.pathname,status:response.status});
+      if (url.pathname===PHONE_PATH+'/auth') {
+        authExchanges.push({status:response.status,origin:headers.origin,site:headers['sec-fetch-site'],
+          mode:headers['sec-fetch-mode'],refererPresent:headers.referer!==undefined,
+          navigation:request.isNavigationRequest(),cookiePresent:!!headers.cookie,
+          setCookiePresent:response.headers.has('set-cookie')});
+        if(authExchanges.length>4)authExchanges.shift();
+      }
       if (url.pathname===PHONE_PATH+'/action' && dropActionResponse) {
         dropActionResponse = false; await response.body?.cancel(); await route.abort('failed'); return;
       }
@@ -313,6 +331,10 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
     } else if (url.origin==='https://accounts.google.com') {
       await route.fulfill({contentType:'application/javascript',body:'/* synthetic identity widget only */'});
     } else await route.abort();
+    } catch(error) {
+      trace('route-error',{path:url.pathname,error:safe(error.message)});
+      await route.abort('failed').catch(() => {});
+    }
   });
   const sample = await context.newPage();
   await sample.setViewportSize({width:640,height:480});
@@ -321,8 +343,13 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   await sample.close();
   f.setView({status:'ready',job:{jobId,status:'completed',result:snapshot({title:'<img src=x onerror=alert(1)>'})}});
   const page = await context.newPage(), pageErrors = [];
-  page.on('pageerror',error => pageErrors.push(error.message));
-  page.on('dialog',dialog => {pageErrors.push('unexpected dialog: '+dialog.message()); void dialog.dismiss();});
+  page.on('pageerror',error => {pageErrors.push(safe(error.message)); trace('pageerror',{error:safe(error.message)});});
+  page.on('console',message => {if(['error','warning'].includes(message.type()))trace('console',{type:message.type(),text:safe(message.text())});});
+  page.on('requestfailed',request => trace('requestfailed',{path:requestPath(request.url()),error:safe(request.failure()?.errorText)}));
+  page.on('response',response => trace('browser-response',{path:requestPath(response.url()),status:response.status()}));
+  page.on('dialog',dialog => {pageErrors.push('unexpected dialog: '+safe(dialog.message())); void dialog.dismiss();});
+  try {
+  stage = 'native-owner-rejection';
   // Preserve strict rejection of no-referrer native POSTs. This is the real
   // browser behavior that a manually supplied Origin in HTTP tests cannot cover.
   await page.goto(f.config.serverOrigin+PHONE_PATH+'?id='+id);
@@ -339,25 +366,34 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert.equal(nativeResponse.request().isNavigationRequest(),true);
   assert.equal(f.calls.verify.length,0,'native null-Origin request is rejected before owner verification');
   await page.waitForURL(f.config.serverOrigin+PHONE_PATH+'/auth');
+  stage = 'owner-fetch';
   await page.goto(f.config.serverOrigin+PHONE_PATH+'?id='+id);
   const challengeCookie = (await context.cookies(f.config.serverOrigin)).find(cookie => cookie.name==='__Host-jh-station-phone');
   assert(challengeCookie?.secure && challengeCookie.httpOnly);
   const nonce = await page.locator('#g_id_onload').getAttribute('data-nonce');
   await page.evaluate(token => window.jhPhoneIdentity({credential:token}),f.proof({nonce}));
-  const [authResponse] = await Promise.all([page.waitForResponse(response => response.url().endsWith('/auth')),
-    page.getByRole('button',{name:'소유자 확인하고 작업 열기'}).click()]);
-  assert.equal(authResponse.status(),303,'owner fetch receives the cookie-rotating redirect');
-  const authHeaders = await authResponse.request().allHeaders();
-  assert.equal(authHeaders.origin,f.config.serverOrigin);
-  assert.equal(authHeaders['sec-fetch-site'],'same-origin');
-  assert.equal(authHeaders['sec-fetch-mode'],'cors');
-  assert.equal(authHeaders.referer,undefined,'no-referrer is retained');
-  assert.equal(authResponse.request().isNavigationRequest(),false);
-  await page.locator('#phone-app').waitFor();
+  await page.getByRole('button',{name:'소유자 확인하고 작업 열기'}).click();
+  // A manual redirect can become an opaque response without a Playwright
+  // response event for its 303. Observe the real HTTP reply in the relay and
+  // require the browser to apply the cookie and open the authenticated page.
+  await page.waitForFunction(() => !!document.getElementById('phone-app') ||
+    document.getElementById('owner-reopen')?.hidden===false);
+  assert.equal(await page.locator('#phone-app').count(),1,'owner submission opens the authenticated page');
+  assert.equal(authExchanges.length,2,'one rejected native request and one owner fetch');
+  const ownerFetch = authExchanges.at(-1);
+  assert.equal(ownerFetch.status,303,'the real owner endpoint returns the cookie-rotating redirect');
+  assert.equal(ownerFetch.origin,f.config.serverOrigin);
+  assert.equal(ownerFetch.site,'same-origin');
+  assert.equal(ownerFetch.mode,'cors');
+  assert.equal(ownerFetch.refererPresent,false,'no-referrer is retained');
+  assert.equal(ownerFetch.navigation,false);
+  assert.equal(ownerFetch.cookiePresent,true);
+  assert.equal(ownerFetch.setCookiePresent,true);
   const sessionCookie = (await context.cookies(f.config.serverOrigin)).find(cookie => cookie.name==='__Host-jh-station-phone');
   assert(sessionCookie?.secure && sessionCookie.httpOnly);
   assert.notEqual(sessionCookie.value,challengeCookie.value,'the browser applies the rotated owner cookie');
   assert.equal(f.calls.verify.length,1);
+  stage = 'structured-controls';
   await page.getByText('<img src=x onerror=alert(1)>',{exact:true}).waitFor();
   assert.equal(await page.locator('img:not(#screen)').count(),0);
   assert.equal(await page.getByLabel('규격').evaluate(element => element.selectedIndex),0);
@@ -374,6 +410,7 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert.equal(await page.getByLabel('규격').evaluate(element => element.selectedIndex),0);
   assert.equal(await page.getByRole('button',{name:'규격 적용'}).isDisabled(),true);
   assert(await page.getByRole('button',{name:'선택을 마치고 대화에서 계속'}).isVisible());
+  stage = 'private-frame';
   f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()}});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.getByRole('button',{name:'화면 보기·새로 보기'}).click();
@@ -383,6 +420,7 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   await page.waitForFunction(() => !document.getElementById('send-text').disabled);
   const click = f.calls.act.find(call => call.input.action.kind==='click').input.action;
   assert(Math.abs(click.x-160)<=2 && Math.abs(click.y-120)<=2,'touch uses current frame dimensions');
+  stage = 'private-text';
   const privateText = 'SYNTHETIC_PRIVATE_OTP_742901';
   await page.getByLabel('선택한 입력칸에 보낼 내용').fill(privateText);
   await page.getByRole('button',{name:'입력 보내기'}).click();
@@ -390,6 +428,7 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert.equal(await page.getByLabel('선택한 입력칸에 보낼 내용').inputValue(),'');
   assert(!await page.locator('body').innerText().then(value => value.includes(privateText)));
   assert.equal(f.calls.act.at(-1).input.action.text,privateText);
+  stage = 'working-payment-boundaries';
   f.setView({status:'working',job:{jobId,status:'claimed',result:manualSnapshot()},pending:{status:'claimed',commandId:randomUUID()}});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.waitForFunction(() => document.getElementById('send-text').disabled);
@@ -414,4 +453,13 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert.equal(await page.locator('#resume').isVisible(),false);
   assert.equal(await page.locator('#screen').isVisible(),false);
   assert.deepEqual(pageErrors,[]);
+  } catch(error) {
+    const screen = await page.evaluate(() => ({path:location.pathname,readyState:document.readyState,
+      hasApp:!!document.getElementById('phone-app'),hasOwnerForm:!!document.getElementById('owner-form'),
+      ownerDisabled:document.getElementById('owner-submit')?.disabled,
+      ownerMessage:document.getElementById('identity-status')?.textContent,
+      frameVisible:document.getElementById('screen')?.hidden===false,
+      frameLoaded:(document.getElementById('screen')?.naturalWidth??0)>0})).catch(() => ({unavailable:true}));
+    throw new Error('Synthetic mobile UI failure: '+JSON.stringify({stage,authExchanges,events,screen}),{cause:error});
+  }
 });
