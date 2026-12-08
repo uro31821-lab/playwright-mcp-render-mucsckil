@@ -103,6 +103,13 @@ test('analysis and generation flags independently gate real MCP previews and dis
       const mcp = await connectMcp(sub, {env, service});
       const listed = await mcp.client.listTools();
       assert.deepEqual(listed.tools.map(x => x.name), ['existing_owner_status', ...TOOL_NAMES]);
+      for (const tool of listed.tools.filter(x => TOOL_NAMES.includes(x.name))) {
+        assert.deepEqual(tool.annotations, {
+          readOnlyHint: tool.name === 'jh_gemini_media_result', destructiveHint: false,
+          openWorldHint: ['jh_gemini_media_submit', 'jh_gemini_media_status'].includes(tool.name),
+          idempotentHint: tool.name !== 'jh_gemini_media_preview'
+        }, tool.name + ' must advertise its complete behavior, including local writes');
+      }
       const status = await mcp.value('jh_gemini_media_status');
       assert.equal(status.features.analysis.enabled, analysis);
       assert.equal(status.features.generation.enabled, generation);
@@ -146,7 +153,7 @@ test('enabled but unconnected account stays blocked through MCP; no provider req
 });
 
 test('mock REST response crosses real provider, encrypted store and MCP as a valid MP4 resource once', async t => {
-  const {store} = fixture(t);
+  const {store, directory} = fixture(t);
   const bytes = Buffer.concat([Buffer.from([0, 0, 0, 20]), Buffer.from('ftypmp42'), Buffer.from('offline synthetic video')]);
   let calls = 0;
   const provider = createGeminiClient({apiKey: MOCK_KEY, fetchImpl: async (url, options) => {
@@ -174,6 +181,7 @@ test('mock REST response crosses real provider, encrypted store and MCP as a val
   const queued = await mcp.value('jh_gemini_media_submit', {request: input, quoteId: preview.quoteId});
   assert.equal(queued.state, 'QUEUED');
   await service.drain();
+  const storedBytes = readFileSync(path.join(directory, 'life.sqlite'));
   const output = await mcp.call('jh_gemini_media_result', {requestId: input.requestId});
   assert.notEqual(output.isError, true);
   const job = JSON.parse(output.content[0].text);
@@ -188,12 +196,62 @@ test('mock REST response crosses real provider, encrypted store and MCP as a val
   assert.equal(embedded.resource.uri, 'jh-gemini-media://output/' + input.requestId);
   assert.equal(embedded.resource.mimeType, 'video/mp4');
   assert.deepEqual(Buffer.from(embedded.resource.blob, 'base64'), bytes);
+  await mcp.call('jh_gemini_media_result', {requestId: input.requestId});
+  assert.deepEqual(readFileSync(path.join(directory, 'life.sqlite')), storedBytes,
+    'retrieving stored media must not change persistent jobs, budgets or outputs');
   const repeated = await mcp.value('jh_gemini_media_submit', {request: input, quoteId: preview.quoteId});
   assert.equal(repeated.duplicate, true);
   await mcp.value('jh_gemini_media_status', {requestId: input.requestId, refresh: true});
   await mcp.call('jh_gemini_media_result', {requestId: input.requestId});
   assert.equal(calls, 1, 'reading or repeating an existing request must not generate again');
   assert.equal(JSON.stringify(output).includes(MOCK_KEY), false);
+});
+
+test('read-only MCP results report abandoned requests without persisting recovery or contacting the provider', async t => {
+  const {store, directory} = fixture(t);
+  const counts = {post: 0, get: 0, download: 0};
+  const env = configured({JH_GEMINI_ANALYSIS_ENABLED: '1'});
+  const service = installGeminiMediaService({store, ownerDigest: OWNER, env, clock: () => NOW, client: {
+    async createInteraction() {
+      counts.post++;
+      return {ok: false, state: 'unknown', code: 'UNKNOWN_SUBMISSION', model: null,
+        interactionId: 'offline_unknown_1', dispatched: true, usage: null, billingStatus: 'unknown'};
+    },
+    async getInteraction() {counts.get++; throw Error('result must not refresh');},
+    async downloadVideo() {counts.download++; throw Error('result must not download');}
+  }});
+  t.after(() => service.close());
+  const mcp = await connectMcp(t, {env, service});
+  const input = request('analysis', 'abandoned');
+  const quote = await mcp.value('jh_gemini_media_preview', {request: input});
+  await mcp.value('jh_gemini_media_submit', {request: input, quoteId: quote.quoteId});
+  await service.drain();
+  // Simulate a persisted, abandoned submission encountered after startup. Keep
+  // the real held reservation and unresolved budget from the uncertain reply.
+  store.transactGeminiMedia(OWNER, input.requestId, ({job, budget}) => ({
+    job: {...job, state: 'SUBMITTED', code: 'PROVIDER_REQUEST_STARTED'}, budget, result: null
+  }));
+  const saved = store.readGeminiMedia(OWNER, input.requestId);
+  const storedBytes = readFileSync(path.join(directory, 'life.sqlite'));
+  for (let i = 0; i < 2; i++) {
+    const result = await mcp.value('jh_gemini_media_result', {requestId: input.requestId});
+    assert.equal(result.state, 'UNKNOWN');
+    assert.equal(result.code, 'RESTART_REQUIRES_RECONCILIATION');
+    assert.equal(result.billingStatus, 'UNKNOWN');
+    assert.equal(result.text, null); assert.equal(result.output, null);
+    assert.throws(() => service.output(input.requestId), {code: 'GEMINI_OUTPUT_NOT_AVAILABLE'});
+  }
+  assert.equal((await mcp.value('jh_gemini_media_result', {requestId: 'missing'})).code, 'GEMINI_REQUEST_NOT_FOUND');
+  assert.deepEqual(store.readGeminiMedia(OWNER, input.requestId), saved);
+  assert.deepEqual(readFileSync(path.join(directory, 'life.sqlite')), storedBytes);
+  assert.deepEqual(counts, {post: 1, get: 0, download: 0});
+  // Recovery remains available through the correctly annotated write tool.
+  const recovered = await mcp.value('jh_gemini_media_status', {requestId: input.requestId});
+  assert.equal(recovered.state, 'UNKNOWN');
+  assert.equal(store.readGeminiMedia(OWNER, input.requestId).job.state, 'UNKNOWN');
+  assert.equal(service.status().unresolvedRequests, 1);
+  assert.ok(service.status().heldApiCostUsd > 0);
+  assert.deepEqual(counts, {post: 1, get: 0, download: 0});
 });
 
 test('owner bootstrap binds media to validated existing store and drains media before closing it', async t => {

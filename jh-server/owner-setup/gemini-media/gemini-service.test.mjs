@@ -123,7 +123,12 @@ test('cancel before dispatch releases its reservation and cannot be resumed by r
   const f = fixture(t, {manualSchedule: true}), input = generation(), quote = f.service.preview(input);
   f.service.submit(input, quote.quoteId);
   assert.ok(f.service.status().heldApiCostUsd > 0);
-  assert.equal(f.service.cancel(input.requestId).state, 'CANCELLED');
+  const cancelled = f.service.cancel(input.requestId);
+  assert.equal(cancelled.state, 'CANCELLED');
+  assert.equal(cancelled.code, 'CANCELLED_BEFORE_DISPATCH');
+  const saved = f.store.readGeminiMedia(OWNER, input.requestId);
+  assert.deepEqual(f.service.cancel(input.requestId), cancelled);
+  assert.deepEqual(f.store.readGeminiMedia(OWNER, input.requestId), saved);
   await f.runQueued();
   assert.equal(f.counts.post, 0); assert.equal(f.service.status().heldApiCostUsd, 0);
   assert.equal(f.service.submit(input, quote.quoteId).state, 'CANCELLED');

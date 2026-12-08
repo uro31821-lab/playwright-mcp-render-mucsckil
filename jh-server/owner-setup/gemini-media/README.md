@@ -236,13 +236,17 @@ The current calculation uses standard input pricing when no cache count is repor
 
 The tools are registered only through the existing authenticated owner MCP path:
 
-| Tool | Purpose | Provider side effect |
-| --- | --- | --- |
-| `jh_gemini_media_preview` | Validate input, save a local plan, return settings, estimate, reservation, and quote | None |
-| `jh_gemini_media_submit` | Accept the identical, authorized request and matching unexpired quote | At most one creation POST for that request |
-| `jh_gemini_media_status` | Read local budget or a specific request; optional `refresh:true` | May GET the same known interaction; never creates one |
-| `jh_gemini_media_cancel` | Stop a request before dispatch, or prevent replay after dispatch | No promise of provider cancellation or refund |
-| `jh_gemini_media_result` | Return existing analysis text or the stored video resource | No paid model call |
+| Tool | Purpose | Provider side effect | `readOnlyHint` |
+| --- | --- | --- | --- |
+| `jh_gemini_media_preview` | Validate input, save a local plan, return settings, estimate, reservation, and quote | None | `false` |
+| `jh_gemini_media_submit` | Accept the identical, authorized request and matching unexpired quote | At most one creation POST for that request | `false` |
+| `jh_gemini_media_status` | Read local budget, persist restart recovery, or reconcile a specific request with optional `refresh:true` | May GET the same known interaction and save its usage/output; never creates one | `false` |
+| `jh_gemini_media_cancel` | Stop a request before dispatch, or prevent replay after dispatch | No promise of provider cancellation or refund | `false` |
+| `jh_gemini_media_result` | Read a stored request snapshot, analysis text or video resource without updating jobs, budgets or files | None | `true` |
+
+Annotations cover every supported branch of a tool. A provider GET is not sufficient for `readOnlyHint:true` when the handler also saves recovery state, accounting or downloaded artifacts. The result reader reports an abandoned request as `UNKNOWN` without persisting recovery; the status tool retains the explicit recovery path. Preview can renew an expired local quote, so it does not advertise idempotence. Repeated cancellation preserves the original cancellation outcome.
+
+Tool names, input schemas, existing OAuth scopes and App bindings are unchanged. Correct annotations do not by themselves refresh ChatGPT's stored catalog or prove plan eligibility. After deploying, compare the existing endpoint's `tools/list` with the connected App's exposed names and metadata; verify an actual supported rescan rather than changing App identity, relinking OAuth or republishing skills as a substitute.
 
 Preview is local but writes the plan to the existing encrypted store. Quotes expire after 15 minutes. Repeating preview for the same unsubmitted `PLANNED` job renews an expired quote without changing the request identity. Submitted, unknown, cancelled, and completed jobs cannot acquire a replacement submission this way. The caller must present the source/photo, requested interval or generation settings, exact model, estimated API amount, reservation, and any blocker before submit. `readyToSubmit` is a technical readiness indication, not new user permission.
 
