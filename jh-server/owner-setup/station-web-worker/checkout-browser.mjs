@@ -160,13 +160,40 @@ function pageCandidates(profile, raw) {
   if (!url) return [];
   return profile.pages.filter(page => page.origin === url.origin && page.path === url.pathname && validFields(parameters(url.searchParams), page.query));
 }
-async function observedPage(profile, page) {
-  const matches = [];
-  for (const candidate of pageCandidates(profile, page.url())) {
-    try {if (await readText(page, candidate.identity.target, 240) === candidate.identity.text) matches.push(candidate);} catch {}
+// Read-only observation may span a document navigation. Retry only when the
+// actual URL or main-document generation changed; a stable unreviewed page is
+// still rejected immediately. No browser action is repeated here.
+export async function observeCheckoutPage(profile, page, {signal, navigationEpoch = () => 0} = {}) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) stop('checkout_cancelled');
+    const url = page.url(), generation = navigationEpoch(), matches = [];
+    for (const candidate of pageCandidates(profile, url)) {
+      try {if (await readText(page, candidate.identity.target, 240) === candidate.identity.text) matches.push(candidate);} catch {}
+    }
+    if (signal?.aborted) stop('checkout_cancelled');
+    if (page.url() !== url || navigationEpoch() !== generation) {
+      if (attempt < 2) await page.waitForLoadState('domcontentloaded', {timeout: 5000});
+      continue;
+    }
+    if (matches.length !== 1) stop('checkout_page_review_required');
+    return matches[0];
   }
-  if (matches.length !== 1) stop('checkout_page_review_required');
-  return matches[0];
+  stop('checkout_page_review_required');
+}
+
+// A newly issued frame must be stable across two exact consecutive captures.
+// This is never used to replace the owner-seen frame during an input precheck.
+export async function observeStablePhoneFrame(capture, {signal} = {}) {
+  let previous;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) throw Error('phone_cancelled');
+    const current = await capture();
+    if (signal?.aborted) throw Error('phone_cancelled');
+    if (previous && previous.imageDigest === current.imageDigest && previous.reviewDigest === current.reviewDigest &&
+        previous.pageId === current.pageId && previous.phase === current.phase && digest(previous.state) === digest(current.state)) return current;
+    previous = current;
+  }
+  throw Object.assign(Error('phone_stale_frame'), {code: 'PHONE_FRAMES_UNSTABLE'});
 }
 function requestMatches(rule, request) {
   const url = profileUrl(request.url);
@@ -435,18 +462,26 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     return result;
   }
   async function settle(session) {
-    let stable = 0;
+    let stable = 0, generation = session.navigationEpoch;
     for (let count = 0; count < 80; count++) {
+      if (session.signal?.aborted) stop('checkout_cancelled');
+      if (session.blocked) return;
       if (session.redirect) {
         const url = session.redirect; session.redirect = null;
         await session.page.goto(url, {waitUntil: 'domcontentloaded', timeout: 15000});
       }
       await pause(100);
-      stable = !session.pending && !session.redirect ? stable + 1 : 0;
+      let observedDocument;
+      try {observedDocument = await session.page.evaluate(() => ({ready: document.readyState, url: location.href}));} catch {}
+      const ready = observedDocument && ['interactive', 'complete'].includes(observedDocument.ready) && observedDocument.url === session.page.url();
+      stable = !session.pending && !session.redirect && ready && generation === session.navigationEpoch ? stable + 1 : 0;
+      generation = session.navigationEpoch;
       if (stable >= 3) return;
     }
-    if (session.pending || session.redirect) stop('checkout_timeout');
+    stop('checkout_timeout');
   }
+  const observedPage = session => observeCheckoutPage(session.profile, session.page,
+    {signal: session.signal, navigationEpoch: () => session.navigationEpoch});
   async function readReview(session, current) {
     const fields = current.summary;
     const amountText = await readText(session.page, fields.amount, 60), currency = await readText(session.page, fields.currency, 10);
@@ -462,7 +497,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
   async function snapshot(task, session) {
     await settle(session);
     if (session.blocked) stop(session.blocked);
-    const current = await observedPage(session.profile, session.page);
+    const current = await observedPage(session);
     const out = {...base(task, session), revision: ++session.revision, title: (await session.page.title()).replace(/\s+/gu, ' ').trim().slice(0, 240)};
     session.refs.clear(); session.current = current;
     if (current.phase === 'authentication') {
@@ -645,7 +680,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
   async function capturePhone(session) {
     await settle(session);
     if (session.blocked) phoneStop('phone_frame_unavailable');
-    const current = await observedPage(session.profile, session.page), before = await phoneScreenState(session);
+    const current = await observedPage(session), before = await phoneScreenState(session);
     const bytes = await session.page.screenshot({type: 'jpeg', quality: 70, fullPage: false, caret: 'hide', scale: 'css', timeout: 5000});
     try {
       const review = current.phase === 'review' ? await readReview(session, current) : null;
@@ -674,6 +709,10 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     const {data, ...metadata} = screen;
     lease.frame = {...metadata, frameId: frame.frameId, capturedAt: frame.capturedAt};
     return {status: 'frame', frame};
+  }
+  async function stablePhoneFrame(session) {
+    try {return await observeStablePhoneFrame(() => capturePhone(session), {signal: session.signal});}
+    catch (error) {if (error.code === 'PHONE_FRAMES_UNSTABLE') stalePhone('frame_unstable'); throw error;}
   }
   async function human(rawCommand, {signal} = {}) {
     const command = normalizePhoneCommand(rawCommand, clock());
@@ -726,7 +765,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
         revokePhone(session); return {status: 'released'};
       }
       if (command.action.kind === 'frame') {
-        const screen = await capturePhone(session); current(); return phoneFrame(session, screen);
+        const screen = await stablePhoneFrame(session); current(); return phoneFrame(session, screen);
       }
       const expected = lease.frame, at = clock();
       if (!expected || expected.frameId !== command.action.frameId) stalePhone('frame_reference');
@@ -754,7 +793,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       else if (input.kind === 'key') await session.page.keyboard.press(input.key);
       else if (input.kind === 'scroll') await session.page.mouse.wheel(0, input.deltaY);
       current();
-      const next = await capturePhone(session); current();
+      const next = await stablePhoneFrame(session); current();
       return phoneFrame(session, next);
     } catch (error) {
       if (lease) lease.frame = null;
@@ -818,7 +857,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       if (!validateSnapshotAction(task, session.last)) stop('checkout_stale_snapshot');
       const observed = session.refs.get(task.ref);
       if (!observed || session.manual || session.last.state !== 'ready') stop('checkout_control_unavailable');
-      const current = await observedPage(session.profile, session.page);
+      const current = await observedPage(session);
       if (current.id !== session.current.id ||
           await readText(session.page, current.identity.target, 240) !== current.identity.text) stop('checkout_stale_snapshot');
       const descriptor = await observed.handle.evaluate(describeElement);

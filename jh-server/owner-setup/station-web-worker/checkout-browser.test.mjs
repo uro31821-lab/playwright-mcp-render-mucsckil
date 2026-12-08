@@ -6,7 +6,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {dirname, isAbsolute, join} from 'node:path';
 import test from 'node:test';
-import {createCheckoutBrowser, validateCheckoutProfile, PHONE_FRAME_MAX_AGE_MS} from './checkout-browser.mjs';
+import {createCheckoutBrowser, validateCheckoutProfile, observeCheckoutPage, observeStablePhoneFrame, PHONE_FRAME_MAX_AGE_MS} from './checkout-browser.mjs';
 import * as checkoutContract from '../station-checkout/contract.mjs';
 import {normalizeCheckoutResult} from '../station-checkout/contract.mjs';
 import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
@@ -84,6 +84,50 @@ test('checkout profiles require exact reviewed pages, safe fields and disjoint f
   const role = profile();
   role.pages[0].controls[1].target = {role: 'button', name: 'Search'};
   assert.ok(validateCheckoutProfile(role), 'reviewed role/name locators are supported without guessed dynamic IDs');
+});
+
+test('new phone frames require two exact consecutive observations and never hide persistent instability or cancellation', async () => {
+  const screen = imageDigest => ({imageDigest, reviewDigest: 'review', pageId: 'review', phase: 'review',
+    state: {documentId: 'synthetic-document', epoch: 2, width: 780, height: 493}, data: 'synthetic-image-' + imageDigest});
+  const a = screen('A'), b = screen('B'), c = screen('C');
+  let captures = 0; const settling = [a, b, b];
+  assert.equal(await observeStablePhoneFrame(async () => settling[captures++]), b);
+  assert.equal(captures, 3, 'only the stable B frame is issued, never the transient first frame');
+  captures = 0; const changing = [a, b, c];
+  await assert.rejects(observeStablePhoneFrame(async () => changing[captures++]), {message: 'phone_stale_frame'});
+  assert.equal(captures, 3, 'an unstable image stops at the bound instead of extending the command');
+  const abort = new AbortController(); captures = 0;
+  await assert.rejects(observeStablePhoneFrame(async () => {captures++; abort.abort(); return a;}, {signal: abort.signal}),
+    {message: 'phone_cancelled'});
+  assert.equal(captures, 1, 'cancellation does not acquire another image');
+});
+
+test('page observation recomputes reviewed identity only after a real mid-read navigation and rejects stable unknown pages', async () => {
+  function reader(change) {
+    let url = origin + '/checkout', generation = 0, reads = 0, waits = 0;
+    const item = {isVisible: async () => true, elementHandle: async () => ({innerText: async () => {
+      reads++; return change({reads, navigate: next => {url = next; generation++;}});
+    }})};
+    const page = {url: () => url, locator: () => ({count: async () => 1, nth: () => item}),
+      waitForLoadState: async state => {assert.equal(state, 'domcontentloaded'); waits++;}};
+    return {page, navigationEpoch: () => generation, get reads() {return reads;}, get waits() {return waits;}};
+  }
+  const moved = reader(({reads, navigate}) => {if (reads === 1) navigate(origin + '/review'); return 'Synthetic review';});
+  const current = await observeCheckoutPage(profile(), moved.page, {navigationEpoch: moved.navigationEpoch});
+  assert.equal(current.id, 'review'); assert.equal(moved.reads, 2); assert.equal(moved.waits, 1);
+  const unknown = reader(() => 'Unreviewed identity');
+  await assert.rejects(observeCheckoutPage(profile(), unknown.page, {navigationEpoch: unknown.navigationEpoch}),
+    {message: 'checkout_page_review_required'});
+  assert.equal(unknown.reads, 1); assert.equal(unknown.waits, 0, 'a stable unreviewed page is not polled until it happens to match');
+  const moving = reader(({navigate}) => {navigate(origin + '/checkout'); return 'Synthetic details';});
+  await assert.rejects(observeCheckoutPage(profile(), moving.page, {navigationEpoch: moving.navigationEpoch}),
+    {message: 'checkout_page_review_required'});
+  assert.equal(moving.reads, 3); assert.equal(moving.waits, 2, 'continuous document changes stop at the read-only bound');
+  const abort = new AbortController();
+  const cancelled = reader(() => {abort.abort(); return 'Synthetic details';});
+  await assert.rejects(observeCheckoutPage(profile(), cancelled.page, {signal: abort.signal, navigationEpoch: cancelled.navigationEpoch}),
+    {message: 'checkout_cancelled'});
+  assert.equal(cancelled.reads, 1); assert.equal(cancelled.waits, 0);
 });
 
 test('additional entry URLs are canonical, bounded and unambiguous reviewed prepare/authentication reads', () => {
@@ -449,6 +493,7 @@ test('actual phone frames reject stale content and replay; only a current human 
   assert.equal((await f.engine.human(phoneChannel(result, p, 'payment', clock)({kind: 'frame'}))).reason, 'phone_not_in_user_control');
   result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
   const command = phoneChannel(result, p, 'payment', clock), page = f.contexts[0].pages()[0];
+  await page.locator('#receipt').evaluate(node => node.insertAdjacentHTML('afterend', '<canvas id="paint-only" width="8" height="8"></canvas>'));
   const read = async () => {
     const reply = await f.engine.human(command({kind: 'frame'}));
     assert.equal(reply.status, 'frame', reply.reason); assert.ok(normalizePhoneResult(reply)); return reply.frame;
@@ -460,6 +505,11 @@ test('actual phone frames reject stale content and replay; only a current human 
     'phone_profile_changed');
   assert.equal((await f.engine.human(command({kind: 'frame'}, {revision: result.revision + 1}))).reason, 'phone_session_changed');
   const point = await phonePoint(page.locator('#pay'));
+  await page.locator('#paint-only').evaluate(node => {node.getContext('2d').fillRect(0, 0, 8, 8);});
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'image', 'pixel-only changes retain the exact old owner-frame input guard');
+  assert.equal(f.state.payments, 0, 'stable new pixels cannot silently replace the frame the owner acted on');
+  frame = await read();
   await page.locator('#amount').evaluate(node => {node.textContent = '250,000원';});
   assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
   assert.equal(diagnostics.at(-1), 'screen_before', 'an observer cannot replace the unchanged stale-frame rejection');

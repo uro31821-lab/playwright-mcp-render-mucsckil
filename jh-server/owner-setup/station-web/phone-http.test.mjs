@@ -318,9 +318,9 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
         ...(request.postDataBuffer()?{body:request.postDataBuffer()}:{}),redirect:'manual'});
       trace('upstream',{path:url.pathname,status:response.status});
       if (url.pathname===PHONE_PATH+'/auth') {
-        authExchanges.push({status:response.status,origin:headers.origin,site:headers['sec-fetch-site'],
-          mode:headers['sec-fetch-mode'],refererPresent:headers.referer!==undefined,
-          navigation:request.isNavigationRequest(),cookiePresent:!!headers.cookie,
+        authExchanges.push({status:response.status,origin:headers.origin,site:headers['sec-fetch-site']??null,
+          mode:headers['sec-fetch-mode']??null,refererPresent:headers.referer!==undefined,
+          resourceType:request.resourceType(),navigation:request.isNavigationRequest(),cookiePresent:!!headers.cookie,
           setCookiePresent:response.headers.has('set-cookie')});
         if(authExchanges.length>4)authExchanges.shift();
       }
@@ -383,15 +383,19 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   const ownerFetch = authExchanges.at(-1);
   assert.equal(ownerFetch.status,303,'the real owner endpoint returns the cookie-rotating redirect');
   assert.equal(ownerFetch.origin,f.config.serverOrigin);
-  assert.equal(ownerFetch.site,'same-origin');
-  assert.equal(ownerFetch.mode,'cors');
+  assert.equal(ownerFetch.resourceType,'fetch');
+  // Network-stack headers are not guaranteed at Playwright's route boundary.
+  // Keep any supplied value exact; the real HTTP tests separately reject a
+  // cross-site FetchSite header. Never inject missing metadata into this relay.
+  if (ownerFetch.site!==null) assert.equal(ownerFetch.site,'same-origin');
+  if (ownerFetch.mode!==null) assert.equal(ownerFetch.mode,'cors');
   assert.equal(ownerFetch.refererPresent,false,'no-referrer is retained');
   assert.equal(ownerFetch.navigation,false);
   assert.equal(ownerFetch.cookiePresent,true);
   assert.equal(ownerFetch.setCookiePresent,true);
   const sessionCookie = (await context.cookies(f.config.serverOrigin)).find(cookie => cookie.name==='__Host-jh-station-phone');
   assert(sessionCookie?.secure && sessionCookie.httpOnly);
-  assert.notEqual(sessionCookie.value,challengeCookie.value,'the browser applies the rotated owner cookie');
+  assert(sessionCookie.value!==challengeCookie.value,'the browser applies the rotated owner cookie');
   assert.equal(f.calls.verify.length,1);
   stage = 'structured-controls';
   await page.getByText('<img src=x onerror=alert(1)>',{exact:true}).waitFor();
@@ -460,6 +464,8 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
       ownerMessage:document.getElementById('identity-status')?.textContent,
       frameVisible:document.getElementById('screen')?.hidden===false,
       frameLoaded:(document.getElementById('screen')?.naturalWidth??0)>0})).catch(() => ({unavailable:true}));
-    throw new Error('Synthetic mobile UI failure: '+JSON.stringify({stage,authExchanges,events,screen}),{cause:error});
+    const original={name:safe(error.name),code:safe(error.code),message:safe(error.message)};
+    t.diagnostic('Synthetic mobile UI failure: '+JSON.stringify({stage,original,authExchanges,events,screen}));
+    throw error;
   }
 });
