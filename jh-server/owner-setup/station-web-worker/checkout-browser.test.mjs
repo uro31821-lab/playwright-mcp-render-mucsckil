@@ -38,6 +38,17 @@ function profile() {
         fields: {username: {required: true, maxLength: 120}, password: {required: true, maxLength: 120}, otp: {required: true, maxLength: 10}}}}),
     ]};
 }
+const selectedProductUrl = origin + '/products/synthetic-001?colour=black&size=small';
+function selectedProductProfile() {
+  const p = profile(), path = '/products/synthetic-001';
+  const query = {colour: {required: true, values: ['black', 'white']}, size: {required: true, values: ['small', 'large']}};
+  p.entryUrls = [selectedProductUrl];
+  p.pages.push({id: 'product', origin, path, query, phase: 'prepare',
+    identity: {target: target('h1'), text: 'Synthetic selected product'}, controls: [
+      control('product-details', 'navigate', 'Configure selected product', {destination: origin + '/checkout'})]});
+  p.network.push(rule('product', path, 'read', {query}));
+  return p;
+}
 const task = (sessionId, operation, extra = {}) => ({kind: 'checkout', operation, sessionId, actionId: randomUUID(), ...extra});
 const action = (snapshot, label, value) => {
   const control = snapshot.controls.find(control => control.label === label);
@@ -65,6 +76,64 @@ test('checkout profiles require exact reviewed pages, safe fields and disjoint f
   const role = profile();
   role.pages[0].controls[1].target = {role: 'button', name: 'Search'};
   assert.ok(validateCheckoutProfile(role), 'reviewed role/name locators are supported without guessed dynamic IDs');
+});
+
+test('additional entry URLs are canonical, bounded and unambiguous reviewed prepare/authentication reads', () => {
+  assert.ok(validateCheckoutProfile(selectedProductProfile()));
+  const auth = profile(); auth.entryUrls = [origin + '/login'];
+  assert.ok(validateCheckoutProfile(auth));
+  const legacyReview = profile(); legacyReview.startUrl = origin + '/review';
+  assert.ok(validateCheckoutProfile(legacyReview), 'existing startUrl semantics remain compatible');
+  const bounded = profile(); bounded.entryUrls = Array.from({length: 50}, (_, index) => origin + '/results?q=' + index);
+  assert.ok(validateCheckoutProfile(bounded));
+  bounded.entryUrls.push(origin + '/results?q=50');
+  assert.equal(validateCheckoutProfile(bounded), null);
+  for (const [label, mutate] of [
+    ['non-array', p => {p.entryUrls = selectedProductUrl;}],
+    ['non-string', p => {p.entryUrls = [null];}],
+    ['duplicate', p => {p.entryUrls.push(selectedProductUrl);}],
+    ['implicit start duplicate', p => {p.entryUrls.push(p.startUrl);}],
+    ['HTTP', p => {p.entryUrls = [selectedProductUrl.replace('https:', 'http:')];}],
+    ['noncanonical host', p => {p.entryUrls = [selectedProductUrl.replace('merchant.example', 'MERCHANT.example')];}],
+    ['explicit port', p => {p.entryUrls = [selectedProductUrl.replace('merchant.example', 'merchant.example:443')];}],
+    ['fragment', p => {p.entryUrls = [selectedProductUrl + '#details'];}],
+    ['secret parameter', p => {p.entryUrls = [selectedProductUrl + '&token=private'];}],
+    ['unreviewed query', p => {p.entryUrls = [selectedProductUrl + '&unreviewed=1'];}],
+    ['unreviewed page', p => {p.pages = p.pages.filter(page => page.id !== 'product');}],
+    ['unreviewed request', p => {p.network = p.network.filter(rule => rule.id !== 'product');}],
+    ['non-document request', p => {p.network.at(-1).resourceTypes = ['fetch'];}],
+    ['non-read request', p => {p.network.at(-1).mode = 'authentication';}],
+    ['review entry', p => {p.entryUrls = [origin + '/review'];}],
+    ['ambiguous page', p => {p.pages.push({...structuredClone(p.pages.at(-1)), id: 'product-other'});}],
+    ['ambiguous read', p => {p.network.push({...structuredClone(p.network.at(-1)), id: 'product-other'});}],
+    ['overlapping final', p => {p.network.push({...structuredClone(p.network.at(-1)), id: 'product-final', mode: 'final'});}],
+  ]) {
+    const changed = selectedProductProfile(); mutate(changed);
+    assert.equal(validateCheckoutProfile(changed), null, label);
+  }
+});
+
+test('entry selection rejects unlisted product, query and page changes before DNS or browser launch', async t => {
+  const p = selectedProductProfile();
+  const browser = createCheckoutBrowser({userDataRoot: directory(t), profiles: [p],
+    chromium: {launchPersistentContext: async () => assert.fail('rejected entry must not launch')},
+    lookup: async () => assert.fail('rejected entry must not resolve a host')});
+  t.after(() => browser.close());
+  for (const url of [
+    selectedProductUrl.replace('synthetic-001', 'synthetic-002'),
+    selectedProductUrl.replace('black', 'white'),
+    selectedProductUrl.replace('&size=small', ''),
+    selectedProductUrl + '&size=small',
+    selectedProductUrl + '&campaign=unreviewed',
+    origin + '/products/synthetic-001?size=small&colour=black',
+    selectedProductUrl.replace('merchant.example', 'other.example'),
+    origin + '/checkout', origin + '/review',
+  ]) {
+    const result = await browser.execute(task(randomUUID(), 'open', {merchantId: p.id, url}));
+    assert.equal(result.state, 'needs_user', url);
+    assert.equal(result.reason, 'checkout_navigation_blocked', url);
+    assert.equal(result.revision, 0); assert.equal(result.url, '');
+  }
 });
 
 test('missing merchant profile returns review-required without launching a browser or claiming preparation', async t => {
@@ -102,6 +171,8 @@ function fixture({authenticationResponse = {}} = {}) {
     if (path === '/') return shell('Synthetic search', '<label>Destination <input id="query"></label><button id="search">Search</button>' +
       '<script>search.onclick=()=>location.href="/results?q="+encodeURIComponent(query.value)</script>');
     if (path.startsWith('/results?')) return shell('Synthetic results', '<a id="choose" href="/checkout">Select room</a>');
+    if (path.startsWith('/products/synthetic-001?')) return shell('Synthetic selected product',
+      '<p id="selected-product">SYNTHETIC-001</p><a id="product-details" href="/checkout">Configure selected product</a>');
     if (path === '/checkout') return shell('Synthetic details', '<label>Guest name <input id="guest" autocomplete="name" aria-label="Guest name"></label>' +
       '<label>Room type <select id="room" aria-label="Room type"><option value="standard">Standard</option><option value="superior">Superior</option></select></label>' +
       '<button id="review">Review details</button><script>review.onclick=async()=>{' +
@@ -162,6 +233,28 @@ async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}) {
   t.after(() => engine.close());
   return {engine, contexts, launched, ...f};
 }
+
+test('actual browser opens the exact selected product entry without replacing it with the home page', live, async t => {
+  const p = selectedProductProfile(), f = await liveBrowser(t, [p]);
+  for (const url of [selectedProductUrl.replace('synthetic-001', 'synthetic-002'),
+    selectedProductUrl.replace('black', 'white'), origin + '/checkout']) {
+    const blocked = await f.engine.execute(task(randomUUID(), 'open', {merchantId: p.id, url}));
+    assert.equal(blocked.reason, 'checkout_navigation_blocked');
+  }
+  assert.equal(f.launched.length, 0); assert.deepEqual(f.state.seen, []);
+  const sessionId = randomUUID();
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: selectedProductUrl}));
+  assert.equal(result.state, 'ready', JSON.stringify(result)); assert.ok(normalizeCheckoutResult(result));
+  const page = f.contexts[0].pages()[0];
+  assert.equal(page.url(), selectedProductUrl, 'the selected product and option query remain in the actual browser');
+  assert.equal(await page.locator('#selected-product').innerText(), 'SYNTHETIC-001');
+  assert.deepEqual(f.state.seen.map(row => row.path), ['/products/synthetic-001?colour=black&size=small']);
+  assert.equal(result.url, origin + '/products/synthetic-001', 'the returned URL keeps its existing query-redaction contract');
+  result = await f.engine.execute(action(result, 'Configure selected product'));
+  assert.equal(result.state, 'ready'); assert.equal(result.url, origin + '/checkout');
+  assert.ok(f.state.seen.every(row => row.path !== '/'), 'no home-page fallback replaced the selected entry');
+  assert.equal(f.state.payments, 0); assert.equal(f.state.prepared.length, 0); assert.equal(f.launched.length, 1);
+});
 
 test('actual persistent browser prepares search→selection→details→review; only local human handoff can pay', live, async t => {
   const f = await liveBrowser(t), sessionId = randomUUID();
@@ -258,9 +351,9 @@ test('actual browser and durable queue re-review changed totals before a new pay
 });
 
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {
-  const auth = profile(); auth.id = 'synthetic-auth'; auth.startUrl = origin + '/login';
+  const auth = profile(); auth.id = 'synthetic-auth'; auth.entryUrls = [origin + '/login'];
   const f = await liveBrowser(t, [auth]), sessionId = randomUUID();
-  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.startUrl}));
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: auth.id, url: auth.entryUrls[0]}));
   assert.equal(result.state, 'needs_user'); assert.equal(result.reason, 'checkout_authentication_required');
   assert.deepEqual(result.controls, []); assert.ok(normalizeCheckoutResult(result));
   result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'authentication'}));

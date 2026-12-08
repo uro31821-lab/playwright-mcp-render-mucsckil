@@ -17,11 +17,14 @@ import {openEnrollment, SETUP_PATH, APPROVE_PATH} from './enrollment.mjs';
 import {createStationPeerCompat, STATION_PEER_MARKER, STATION_CHECKOUT_MARKER} from './compat.mjs';
 import {ADAPTER as PUBLIC_ADAPTER} from './contract.mjs';
 import {ADAPTER, receiptOutcomeForState} from '../station-checkout/contract.mjs';
+import {checkoutEntryDigest} from '../station-checkout/capabilities.mjs';
 
 const CHECKOUT_PATH = '/station/checkout/worker';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const ref = `r_${'a'.repeat(32)}`;
 const url = 'https://www.koreanair.com/checkout';
+const syntheticCapabilities = () => ({version: 1, profiles: [{merchantId: 'synthetic-reviewed-profile',
+  reviewRevision: 'synthetic-capability-v1', entryDigests: [checkoutEntryDigest(url)]}]});
 const checkoutTask = (operation, sessionId, extra = {}) => ({kind: 'checkout', operation, sessionId,
   actionId: randomUUID(), ...extra});
 const openTask = () => checkoutTask('open', randomUUID(), {merchantId: 'synthetic-reviewed-profile', url});
@@ -131,8 +134,10 @@ async function fixture(t) {
     setGrant(value) {grant = value;}, get ordinaryFallbacks() {return ordinaryFallbacks;},
     compat(input, marker = STATION_CHECKOUT_MARKER, meta = metadata) {return call('jh_ask_peer', compatArgs(input, marker), meta);},
     submit(input, meta = metadata) {return call('jh_station_checkout_prepare', {requestId: randomUUID(), task: input}, meta);},
-    heartbeat(worker = checkoutWorker, health) {return http(worker.adapter === PUBLIC_ADAPTER ? WORKER_PATH : CHECKOUT_PATH,
-      {operation: 'heartbeat', worker, ...(health ? {health} : {})});},
+    heartbeat(worker = checkoutWorker, health, capabilities = syntheticCapabilities()) {
+      return http(worker.adapter === PUBLIC_ADAPTER ? WORKER_PATH : CHECKOUT_PATH,
+        {operation: 'heartbeat', worker, ...(health ? {health} : {}),
+          ...(worker.adapter === ADAPTER ? {capabilities} : {})});},
     claim() {return http(CHECKOUT_PATH, {operation: 'claim', worker: checkoutWorker});},
   };
 }
@@ -165,6 +170,81 @@ test('existing owner registration authorizes the new adapter only on its exact a
   assert.equal(ready.status, 'ready');
   assert.deepEqual(ready.worker, f.checkoutWorker);
   assert.equal((await f.call('jh_station_worker_status', {})).worker.adapter, PUBLIC_ADAPTER);
+});
+
+test('site choice is read-only, preserves the selected link and distinguishes an empty deployment from liveness', async t => {
+  const f = await fixture(t), request = {operation: 'resolve'};
+  const selectedUrl = 'https://www.samsung.com/sec/accessories/synthetic-item/?colour=black';
+  assert.equal((await f.call('jh_station_checkout_sites', request)).site.id, 'samsung-kr');
+  assert.equal((await f.call('jh_station_checkout_sites', request)).execution.status, 'worker_not_connected');
+  await f.heartbeat(f.checkoutWorker, undefined, {version: 1, profiles: []});
+  const health = await f.compat({operation: 'health'});
+  assert.equal(health.status, 'ready');
+  assert.equal(health.checkoutProfiles.status, 'not_configured');
+  assert.deepEqual(health.checkoutProfiles.profiles, []);
+  const direct = await f.call('jh_station_checkout_sites', {...request, url: selectedUrl});
+  const compatible = await f.compat({operation: 'sites', request: {...request, url: selectedUrl}});
+  assert.deepEqual(compatible, direct);
+  assert.equal(direct.url, selectedUrl);
+  assert.equal(direct.execution.status, 'profile_review_required');
+  const sites = await f.call('jh_station_checkout_sites', {operation: 'list'});
+  assert.equal(sites.sites.length, 6);
+  assert(sites.sites.every(site => site.execution.status === 'profile_review_required'));
+  assert.equal((await f.submit({...openTask(), merchantId: 'samsung-kr', url: selectedUrl})).status,
+    'checkout_profile_review_required');
+  assert.equal((await f.claim()).status, 'idle', 'an unconfigured merchant does not reserve a job or a session');
+  assert.equal((await f.call('jh_station_checkout_sites', request, null)).status, 'chat_session_required');
+  f.setGrant({...f.initialGrant, resource: f.config.serverOrigin + '/station/mcp'});
+  assert.equal((await f.call('jh_station_checkout_sites', request)).status, 'owner_authorization_required');
+  assert.equal((await f.compat({operation: 'sites', request})).status, 'owner_authorization_required');
+  f.setGrant(f.initialGrant);
+  for (const invalid of [{operation: 'sites', request: {operation: 'list', siteId: 'samsung-kr'}},
+    {operation: 'sites', request, session: 'forged'}, {operation: 'sites', request: {...request, execute: true}}])
+    assert.equal((await f.compat(invalid)).status, 'invalid_station_compat_request');
+  assert.equal((await f.compat({operation: 'sites', request}, STATION_PEER_MARKER)).status, 'invalid_station_compat_request');
+  assert.equal(f.ordinaryFallbacks, 0);
+});
+
+test('authenticated exact-entry reports gate new work while retries survive removal, expiry and legacy heartbeats', async t => {
+  const f = await fixture(t), selectedUrl = 'https://www.samsung.com/sec/accessories/synthetic-item/?colour=black';
+  const capabilities = {version: 1, profiles: [{merchantId: 'samsung-kr', reviewRevision: 'synthetic-site-v1',
+    entryDigests: [checkoutEntryDigest(selectedUrl)]}]};
+  const heartbeat = {operation: 'heartbeat', worker: f.checkoutWorker, capabilities};
+  assert.equal((await f.http(CHECKOUT_PATH, heartbeat, {authorization: 'Bearer ' + randomBytes(32).toString('hex')})).http, 401);
+  await f.heartbeat(f.checkoutWorker, undefined, capabilities);
+  const exact = await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl});
+  assert.equal(exact.execution.status, 'configured');
+  assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve'})).execution.status, 'entry_review_required');
+  const health = await f.compat({operation: 'health'});
+  assert.deepEqual(health.checkoutProfiles.profiles, [{merchantId: 'samsung-kr', reviewRevision: 'synthetic-site-v1', entryCount: 1}]);
+  assert(!JSON.stringify(health).includes(selectedUrl));
+  assert(!JSON.stringify(health).includes(capabilities.profiles[0].entryDigests[0]));
+  for (const invalid of [{...capabilities, urls: [selectedUrl]}, {version: 1, profiles: [capabilities.profiles[0], capabilities.profiles[0]]}])
+    assert.equal((await f.http(CHECKOUT_PATH, {...heartbeat, capabilities: invalid})).http, 400);
+  assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl})).execution.status, 'configured');
+  assert.equal((await f.http(WORKER_PATH, {...heartbeat, worker: f.publicWorker})).http, 400);
+  const input = {...openTask(), merchantId: 'samsung-kr', url: selectedUrl}, requestId = randomUUID();
+  const submit = task => f.call('jh_station_checkout_prepare', {requestId, task});
+  assert.equal((await f.submit({...input, url: selectedUrl.replace('black', 'white')})).status, 'checkout_navigation_blocked');
+  assert.equal((await f.claim()).status, 'idle');
+  const queued = await submit(input);
+  assert.equal(queued.status, 'queued');
+  await f.heartbeat(f.checkoutWorker, undefined, {version: 1, profiles: []});
+  assert.equal((await submit(input)).jobId, queued.jobId, 'an accepted request keeps its durable replay result');
+  assert.equal((await submit({...input, url: selectedUrl.replace('black', 'white')})).status, 'request_conflict');
+  assert.equal((await f.submit({...input, actionId: randomUUID(), sessionId: randomUUID()})).status, 'checkout_profile_review_required');
+  await f.heartbeat(f.checkoutWorker, undefined, capabilities);
+  await f.http(CHECKOUT_PATH, {operation: 'heartbeat', worker: f.checkoutWorker});
+  assert.equal((await f.compat({operation: 'health'})).checkoutProfiles.status, 'unavailable');
+  assert.equal((await f.submit({...input, actionId: randomUUID(), sessionId: randomUUID()})).status, 'checkout_capabilities_unavailable');
+  await f.heartbeat(f.checkoutWorker, undefined, capabilities);
+  const future = Date.now() + 60001;
+  t.mock.method(Date, 'now', () => future);
+  // Claim liveness must not refresh the older profile report.
+  assert.equal((await f.claim()).jobId, queued.jobId);
+  assert.equal((await f.compat({operation: 'health'})).checkoutProfiles.status, 'unavailable');
+  assert.equal((await f.call('jh_station_checkout_sites', {operation: 'resolve', url: selectedUrl})).execution.status, 'capabilities_unavailable');
+  assert.equal((await submit(input)).jobId, queued.jobId);
 });
 
 test('MCP and compat require ordinary owner grant and host conversation; health gates dispatch separately', async t => {

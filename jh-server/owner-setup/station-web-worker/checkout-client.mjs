@@ -1,7 +1,8 @@
 import {join} from 'node:path';
 import {openOutbox,privateDirectory,reserve} from './local.mjs';
-import {createCheckoutBrowser} from './checkout-browser.mjs';
+import {createCheckoutBrowser,validateCheckoutProfile} from './checkout-browser.mjs';
 import {ADAPTER,normalizeTask,taskDigest,workerInfo,validResult,normalizeReceipt,receiptOutcomeForState,safeReasons} from '../station-checkout/contract.mjs';
+import {checkoutCapabilitiesFromProfiles} from '../station-checkout/capabilities.mjs';
 
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 const hex=/^[a-f0-9]{64}$/u;
@@ -101,6 +102,11 @@ export async function runCheckoutOne({settings,post,outbox,run,clock=Date.now,cl
 }
 
 export function createCheckoutClient({settings,token,post,chromium,profiles=[],browserFactory=createCheckoutBrowser}) {
+  if(!Array.isArray(profiles)||profiles.length>50)throw Error('checkout_profile_review_required');
+  const verifiedProfiles=profiles.map(validateCheckoutProfile);
+  if(verifiedProfiles.some(profile=>!profile))throw Error('checkout_profile_review_required');
+  const capabilities=checkoutCapabilitiesFromProfiles(verifiedProfiles);
+  if(!capabilities)throw Error('checkout_profile_review_required');
   const dir=join(settings.stateDirectory,'station-checkout');privateDirectory(dir);
   const checkoutSettings={...settings,dir,headless:false,worker:{...settings.worker,adapter:ADAPTER}};
   if(!workerInfo(checkoutSettings.worker))throw Error('invalid_worker_identity');
@@ -109,11 +115,12 @@ export function createCheckoutClient({settings,token,post,chromium,profiles=[],b
   return {
     worker:checkoutSettings.worker,
     async heartbeat(health,options={}) {
-      return validateCheckoutHeartbeat(await post({operation:'heartbeat',worker:checkoutSettings.worker,health},options),checkoutSettings.worker);
+      return validateCheckoutHeartbeat(await post({operation:'heartbeat',worker:checkoutSettings.worker,health,
+        capabilities:structuredClone(capabilities)},options),checkoutSettings.worker);
     },
     poll(options={}) {
       return runCheckoutOne({settings:checkoutSettings,post,outbox,...options,run:(task,runOptions)=>{
-        browser??=browserFactory({chromium,userDataRoot:join(dir,'browser'),profiles,settings:checkoutSettings});
+        browser??=browserFactory({chromium,userDataRoot:join(dir,'browser'),profiles:verifiedProfiles,settings:checkoutSettings});
         return browser.execute(task,runOptions);
       }});
     },

@@ -185,7 +185,7 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       worker: {...observed.info}, lastSeenAt: observed.at,
       ...(observed.health ? {health: {...observed.health}, heartbeatAgeMs: Math.max(0, at - observed.at)} : {})};
   }
-  function enqueue(binding, requestId, rawTask, workerHash, expectedHost) {
+  function enqueue(binding, requestId, rawTask, workerHash, expectedHost, admission) {
     const task = normalizeTask(rawTask);
     if (!bindingValid(binding) || !requestPattern.test(requestId) || !task || !hashPattern.test(workerHash) || !hostValid(expectedHost)) return {status: 'invalid_web_request'};
     const digest = taskDigest(task), scope = mac(['scope', binding]), dedupe = mac(['request', binding, requestId]);
@@ -226,6 +226,12 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
           SELECT 1 AS pending FROM station_checkout_actions AS a JOIN station_web_jobs AS j ON a.job_id=j.id
           WHERE a.session=? AND j.state IN ('queued','claimed') LIMIT 1`).get(task.sessionId))
           return {status: 'checkout_action_in_progress'};
+      }
+      // Trusted bridge preflight runs only for a new request, after replay and
+      // session checks and before reserving a session or a browser action.
+      if (admission) {
+        const rejected = admission();
+        if (rejected) return rejected;
       }
       if (db.prepare("SELECT count(*) AS n FROM station_web_jobs WHERE state IN ('queued','claimed')").get().n >= MAX_PENDING) return {status: 'queue_full'};
       const total = db.prepare('SELECT (SELECT count(*) FROM station_web_jobs)+(SELECT count(*) FROM station_web_tombstones) AS n').get().n;

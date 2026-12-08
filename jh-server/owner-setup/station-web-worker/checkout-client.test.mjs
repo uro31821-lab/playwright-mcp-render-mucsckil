@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {ADAPTER, taskDigest, normalizeReceipt} from '../station-checkout/contract.mjs';
+import {checkoutCapabilitiesFromProfiles, normalizeCheckoutCapabilities} from '../station-checkout/capabilities.mjs';
 import {taskDigest as publicDigest} from '../station-web/contract.mjs';
 import {openOutbox, privateDirectory, reserve, localSettings, credential, openSetupJournal} from './local.mjs';
 import {runCheckoutOne, recoverCheckoutOutbox, validatedCheckoutClaim, validateCheckoutHeartbeat,
@@ -135,12 +136,13 @@ test('checkout outbox KDF is separate even with the same origin, worker, token a
 
 test('client uses the existing worker credential with a private headed checkout directory', async t => {
   const f = fixture(t), original = {...f.settings, dir: join(f.state, 'public'), worker: {...f.settings.worker, adapter: 'playwright-public-web-v1'}};
-  let factories = 0, seen, closes = 0;
+  let factories = 0, seen, heartbeat, closes = 0;
   const client = createCheckoutClient({settings: original, token: f.token, chromium: {},
     post: async body => body.operation === 'claim' ? f.job : body.operation === 'heartbeat'
-      ? {status: 'ready', worker: f.settings.worker, lastSeenAt: f.now} : ack(body),
+      ? (heartbeat = body, {status: 'ready', worker: f.settings.worker, lastSeenAt: f.now}) : ack(body),
     browserFactory: options => {factories++; seen = options; return {execute: async () => f.output, close: async () => {closes++;}};}});
   await client.heartbeat({version: 1, phase: 'idle', reason: null, consecutiveFailures: 0, observedAt: f.now});
+  assert.deepEqual(heartbeat.capabilities, {version: 1, profiles: []});
   assert.equal(factories, 0);
   await client.poll({clock: () => f.now});
   assert.equal(factories, 1); assert.equal(seen.settings.headless, false);
@@ -148,6 +150,45 @@ test('client uses the existing worker credential with a private headed checkout 
   assert.equal(seen.userDataRoot, join(f.state, 'station-checkout', 'browser'));
   assert.equal(original.worker.adapter, 'playwright-public-web-v1');
   await client.close(); assert.equal(closes, 1);
+});
+
+test('client advertises and executes the same revalidated profile snapshot despite caller or transport mutation', async t => {
+  const f = fixture(t), profiles = [{...syntheticProfile(), id: f.task.merchantId}];
+  const verified = structuredClone(profiles), expected = checkoutCapabilitiesFromProfiles(verified), heartbeats = [];
+  let browserProfiles;
+  const client = createCheckoutClient({settings: f.settings, token: f.token, chromium: {}, profiles,
+    post: async body => {
+      if (body.operation === 'heartbeat') {
+        heartbeats.push(structuredClone(body.capabilities));
+        body.capabilities.profiles[0].entryDigests[0] = 'f'.repeat(64);
+        return {status: 'ready', worker: f.settings.worker, lastSeenAt: f.now};
+      }
+      assert.equal(Object.hasOwn(body, 'capabilities'), false);
+      return body.operation === 'claim' ? f.job : ack(body);
+    },
+    browserFactory: options => {
+      browserProfiles = options.profiles;
+      return {execute: async () => f.output, close: async () => {}};
+    }});
+  t.after(() => client.close());
+  profiles[0].reviewed = false; profiles[0].startUrl = 'https://unreviewed.example/'; profiles.push(syntheticProfile());
+  const health = {version: 1, phase: 'idle', reason: null, consecutiveFailures: 0, observedAt: f.now};
+  await client.heartbeat(health); await client.heartbeat(health);
+  assert.deepEqual(heartbeats, [expected, expected]);
+  assert.equal(JSON.stringify(heartbeats).includes('merchant.example'), false);
+  assert.equal((await client.poll({clock: () => f.now})).status, 'completed');
+  assert.deepEqual(browserProfiles, verified);
+  assert.notEqual(browserProfiles[0], profiles[0]);
+});
+
+test('invalid or ambiguous local profiles cannot be advertised or reach the browser factory', t => {
+  const f = fixture(t);
+  for (const profiles of [null, [{}], [{...syntheticProfile(), reviewed: false}],
+    [syntheticProfile(), syntheticProfile()], [{...syntheticProfile(), startUrl: 'https://MERCHANT.example/'}]]) {
+    assert.throws(() => createCheckoutClient({settings: f.settings, token: f.token, chromium: {}, profiles,
+      post: async () => assert.fail('invalid profiles must not be advertised'),
+      browserFactory: () => assert.fail('invalid profiles must not execute')}), /checkout_profile_review_required/);
+  }
 });
 
 test('fair polling alternates busy queues and immediately checks the other queue when the first is idle', async () => {
@@ -198,10 +239,11 @@ const syntheticProfile = () => ({version: 1, id: 'synthetic-main-merchant', revi
     identity: {target: {selector: 'h1'}, text: 'Synthetic deployment fixture'}, controls: []}],
   network: [{id: 'start', origin: 'https://merchant.example', path: '/', method: 'GET', resourceTypes: ['document'], mode: 'read', query: {}}]});
 
-test('production deployment explicitly has no configured merchant and both delivery manifests include its profile file', async t => {
-  const relative = 'station-web-worker/checkout-profiles.json';
-  assert(REQUIRED_PAYLOAD.includes(relative));
-  assert(UPGRADE_REQUIRED_FILES.includes(relative));
+test('production deployment has no configured merchant and both delivery manifests include profiles and capability code', async t => {
+  for (const relative of ['station-web-worker/checkout-profiles.json', 'station-checkout/capabilities.mjs']) {
+    assert(REQUIRED_PAYLOAD.includes(relative));
+    assert(UPGRADE_REQUIRED_FILES.includes(relative));
+  }
   assert.deepEqual(JSON.parse(readFileSync(new URL('./checkout-profiles.json', import.meta.url), 'utf8')), []);
   const f = mainFixture(t);
   t.mock.method(globalThis, 'fetch', async () => assert.fail('local check must not contact a service'));
@@ -225,7 +267,12 @@ test('missing, malformed and unreviewed deployed profiles fail before either que
 });
 
 test('actual main loads a deployed merchant profile and the checkout engine enforces its reviewed start URL', async t => {
-  const profile = syntheticProfile(), f = await deployedFixture(t, JSON.stringify([profile]));
+  const profile = syntheticProfile(), query = {variant: {required: true, literal: 'black'}};
+  profile.entryUrls = ['https://merchant.example/products/selected?variant=black'];
+  profile.pages.push({...structuredClone(profile.pages[0]), id: 'product', path: '/products/selected', query});
+  profile.network.push({...structuredClone(profile.network[0]), id: 'product', path: '/products/selected', query});
+  const expectedCapabilities = checkoutCapabilitiesFromProfiles([profile]);
+  const f = await deployedFixture(t, JSON.stringify([profile]));
   const check = await f.deployedMain('--check', f.file);
   assert.deepEqual(check.checkoutProfiles, {status: 'configured', merchantIds: [profile.id]});
   t.mock.method(loadPlaywright(f.settings), 'launchPersistentContext', async () => assert.fail('unreviewed URL must not launch Chromium'));
@@ -234,16 +281,26 @@ test('actual main loads a deployed merchant profile and the checkout engine enfo
   const worker = {...f.settings.worker, adapter: ADAPTER}, now = Date.now();
   const job = {status: 'claimed', jobId: randomUUID(), lease: 'c'.repeat(64), task, taskDigest: taskDigest(task), worker,
     claimedAt: now - 100, expiresAt: now + 119000};
-  let receipt, claims = 0;
+  let receipt, claims = 0; const capabilities = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(new URL(url).origin, f.settings.stationOrigin);
     const path = new URL(url).pathname, body = JSON.parse(options.body);
-    if (body.operation === 'heartbeat') return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
+    if (body.operation === 'heartbeat') {
+      if (path === '/station/checkout/worker') {
+        assert.deepEqual(body.capabilities, expectedCapabilities);
+        assert.ok(normalizeCheckoutCapabilities(body.capabilities));
+        capabilities.push(body.capabilities);
+        assert.equal(JSON.stringify(body.capabilities).includes('merchant.example'), false);
+      } else assert.equal(Object.hasOwn(body, 'capabilities'), false);
+      return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
+    }
     assert.equal(path, '/station/checkout/worker');
     if (body.operation === 'claim') {claims++; return jsonResponse(job);}
     assert.equal(body.operation, 'complete'); receipt = body; return jsonResponse(ack(body));
   });
   const result = await f.deployedMain('--once', f.file);
+  assert.ok(capabilities.length > 0, 'actual deployed main advertises its two exact entries without exporting URLs');
+  assert.equal(capabilities[0].profiles[0].entryDigests.length, 2);
   assert.equal(claims, 1); assert.equal(result.status, 'needs_user'); assert.ok(normalizeReceipt(receipt));
   assert.equal(receipt.result.merchantId, profile.id);
   assert.equal(receipt.result.reason, 'checkout_navigation_blocked',
@@ -256,9 +313,12 @@ test('actual dual main waits for both adapter heartbeats before either queue can
   const seen = []; let firstCheckout = true;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url).pathname, body = JSON.parse(options.body);
-    seen.push({path, operation: body.operation, worker: body.worker});
+    seen.push({path, operation: body.operation, worker: body.worker,
+      ...(Object.hasOwn(body, 'capabilities') ? {capabilities: body.capabilities} : {})});
     assert.equal(options.headers.Authorization, 'Bearer ' + f.token);
     if (body.operation === 'heartbeat') {
+      if (path === '/station/checkout/worker') assert.deepEqual(body.capabilities, {version: 1, profiles: []});
+      else assert.equal(Object.hasOwn(body, 'capabilities'), false);
       if (path === '/station/checkout/worker' && firstCheckout) {firstCheckout = false; entered.resolve(); await release.promise;}
       return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
     }
@@ -272,6 +332,8 @@ test('actual dual main waits for both adapter heartbeats before either queue can
   assert.equal((await running).status, 'idle');
   const claims = seen.filter(row => row.operation === 'claim');
   assert.deepEqual(claims.map(row => row.path), ['/station/checkout/worker', '/station/web/worker']);
+  assert.ok(seen.filter(row => row.path === '/station/web/worker' || row.operation !== 'heartbeat')
+    .every(row => !Object.hasOwn(row, 'capabilities')));
   assert.equal(existsSync(join(f.state, 'station-checkout', 'browser')), false);
 });
 
@@ -300,6 +362,7 @@ test('actual setup keeps its existing public verification path and never initial
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url).pathname, body = JSON.parse(options.body); paths.push(path);
     assert.equal(body.worker?.adapter, 'playwright-public-web-v1');
+    assert.equal(Object.hasOwn(body, 'capabilities'), false);
     if (path === '/station/web/setup') return jsonResponse({status: 'registered', worker: f.settings.worker});
     if (path === '/station/web/worker') return jsonResponse({status: 'ready', worker: f.settings.worker});
     assert.equal(path, '/station/web/verify');

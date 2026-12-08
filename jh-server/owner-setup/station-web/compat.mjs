@@ -1,5 +1,6 @@
 import {normalizeTask, plainObject} from './contract.mjs';
 import {normalizeTask as normalizeCheckoutTask} from '../station-checkout/contract.mjs';
+import {normalizeSiteRequest} from '../station-checkout/sites.mjs';
 
 export const STATION_PEER_MARKER = 'JH_STATION_WEB_V1=';
 export const STATION_CHECKOUT_MARKER = 'JH_STATION_CHECKOUT_V1=';
@@ -40,6 +41,10 @@ function decode(args, checkout = false) {
     if (JSON.stringify(input) !== encoded) return null;
   } catch {return null;}
   if (input?.operation === 'health' && exact(input, ['operation'])) return {operation: 'health', args: {}};
+  if (checkout && input?.operation === 'sites' && exact(input, ['operation', 'request'])) {
+    const request = normalizeSiteRequest(input.request);
+    if (request) return {operation: 'sites', args: request};
+  }
   if (input?.operation === 'status' && exact(input, ['operation', 'jobId']) &&
       typeof input.jobId === 'string' && jobId.test(input.jobId)) return {operation: 'status', args: {jobId: input.jobId}};
   if (input?.operation === 'submit' && exact(input, ['operation', 'requestId', 'task']) &&

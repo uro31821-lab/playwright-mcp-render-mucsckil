@@ -6,7 +6,7 @@ import {isAbsolute, join} from 'node:path';
 import {gunzipSync, inflateSync, brotliDecompressSync} from 'node:zlib';
 import {setTimeout as pause} from 'node:timers/promises';
 import {isPublicIPv4} from './browser.mjs';
-import {normalizeCheckoutTask, validateSnapshotAction, safeFields, safeReasons} from '../station-checkout/contract.mjs';
+import {allowedEntryUrl, normalizeCheckoutTask, validateSnapshotAction, safeFields, safeReasons} from '../station-checkout/contract.mjs';
 
 // A merchant profile is trusted LOCAL deployment material. It is never taken
 // from a task, page, snapshot, model-generated selector, or tool argument.
@@ -67,10 +67,13 @@ function parameters(search) {
 }
 
 export function validateCheckoutProfile(raw) {
-  if (!exact(raw, ['version', 'id', 'reviewed', 'reviewRevision', 'startUrl', 'pages', 'network']) || raw.version !== 1 ||
+  if (!exact(raw, ['version', 'id', 'reviewed', 'reviewRevision', 'startUrl', 'pages', 'network'], ['entryUrls']) || raw.version !== 1 ||
       !id.test(raw.id) || raw.reviewed !== true || !text(raw.reviewRevision, 160) || !profileUrl(raw.startUrl) ||
       !Array.isArray(raw.pages) || !raw.pages.length || raw.pages.length > 50 ||
       !Array.isArray(raw.network) || !raw.network.length || raw.network.length > 200) return null;
+  if (Object.hasOwn(raw, 'entryUrls') && (!Array.isArray(raw.entryUrls) || raw.entryUrls.length > 50 ||
+      raw.entryUrls.some(url => typeof url !== 'string' || allowedEntryUrl(url) !== url || url === raw.startUrl) ||
+      new Set(raw.entryUrls).size !== raw.entryUrls.length)) return null;
   const rules = new Map();
   for (const rule of raw.network) {
     const origin = profileUrl(rule?.origin);
@@ -122,6 +125,17 @@ export function validateCheckoutProfile(raw) {
     }
   }
   const profile = structuredClone(raw);
+  // Extra entries are exact, reviewed selections. They never redirect to the
+  // home page or authorize every URL accepted by a page's query constraints.
+  // Keep existing startUrl profiles compatible; new entries must resolve to
+  // one prepare/authentication page and one read rule, with no final overlap.
+  for (const url of profile.entryUrls ?? []) {
+    const pages = pageCandidates(profile, url);
+    const matches = profile.network.filter(rule => requestMatches(rule,
+      {url, method: 'GET', type: 'document', body: null, contentType: ''}));
+    if (pages.length !== 1 || !['prepare', 'authentication'].includes(pages[0].phase) ||
+        matches.length !== 1 || matches[0].mode !== 'read') return null;
+  }
   return pageCandidates(profile, profile.startUrl).length && profile.network.some(rule => rule.mode === 'read' &&
     requestMatches(rule, {url: profile.startUrl, method: 'GET', type: 'document', body: null, contentType: ''})) ? profile : null;
 }
@@ -427,7 +441,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
   async function open(task, signal) {
     const profile = catalog.find(profile => profile.id === task.merchantId);
     if (!profile) return issue(task, null, 'checkout_profile_review_required');
-    if (task.url !== profile.startUrl) return issue(task, null, 'checkout_navigation_blocked');
+    if (task.url !== profile.startUrl && !profile.entryUrls?.includes(task.url)) return issue(task, null, 'checkout_navigation_blocked');
     if (sessions.has(task.sessionId) || [...sessions.values()].some(session => session.profile.id === profile.id)) return issue(task, null, 'checkout_action_in_progress');
     privateDirectory(userDataRoot);
     const profileDirectory = join(userDataRoot, digest(['checkout-profile-v1', profile.id]));
