@@ -359,14 +359,20 @@ function installPhoneFrameEpoch({key, documentId}) {
 }
 
 export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], settings = {}, lookup = systemLookup,
-  request = httpsRequest, clock = Date.now} = {}) {
+  request = httpsRequest, clock = Date.now, onPhoneDiagnostic = () => {}} = {}) {
   if (!chromium?.launchPersistentContext || !isAbsolute(userDataRoot ?? '') ||
       !['chrome', 'msedge', 'chromium'].includes(settings.browserChannel ?? 'chrome') ||
-      (settings.headless != null && typeof settings.headless !== 'boolean')) stop('browser_unavailable');
+      (settings.headless != null && typeof settings.headless !== 'boolean') || typeof onPhoneDiagnostic !== 'function') stop('browser_unavailable');
   const catalog = profiles.map(validateCheckoutProfile);
   if (catalog.some(value => !value) || new Set(catalog.map(profile => profile.id)).size !== catalog.length) stop('checkout_profile_review_required');
   const sessions = new Map(), closingSessions = new Set(); let executing = false, activeHuman;
   const phoneStop = reason => {throw Error(reason);};
+  const stalePhone = stage => {
+    // Optional local test observation only. No values, IDs, URLs, hashes or
+    // screenshots leave this boundary, and observers cannot change rejection.
+    try {onPhoneDiagnostic(stage);} catch {}
+    phoneStop('phone_stale_frame');
+  };
   function revokePhone(session) {
     if (session.phone) session.phoneClosed.add(session.phone.channelId + ':' + session.phone.revision);
     session.phone = null; session.phoneInput = null;
@@ -646,8 +652,11 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       const after = await phoneScreenState(session);
       // No frame is usable if its document, content, focus or viewport changed
       // during capture. The tracker excludes only screenshot caret styling.
-      for (const field of ['documentId','epoch','url','width','height','scrollX','scrollY','scale','navigationEpoch'])
-        if (before[field] !== after[field]) phoneStop('phone_stale_frame');
+      for (const field of ['documentId','url','navigationEpoch'])
+        if (before[field] !== after[field]) stalePhone('capture_document');
+      if (before.epoch !== after.epoch) stalePhone('capture_generation');
+      for (const field of ['width','height','scrollX','scrollY','scale'])
+        if (before[field] !== after[field]) stalePhone('capture_viewport');
       if (!bytes.length || bytes.length > MAX_FRAME_BYTES) phoneStop('phone_frame_unavailable');
       return {state: after, imageDigest: createHash('sha256').update(bytes).digest('hex'),
         reviewDigest: review ? digest([review.summary, review.finalControl, review.fingerprint]) : null,
@@ -720,21 +729,22 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
         const screen = await capturePhone(session); current(); return phoneFrame(session, screen);
       }
       const expected = lease.frame, at = clock();
-      if (!expected || expected.frameId !== command.action.frameId || at < expected.capturedAt || at - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS)
-        phoneStop('phone_stale_frame');
+      if (!expected || expected.frameId !== command.action.frameId) stalePhone('frame_reference');
+      if (at < expected.capturedAt || at - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) stalePhone('frame_age');
       const before = await phoneScreenState(session);
-      if (digest(before) !== digest(expected.state)) phoneStop('phone_stale_frame');
+      if (digest(before) !== digest(expected.state)) stalePhone('screen_before');
       const screen = await capturePhone(session); current();
-      if (screen.imageDigest !== expected.imageDigest || screen.reviewDigest !== expected.reviewDigest || screen.pageId !== expected.pageId)
-        phoneStop('phone_stale_frame');
+      if (screen.imageDigest !== expected.imageDigest) stalePhone('image');
+      if (screen.reviewDigest !== expected.reviewDigest) stalePhone('review');
+      if (screen.pageId !== expected.pageId) stalePhone('page');
       const input = command.action;
       if (input.kind === 'click' && (input.x >= screen.state.width || input.y >= screen.state.height)) phoneStop('phone_input_rejected');
       // An authentication landing page may be displayed, but continuation is
       // an explicit release followed by the existing reviewed resume operation.
       if (!payment && command.mode === 'authentication' && screen.phase !== 'authentication') phoneStop('phone_not_in_user_control');
       if (payment && screen.phase !== 'review' && input.kind !== 'scroll') phoneStop('phone_payment_manual_only');
-      if (digest(await phoneScreenState(session)) !== digest(screen.state)) phoneStop('phone_stale_frame');
-      if (clock() < expected.capturedAt || clock() - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) phoneStop('phone_stale_frame');
+      if (digest(await phoneScreenState(session)) !== digest(screen.state)) stalePhone('screen_final');
+      if (clock() < expected.capturedAt || clock() - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) stalePhone('frame_age_final');
       current(); reservePhoneInput(command.commandId);
       lease.frame = null; dispatched = true;
       if (payment) {session.humanPayment = false; session.phonePaymentUntil = 0;}

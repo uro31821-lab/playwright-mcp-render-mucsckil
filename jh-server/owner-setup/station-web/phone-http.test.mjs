@@ -140,7 +140,8 @@ test('real Google library owner proof rotates cookie and CSRF, limits one channe
   assert.equal((await f.action(session,{kind:'frame'},{id:otherId})).response.status,401);
   assert.equal((await f.authenticate(session.opened)).response.status,403);
   assert.equal(f.calls.verify.length,1,'consumed login proof is not verified twice');
-  for (const script of session.app.text.matchAll(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/gu)) new Script(script[1]);
+  for (const html of [session.opened.text,session.app.text])
+    for (const script of html.matchAll(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/gu)) new Script(script[1]);
   assert(!session.app.text.includes('innerHTML'));
 });
 
@@ -163,6 +164,7 @@ test('login CSRF, origin, FetchSite, duplicate cookies and duplicate form fields
   const f = await fixture(t), opened = await f.page();
   for (const request of [
     {headers:{origin:'https://untrusted.example'}},
+    {headers:{origin:'null'}},
     {headers:{'sec-fetch-site':'cross-site'}},
     {headers:{cookie:opened.cookie+'; '+opened.cookie}},
     {headers:{authorization:'Bearer synthetic-other-authority'}},
@@ -321,12 +323,41 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   const page = await context.newPage(), pageErrors = [];
   page.on('pageerror',error => pageErrors.push(error.message));
   page.on('dialog',dialog => {pageErrors.push('unexpected dialog: '+dialog.message()); void dialog.dismiss();});
+  // Preserve strict rejection of no-referrer native POSTs. This is the real
+  // browser behavior that a manually supplied Origin in HTTP tests cannot cover.
   await page.goto(f.config.serverOrigin+PHONE_PATH+'?id='+id);
+  const nativeNonce = await page.locator('#g_id_onload').getAttribute('data-nonce');
+  const [nativeResponse] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/auth')),
+    page.evaluate(token => {
+      window.jhPhoneIdentity({credential:token});
+      HTMLFormElement.prototype.submit.call(document.getElementById('owner-form'));
+    },f.proof({nonce:nativeNonce}))
+  ]);
+  assert.equal(nativeResponse.status(),403);
+  assert.equal((await nativeResponse.request().allHeaders()).origin,'null');
+  assert.equal(nativeResponse.request().isNavigationRequest(),true);
+  assert.equal(f.calls.verify.length,0,'native null-Origin request is rejected before owner verification');
+  await page.waitForURL(f.config.serverOrigin+PHONE_PATH+'/auth');
+  await page.goto(f.config.serverOrigin+PHONE_PATH+'?id='+id);
+  const challengeCookie = (await context.cookies(f.config.serverOrigin)).find(cookie => cookie.name==='__Host-jh-station-phone');
+  assert(challengeCookie?.secure && challengeCookie.httpOnly);
   const nonce = await page.locator('#g_id_onload').getAttribute('data-nonce');
   await page.evaluate(token => window.jhPhoneIdentity({credential:token}),f.proof({nonce}));
-  await Promise.all([page.waitForResponse(response => response.url().endsWith('/auth')),
+  const [authResponse] = await Promise.all([page.waitForResponse(response => response.url().endsWith('/auth')),
     page.getByRole('button',{name:'소유자 확인하고 작업 열기'}).click()]);
+  assert.equal(authResponse.status(),303,'owner fetch receives the cookie-rotating redirect');
+  const authHeaders = await authResponse.request().allHeaders();
+  assert.equal(authHeaders.origin,f.config.serverOrigin);
+  assert.equal(authHeaders['sec-fetch-site'],'same-origin');
+  assert.equal(authHeaders['sec-fetch-mode'],'cors');
+  assert.equal(authHeaders.referer,undefined,'no-referrer is retained');
+  assert.equal(authResponse.request().isNavigationRequest(),false);
   await page.locator('#phone-app').waitFor();
+  const sessionCookie = (await context.cookies(f.config.serverOrigin)).find(cookie => cookie.name==='__Host-jh-station-phone');
+  assert(sessionCookie?.secure && sessionCookie.httpOnly);
+  assert.notEqual(sessionCookie.value,challengeCookie.value,'the browser applies the rotated owner cookie');
+  assert.equal(f.calls.verify.length,1);
   await page.getByText('<img src=x onerror=alert(1)>',{exact:true}).waitFor();
   assert.equal(await page.locator('img:not(#screen)').count(),0);
   assert.equal(await page.getByLabel('규격').evaluate(element => element.selectedIndex),0);

@@ -442,8 +442,9 @@ test('actual browser and durable queue re-review changed totals before a new pay
 
 test('actual phone frames reject stale content and replay; only a current human command can submit after payment handoff', live, async t => {
   let now = Date.now(); const clock = () => now;
+  const diagnostics = [];
   const p = profile(); p.startUrl = origin + '/review';
-  const f = await liveBrowser(t, [p], {}, {clock}), sessionId = randomUUID();
+  const f = await liveBrowser(t, [p], {}, {clock, onPhoneDiagnostic: stage => {diagnostics.push(stage); throw Error('synthetic_observer_failure');}}), sessionId = randomUUID();
   let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
   assert.equal((await f.engine.human(phoneChannel(result, p, 'payment', clock)({kind: 'frame'}))).reason, 'phone_not_in_user_control');
   result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
@@ -461,9 +462,11 @@ test('actual phone frames reject stale content and replay; only a current human 
   const point = await phonePoint(page.locator('#pay'));
   await page.locator('#amount').evaluate(node => {node.textContent = '250,000원';});
   assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'screen_before', 'an observer cannot replace the unchanged stale-frame rejection');
   assert.equal(f.state.payments, 0, 'changed visible amount cannot be clicked from the old frame');
   frame = await read(); now += PHONE_FRAME_MAX_AGE_MS + 1;
   assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'frame_age');
   assert.equal(f.state.payments, 0, 'expired frame has no browser input effect');
   frame = await read();
   await page.getByRole('button', {name: 'Pay now', exact: true}).click();
@@ -490,7 +493,9 @@ test('actual phone frames reject stale content and replay; only a current human 
 
 test('reviewed card fields stay private to phone payment while password and OTP challenges still block model preparation', live, async t => {
   const p = profile(); p.startUrl = origin + '/review';
-  const f = await liveBrowser(t, [p]), sessionId = randomUUID();
+  const diagnostics = [];
+  const f = await liveBrowser(t, [p], {}, {onPhoneDiagnostic: stage => diagnostics.push(stage)}), sessionId = randomUUID();
+  const frameReason = reply => (reply.reason ?? reply.status) + '; stale stage=' + (diagnostics.at(-1) ?? 'none');
   let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
   const page = f.contexts[0].pages()[0];
   await page.locator('#pay').evaluate(node => node.insertAdjacentHTML('beforebegin',
@@ -509,19 +514,19 @@ test('reviewed card fields stay private to phone payment while password and OTP 
   result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
   assert.equal(result.state, 'user_control'); assert.deepEqual(result.controls, []);
   const command = phoneChannel(result, p);
-  let frame = await f.engine.human(command({kind: 'frame'})); assert.equal(frame.status, 'frame', frame.reason);
+  let frame = await f.engine.human(command({kind: 'frame'})); assert.equal(frame.status, 'frame', frameReason(frame));
   frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId,
     ...await phonePoint(page.getByLabel('Card number', {exact: true}))}));
-  assert.equal(frame.status, 'frame', frame.reason);
+  assert.equal(frame.status, 'frame', frameReason(frame));
   const input = command({kind: 'text', frameId: frame.frame.frameId, text: 'SYNTHETIC_CARD_VALUE'});
-  frame = await f.engine.human(input); assert.equal(frame.status, 'frame', frame.reason);
+  frame = await f.engine.human(input); assert.equal(frame.status, 'frame', frameReason(frame));
   assert.equal(await page.getByLabel('Card number', {exact: true}).inputValue(), 'SYNTHETIC_CARD_VALUE');
   assert.ok(!JSON.stringify(result).includes('SYNTHETIC_CARD_VALUE'));
   assert.deepEqual(JSON.parse(readFileSync(join(dirname(f.launched[0].path), 'action-reservations', input.commandId + '.json'))),
     {version: 1, commandId: input.commandId});
   assert.equal(f.state.payments, 0, 'entering a card field is not itself a final payment action');
   frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId, ...await phonePoint(page.locator('#pay'))}));
-  assert.equal(frame.status, 'frame', frame.reason); assert.equal(f.state.payments, 1);
+  assert.equal(frame.status, 'frame', frameReason(frame)); assert.equal(f.state.payments, 1);
 });
 
 test('closing an actual phone session aborts an in-flight input without claiming to undo its effect', live, async t => {

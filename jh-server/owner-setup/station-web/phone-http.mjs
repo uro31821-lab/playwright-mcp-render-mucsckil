@@ -383,6 +383,41 @@ function appPage(id, csrf, nonce) {
   return shell('휴대폰 작업',body,nonce,'(' + phoneApp.toString() + ')(' + JSON.stringify(id) + ',' + JSON.stringify(csrf) + ');');
 }
 
+function ownerApp(id, path) {
+  'use strict';
+  const form = document.getElementById('owner-form'), token = form.elements.idToken;
+  const submit = document.getElementById('owner-submit'), status = document.getElementById('identity-status');
+  let sent = false, active = null;
+  window.jhPhoneIdentity = result => {
+    if (sent || typeof result?.credential !== 'string' || !result.credential || result.credential.length > 8192) return;
+    token.value = result.credential; submit.disabled = false;
+    status.textContent = '계정 확인 응답을 받았습니다.';
+  };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (sent || !token.value) return;
+    sent = true; submit.disabled = true;
+    const body = new URLSearchParams(new FormData(form)), controller = new AbortController();
+    token.value = ''; active = controller;
+    status.textContent = '소유자를 확인하고 있습니다.';
+    const timer = setTimeout(() => controller.abort(),12000);
+    try {
+      // no-referrer makes a native navigation POST's Origin null. CORS mode on
+      // this exact same-origin path preserves the real Origin without a Referer.
+      const response = await fetch(path + '/auth',{method:'POST',mode:'cors',credentials:'same-origin',
+        cache:'no-store',redirect:'manual',referrerPolicy:'no-referrer',body,signal:controller.signal});
+      if (response.type !== 'opaqueredirect') throw Error('authentication_failed');
+      // The HttpOnly cookie was rotated by the redirect response. Never follow
+      // a response-supplied URL or render its HTML; the known GET checks it again.
+      location.replace(path + '?id=' + id);
+    } catch {
+      status.textContent = '소유자 확인을 마치지 못했습니다. 작업 링크를 다시 열고 확인해 주세요.';
+      document.getElementById('owner-reopen').hidden = false;
+    } finally {clearTimeout(timer); body.set('idToken',''); active = null;}
+  });
+  window.addEventListener('pagehide', () => {token.value = ''; active?.abort();});
+}
+
 /** A locator is deliberately not a bearer. Only a verified, rotated browser
  * cookie receives authority for one existing broker channel. No MCP scopes,
  * worker registrations, payment approvals or Google accounts are created. */
@@ -415,7 +450,7 @@ export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
       'content-security-policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; " +
         "style-src 'nonce-" + nonce + "'" + (google ? " https://accounts.google.com/gsi/style 'unsafe-inline'" : '') + '; ' +
         "script-src 'nonce-" + nonce + "'" + (google ? ' https://accounts.google.com/gsi/client' : '') + '; ' +
-        "img-src data:;" + (google ? ' frame-src https://accounts.google.com; connect-src https://accounts.google.com/gsi/;' : " connect-src 'self';")};
+        "img-src data:;" + (google ? " frame-src https://accounts.google.com; connect-src 'self' https://accounts.google.com/gsi/;" : " connect-src 'self';")};
   }
   function html(res, code, body, nonce = random(), extra = {}, google = false) {
     if (!res.destroyed && !res.writableEnded && !res.headersSent)
@@ -463,13 +498,9 @@ export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
       '" data-callback="jhPhoneIdentity" data-auto_prompt="false"></div><div class="g_id_signin" data-type="standard"></div>' +
       '<p id="identity-status" role="status">소유자 계정 확인을 먼저 완료해 주세요.</p>' +
       '<button id="owner-submit" type="submit" disabled>소유자 확인하고 작업 열기</button></form>' +
+      '<a id="owner-reopen" class="button" href="' + PHONE_PATH + '?id=' + id + '" hidden>작업 다시 열기</a>' +
       '<p class="foot">이 링크를 아는 것만으로 작업을 보거나 조작할 수 없습니다.</p>';
-    const script = 'window.jhPhoneIdentity=function(result){if(!result||typeof result.credential!=="string"||!result.credential)return;' +
-      'document.getElementById("owner-form").elements.idToken.value=result.credential;' +
-      'document.getElementById("owner-submit").disabled=false;document.getElementById("identity-status").textContent="계정 확인 응답을 받았습니다.";};' +
-      'document.getElementById("owner-form").addEventListener("submit",function(event){if(this.dataset.sent){event.preventDefault();return;}' +
-      'this.dataset.sent="1";document.getElementById("owner-submit").disabled=true;});' +
-      'window.addEventListener("pagehide",function(){document.getElementById("owner-form").elements.idToken.value="";});';
+    const script = '(' + ownerApp.toString() + ')(' + JSON.stringify(id) + ',' + JSON.stringify(PHONE_PATH) + ');';
     const page = shell('소유자 확인',body,scriptNonce,script).replace('</body>',
       '<script async src="https://accounts.google.com/gsi/client"></script></body>');
     return html(res,200,page,scriptNonce,{'set-cookie':cookieHeader(token,Math.max(1,Math.floor((expiresAt-at)/1000)))},true);
