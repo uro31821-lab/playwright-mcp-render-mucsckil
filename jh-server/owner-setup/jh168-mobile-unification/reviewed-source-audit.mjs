@@ -191,6 +191,40 @@ const REVIEWED_TRANSITIONS=Object.freeze([
      'jh-server/owner-setup/jh168-mobile-unification/stage61-owner-admission-scope.test.mjs':
       '99866678815f67db2fcf81222f283aa17fdacdc1'
     })
+   }),
+   Object.freeze({
+    // The separate compatibility check pins the exact 5e10a78 -> ee21f54
+    // fourteen-file review, including verify.mjs's existing federation exception.
+    // These thirteen paths remain inside the unchanged protected-root audit.
+    reviewedHead:'ee21f54cda54ceb431df9b3964bba6afefaa0ab8',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/operational-learning/README.ko.md':
+      '6d1d7562b1806f05554bde6a1538971885d416cd',
+     'jh-server/owner-setup/operational-learning/capacity-runtime.test.mjs':
+      'c9922a3bb2cb2db97b8c0da2da0662ab45632884',
+     'jh-server/owner-setup/operational-learning/curation.mjs':
+      'b76b3cb71a54360695ee21c7f0593d378a95bc6d',
+     'jh-server/owner-setup/operational-learning/decisions.mjs':
+      'cb3f283d859085818deb7313c06850f98e1cb52b',
+     'jh-server/owner-setup/operational-learning/engine.mjs':
+      '5a904296cd5fa80624e1ead53dfa7ddde5e14508',
+     'jh-server/owner-setup/operational-learning/host-observations.mjs':
+      '0cb79c15e9053f2a873c480f8a223e565b566ea1',
+     'jh-server/owner-setup/operational-learning/lesson-view.mjs':
+      'aafa3652f021c848b3705cd547b080c13b73a522',
+     'jh-server/owner-setup/operational-learning/mcp-tools.mjs':
+      '9440a427ca0c24c9de1ce026d6113696cdfc7154',
+     'jh-server/owner-setup/operational-learning/proposal-context.mjs':
+      '84643113bdb699a73ae211c30050383289a6bc8c',
+     'jh-server/owner-setup/operational-learning/rule-use-review.mjs':
+      '5b1a1ee41d4bc2811ba755083f5c5085005b17e3',
+     'jh-server/owner-setup/operational-learning/server-runtime.mjs':
+      '896274d28ac9b7a57646614dd5295c5d4ab6b218',
+     'jh-server/owner-setup/operational-learning/state-capacity.mjs':
+      'b05da900ca074fa4c839b518cfefbc983972f8f4',
+     'jh-server/owner-setup/operational-learning/store.mjs':
+      '87ba37f3fd95ccd1af33a99191e5b34cc14e615e'
+    })
    })
   ])
  })

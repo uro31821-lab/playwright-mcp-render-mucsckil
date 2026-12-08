@@ -92,3 +92,50 @@ plugin-publication evidence is reusable only while their code stays byte-identic
 This changes the scope of the obsolete whole-candidate file-count assertion to
 its exact historical commit range. It preserves the production-source boundary;
 it does not claim that every old assertion is literally unchanged.
+
+## Reviewed memory-capacity transition (PR261)
+
+The broad mobile checks also protect operational-learning source. The separately
+reviewed capacity fix therefore initially failed three assertions: an unreviewed
+protected delta after the remote base, the federation's old `verify.mjs` bytes,
+and the old learning-core bytes. These are real source-review failures, not
+runner failures; they must be resolved before merge without skipping the checks.
+
+The fixed public source review is the single-parent commit
+`ee21f54cda54ceb431df9b3964bba6afefaa0ab8` on
+`5e10a78ab82e8f68f15b94dabdf0531442de31c5`. Its complete repository delta is
+exactly fourteen operational-learning files. The source tests now pin that
+parent, the complete fourteen-file set, every successor Git blob, file mode,
+current candidate bytes and current working files. Before merge, origin must
+be the exact predecessor; after merge, origin must descend from the fixed
+review and contain the entire reviewed successor snapshot. A mixture of old
+and new files or a reverted origin entry is not accepted.
+
+The existing transition chain gains only the thirteen capacity files already
+inside its protected roots. No earlier step, protected path, audit algorithm,
+workflow step or trigger is removed or widened. `verify.mjs` remains under its
+existing separate federation check: its sole new capacity-test import is
+reversed and the remainder must equal the historical federation bytes exactly.
+The three other federation files and plugin overlay retain their original pin.
+
+The five changed learning-core inputs are proven equal to the historical
+review at the predecessor, then bound to the exact reviewed successor bytes.
+The five unchanged learning-core inputs still equal the historical review.
+The original Secure56 signing engine, Android/mobile source and opt-in gates,
+owner and payment boundaries, exact PR72 reversal, producer document and the
+incomplete phone ledger remain protected by their existing assertions.
+
+Regression tests use a disposable local shared clone of these already fetched
+public Git objects. They confirm acceptance both before and after origin
+advances to the review, and rejection of later core edits, added protected
+files, altered origin followed by a HEAD restoration, executable modes,
+symlink replacement, untracked protected input, and committed/working/origin
+mutations of the separately checked `verify.mjs`. They neither modify the real
+repository history nor fetch, deploy, invoke devices or read owner memory.
+
+PR261 must use a history-preserving merge. The fixed `ee21f54…` source review
+must remain an ancestor of future production checkouts; squash/rebase followed
+by deleting its source ref would break this deliberately fixed lineage.
+Final GitHub checks must pass on the actual updated PR head/merge combination.
+This source-audit update grants no additional runtime, approval or device
+authority and does not establish real-phone E2E behavior.

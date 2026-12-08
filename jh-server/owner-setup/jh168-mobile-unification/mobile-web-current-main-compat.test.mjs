@@ -15,6 +15,8 @@ const ORIGINAL='2c310f8b4a76d40604416e7dd4cb4976fdd1fc85';
 const PRE_HOST_MEMORY='bd81675725609e67ca7bb2f8dc45f101f0820d8b';
 const REVIEWED_MAIN='8596f5ef299d27fa7064ee40a64a99030196774a';
 const REVIEWED_FEDERATION='c0190f6e9649bd5c5d13b9911c4933328808bbb2';
+const CAPACITY_BASE='5e10a78ab82e8f68f15b94dabdf0531442de31c5';
+const REVIEWED_CAPACITY='ee21f54cda54ceb431df9b3964bba6afefaa0ab8';
 const MOBILE='c6142bd21ea299a4464124356e9da34b58001900';
 const ROOT='jh-server/owner-setup/';
 const REVIEWED_EVIDENCE_COMPOSITION_BLOB='b2e8c9ecc0673565744487fe0f6d4444bcb2a4b0';
@@ -24,6 +26,22 @@ const show=(sha,path)=>execFileSync('git',['show',sha+':'+path],{
 const cmd=args=>execFileSync('git',args,{encoding:'utf8'}).trim();
 const current=path=>readFileSync(path,'utf8');
 const FEDERATION=ROOT+'operational-learning/';
+const capacityObjects=Object.freeze({
+ 'README.ko.md':'6d1d7562b1806f05554bde6a1538971885d416cd',
+ 'capacity-runtime.test.mjs':'c9922a3bb2cb2db97b8c0da2da0662ab45632884',
+ 'curation.mjs':'b76b3cb71a54360695ee21c7f0593d378a95bc6d',
+ 'decisions.mjs':'cb3f283d859085818deb7313c06850f98e1cb52b',
+ 'engine.mjs':'5a904296cd5fa80624e1ead53dfa7ddde5e14508',
+ 'host-observations.mjs':'0cb79c15e9053f2a873c480f8a223e565b566ea1',
+ 'lesson-view.mjs':'aafa3652f021c848b3705cd547b080c13b73a522',
+ 'mcp-tools.mjs':'9440a427ca0c24c9de1ce026d6113696cdfc7154',
+ 'proposal-context.mjs':'84643113bdb699a73ae211c30050383289a6bc8c',
+ 'rule-use-review.mjs':'5b1a1ee41d4bc2811ba755083f5c5085005b17e3',
+ 'server-runtime.mjs':'896274d28ac9b7a57646614dd5295c5d4ab6b218',
+ 'state-capacity.mjs':'b05da900ca074fa4c839b518cfefbc983972f8f4',
+ 'store.mjs':'87ba37f3fd95ccd1af33a99191e5b34cc14e615e',
+ 'verify.mjs':'40ca4a493addcda48c1841c5d43355d886a91d30'
+});
 const publishedFiles=[
  FEDERATION+'host-memory-federation.js', FEDERATION+'host-memory-federation.test.mjs',
  FEDERATION+'host-memory-federation-sources.md', FEDERATION+'verify.mjs'
@@ -76,16 +94,57 @@ test('PR119 exact sixteen-file historical delta remains pinned, not applied to u
  ].sort();
  assert.deepEqual(actual,expected,'PR119_HISTORICAL_EXACT_FILES_CHANGED');
 });
+test('reviewed capacity repair is exactly fourteen pinned files with unchanged historical inputs and exact base, HEAD and working bytes',()=>{
+ assert.equal(cmd(['rev-list','--parents','-n','1',REVIEWED_CAPACITY]),
+  REVIEWED_CAPACITY+' '+CAPACITY_BASE,'CAPACITY_REVIEW_PARENT_CHANGED');
+ assert.equal(cmd(['merge-base',REVIEWED_CAPACITY,'HEAD']),REVIEWED_CAPACITY,
+  'CAPACITY_REVIEW_NOT_ANCESTOR_OF_HEAD');
+ const files=Object.keys(capacityObjects).map(name=>FEDERATION+name).sort();
+ assert.deepEqual(cmd(['diff','--name-only','--no-renames',CAPACITY_BASE,REVIEWED_CAPACITY]).split('\n').sort(),
+  files,'CAPACITY_REVIEW_EXACT_FOURTEEN_FILES_CHANGED');
+ const entry=(ref,path)=>cmd(['ls-tree',ref,'--',path]);
+ const base=cmd(['rev-parse','refs/remotes/origin/jh-fix3-secure-server']);
+ // Before merge only the exact reviewed predecessor is accepted. After merge
+ // every origin byte must be the reviewed successor; mixed/reverted versions
+ // cannot pass by choosing old/new entries independently for each file.
+ const beforeMerge=base===CAPACITY_BASE;
+ if(!beforeMerge)assert.equal(cmd(['merge-base',REVIEWED_CAPACITY,base]),REVIEWED_CAPACITY,
+  'CAPACITY_REVIEW_NOT_ANCESTOR_OF_BASE');
+ for(const [name,blob] of Object.entries(capacityObjects)){
+  const path=FEDERATION+name;
+  const exact='100644 blob '+blob+'\t'+path;
+  assert.equal(entry(REVIEWED_CAPACITY,path),exact,'CAPACITY_REVIEW_BLOB_CHANGED_'+name);
+  assert.equal(entry('HEAD',path),exact,'CAPACITY_HEAD_BLOB_CHANGED_'+name);
+  assert.equal(entry(base,path),beforeMerge?entry(CAPACITY_BASE,path):exact,
+   'CAPACITY_BASE_BLOB_CHANGED_'+name);
+  assert.equal(current(path),show(REVIEWED_CAPACITY,path),'CAPACITY_WORKTREE_BYTES_CHANGED_'+name);
+ }
+ assert.equal(cmd(['-c','core.fileMode=true','diff','--no-ext-diff','--no-textconv',
+  '--raw','--no-abbrev','--no-renames','HEAD','--',...files]),'',
+ 'CAPACITY_WORKTREE_SHAPE_CHANGED');
+ assert.equal(cmd(['ls-files','--others','--exclude-standard','--',...files]),'',
+  'CAPACITY_UNTRACKED_SOURCE');
+ const verify=FEDERATION+'verify.mjs';
+ assert.equal(show(CAPACITY_BASE,verify),show(REVIEWED_FEDERATION,verify),
+  'CAPACITY_PREVIOUS_VERIFY_WAS_NOT_REVIEWED_FEDERATION');
+ const addition="import './capacity-runtime.test.mjs';\n";
+ assert.equal(current(verify).split(addition).length,2,'CAPACITY_VERIFY_SINGLE_IMPORT_REQUIRED');
+ assert.equal(current(verify).replace(addition,''),show(REVIEWED_FEDERATION,verify),
+  'CAPACITY_VERIFY_REVERSE_CHANGED_HISTORICAL_TESTS');
+});
 test('published host-only federation has exact reviewed content; existing live learning runtime stays protected',()=>{
  const base=cmd(['rev-parse','refs/remotes/origin/jh-fix3-secure-server']);
  const entry=(ref,path)=>cmd(['ls-tree',ref,'--',path]);
- assert.equal(cmd(['-c','core.fileMode=true','diff','--raw',REVIEWED_FEDERATION,'--',...publishedFiles]),'');
  for(const path of publishedFiles){
-  assert.equal(current(path),show(REVIEWED_FEDERATION,path),path);
-  assert.equal(entry('HEAD',path),entry(REVIEWED_FEDERATION,path),path);
+  const reviewed=path===FEDERATION+'verify.mjs'?REVIEWED_CAPACITY:REVIEWED_FEDERATION;
+  assert.equal(cmd(['-c','core.fileMode=true','diff','--raw',reviewed,'--',path]),'');
+  assert.equal(current(path),show(reviewed,path),path);
+  assert.equal(entry('HEAD',path),entry(reviewed,path),path);
   // Before merge origin has PR119; after merge it may have exactly this reviewed
   // federation. No new version or changed mode is accepted through this exception.
-  assert.ok([entry(REVIEWED_MAIN,path),entry(REVIEWED_FEDERATION,path)].includes(entry(base,path)),
+  // The capacity audit above additionally binds the entire fourteen-file
+  // origin snapshot and reverses verify.mjs's sole added test import.
+  assert.ok([entry(REVIEWED_MAIN,path),entry(REVIEWED_FEDERATION,path),entry(reviewed,path)].includes(entry(base,path)),
    'UNREVIEWED_BASE_FEDERATION_'+path);
  }
  const overlay='host-client-plugin-overlay';
@@ -168,8 +227,14 @@ test('legacy Stage42 protection also preserves PR72 producer contract and opt-in
  const producer=FEDERATION+'ANDROID-PRODUCER-COMPATIBILITY.md';
  assert.equal(current(producer),show(MOBILE,producer));
  for(const name of ['engine.mjs','store.mjs','host-observations.mjs','host-adapter.mjs',
-  'instructions.mjs','curation.mjs','regression.mjs','decisions.mjs','progress.mjs','owner-patch.mjs'])
-  assert.equal(current(FEDERATION+name),show(REVIEWED_MAIN,FEDERATION+name),name);
+  'instructions.mjs','curation.mjs','regression.mjs','decisions.mjs','progress.mjs','owner-patch.mjs']){
+  // Preserve the original historical contract as evidence for every input.
+  // Only the five capacity-reviewed core files use the exact successor bytes;
+  // all unchanged authority, adapter and instruction producers retain the pin.
+  assert.equal(show(CAPACITY_BASE,FEDERATION+name),show(REVIEWED_MAIN,FEDERATION+name),name);
+  const reviewed=Object.hasOwn(capacityObjects,name)?REVIEWED_CAPACITY:REVIEWED_MAIN;
+  assert.equal(current(FEDERATION+name),show(reviewed,FEDERATION+name),name);
+ }
  assert.ok(current(FEDERATION+'owner-host.mjs').includes("process.env.JH_HOST_MEMORY_BRIDGE === 'EXPLICIT_OWNER_HOST_MEMORY_V1'"));
  const runtime=current(FEDERATION+'server-runtime.mjs');
  assert.ok(runtime.includes('hostMemoryEnabled = false'));
