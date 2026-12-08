@@ -82,7 +82,8 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
   function status(args,session,metadata){
     const current=scope(session());if(!current)return {status:'owner_authorization_required'};
     const binding=chatBinding(current,metadata);if(!binding)return {status:'chat_session_required'};
-    return registered()&&isId(args.jobId)?queueFor().status(binding,args.jobId):{status:'job_unavailable'};
+    if(!registered()||!isId(args.jobId))return {status:'job_unavailable'};
+    return queueFor({create:false})?.status(binding,args.jobId)??{status:'job_unavailable'};
   }
   async function worker(req,res){
     if(req.url!==path)return false;
@@ -114,7 +115,10 @@ export function installNotebookBridge(config,ownerKey){
   if(!Buffer.isBuffer(ownerKey)||ownerKey.length!==32)throw Error('notebook_owner_key_required');
   const key=createHmac('sha256',ownerKey).update('JH notebooklm queue key v1').digest();
   let queue;
-  const queueFor=()=>queue??=openNotebookQueue(config,key);
+  const queueFor=({create=true}={})=>{
+    if(!queue&&create)queue=openNotebookQueue(config,key);
+    return queue;
+  };
   if(existsSync(join(config.stateDir,'private-notebooklm.sqlite')))queueFor();
   const bridge=createNotebookBridge({config,queueFor});
   return {...bridge,close(){queue?.close();key.fill(0);}};
@@ -130,7 +134,7 @@ export function registerNotebookTools({z,register,session,service}){
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},_meta:{'openai/fileParams':['file']}},
     (args,extra)=>invoke('submit',args,extra));
   register('jh_notebooklm_status',{title:'개인 NotebookLM 답과 인용 확인',
-    description:'같은 소유자 연결에서 접수한 작업의 상태를 읽습니다. 확인된 답과 실제 PDF 인용이 있을 때 표시합니다.',
-    inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},
+    description:'같은 소유자·대화에서 접수한 작업의 저장된 상태와 확인된 답·PDF 인용을 조회합니다. 저장 내용을 변경하거나 새 작업을 실행하지 않으며, 만료된 작업은 반환하지 않습니다.',
+    inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true}},
     (args,extra)=>invoke('status',args,extra));
 }

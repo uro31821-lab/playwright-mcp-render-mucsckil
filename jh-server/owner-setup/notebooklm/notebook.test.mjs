@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {createNotebookBridge,fetchSelectedPdf} from './bridge.mjs';
+import {createNotebookBridge,fetchSelectedPdf,installNotebookBridge} from './bridge.mjs';
 import {hash,MAX_PDF,notebookUrl,openNotebookQueue,target} from './queue.mjs';
+import {EXPECTED_CATALOG,EXPECTED_ORIGIN,validateOwnerConfiguration} from '../deployment/owner-config.mjs';
 
 const bytes=Buffer.from('%PDF-1.4\nSynthetic appointment record.\n%%EOF');
 const title='Fixture.pdf',notebook={title:'Test notebook'},question='Read the fixture.';
@@ -95,6 +96,69 @@ test('private jobs survive restart, expire without raw data and are never reassi
   f.queue.claim(worker);
   assert.equal(f.queue.locate('first',file.file_id,notebook,question).status,'request_expired');
   assert.equal(f.put('first','third-reference').status,'request_expired');
+});
+test('status preserves database bytes and hides jobs exactly at expiry without pruning',t=>{
+  const f=fixture(t);
+  f.queue.claim(worker);
+  const original=f.put(),claimed=f.queue.claim(worker);
+  const completed={jobId:original.jobId,lease:claimed.lease,outcome:'completed',ownerMatched:true,restricted:true,
+    question,sourceSha256:hash(bytes),sourceTitle:title,notebookTitle:notebook.title,
+    notebookUrl:'https://notebook.google.com/notebook/'+randomUUID(),answer:'A synthetic appointment record.',
+    citations:[{title,quote:'Synthetic appointment record.'}]};
+  assert.deepEqual(f.queue.complete(completed,worker),{status:'completed'});
+  f.tick(1000);
+  const later=f.queue.enqueue('first',{fileName:title},notebook,'Read the later fixture.',bytes,'later-file',worker);
+  assert.equal(later.status,'queued');
+  const dbFile=join(f.config.stateDir,'private-notebooklm.sqlite'),saved=readFileSync(dbFile);
+  assert.equal(f.queue.status('first',original.jobId).answer,completed.answer);
+  assert.deepEqual(f.queue.status('another',original.jobId),{status:'job_unavailable'});
+  assert.deepEqual(readFileSync(dbFile),saved);
+  f.tick(3598999);
+  assert.equal(f.queue.status('first',original.jobId).status,'completed');
+  assert.deepEqual(readFileSync(dbFile),saved);
+  f.tick(1);
+  assert.deepEqual(f.queue.status('first',original.jobId),{status:'job_unavailable'});
+  assert.deepEqual(f.queue.status('first',later.jobId),{status:'queued',jobId:later.jobId});
+  assert.deepEqual(f.queue.status('another',later.jobId),{status:'job_unavailable'});
+  assert.deepEqual(readFileSync(dbFile),saved);
+  const check=new DatabaseSync(dbFile,{readOnly:true});
+  try{
+    assert.equal(check.prepare('SELECT count(*) n FROM private_pdf_jobs').get().n,2);
+    assert.equal(check.prepare('SELECT count(*) n FROM notebooklm_expired_jobs').get().n,0);
+    assert.equal(check.prepare('SELECT count(*) n FROM notebooklm_expired_attachments').get().n,0);
+  }finally{check.close();}
+  // A write-path cleanup still expires the same request and preserves replay protection.
+  assert.deepEqual(f.queue.locate('first',file.file_id,notebook,question),{status:'request_expired'});
+});
+test('installed status never creates an absent queue and preserves owner and chat checks',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'jh-notebook-status-')),key=randomBytes(32);
+  const client='synthetic-status.apps.googleusercontent.com';
+  const config=validateOwnerConfiguration({version:1,serverOrigin:EXPECTED_ORIGIN,catalogDigest:EXPECTED_CATALOG,
+    googleWebClientId:client,allowedPresenterClientIds:[client],ownerSubject:'synthetic-status-owner',
+    ownerLabel:'Synthetic status owner',storageMount:dir,storageEpoch:'synthetic-status-epoch'});
+  mkdirSync(config.stateDir,{mode:0o700});
+  const previous=process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+  process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=worker;
+  let bridge;
+  t.after(()=>{
+    bridge?.close();key.fill(0);
+    if(previous===undefined)delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+    else process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=previous;
+    rmSync(dir,{recursive:true,force:true});
+  });
+  bridge=installNotebookBridge(config,key);
+  const session={owner:config.accountDigest,aud:config.serverOrigin,resource:config.serverOrigin+'/mcp',
+    client:'synthetic-client',notebookGrant:'synthetic-grant'};
+  const args={jobId:randomUUID()},metadata={'openai/session':'synthetic-chat'};
+  assert.deepEqual(bridge.status(args,()=>session,metadata),{status:'job_unavailable'});
+  for(const denied of [null,{...session,owner:'another-owner'},{...session,aud:'https://other.invalid'},
+    {...session,resource:'https://other.invalid/mcp'},{...session,notebookGrant:''}]){
+    assert.deepEqual(bridge.status(args,()=>denied,metadata),{status:'owner_authorization_required'});
+  }
+  assert.deepEqual(bridge.status(args,()=>session,{}),{status:'chat_session_required'});
+  assert.deepEqual(bridge.status(args,()=>session,{'openai/session':'','openai/subject':'synthetic-subject'}),{status:'chat_session_required'});
+  assert.deepEqual(readdirSync(config.stateDir),[]);
+  assert.equal(existsSync(join(config.stateDir,'private-notebooklm.sqlite')),false);
 });
 test('NotebookLM URL keeps observed numeric account selection and only official notebook targets',()=>{
   const uuid=randomUUID(),url='https://notebook.google.com/notebook/'+uuid;

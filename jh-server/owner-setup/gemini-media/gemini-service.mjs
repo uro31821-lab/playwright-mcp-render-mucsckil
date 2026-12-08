@@ -1,5 +1,5 @@
 /** Gemini media orchestration inside the existing owner service.
- * Pure local previews; one paid POST per immutable request; no restart replay.
+ * Local saved previews; one paid POST per immutable request; no restart replay.
  * The existing encrypted life.sqlite holds metadata, reservations and outputs.
  * A local budget is NOT proof of a Google credit balance or a billing hard cap.
  */
@@ -336,6 +336,16 @@ export function createGeminiMediaService({store, ownerDigest, config, client, cl
     }
     return accepted;
   }
+  function snapshot(requestId) {
+    if (!ID.test(requestId || '')) error('GEMINI_REQUEST_ID_INVALID');
+    const current = store.readGeminiMedia(ownerDigest, requestId).job;
+    // A result read must not reconcile the job or change its budget. Conservatively
+    // report an abandoned submission without persisting that recovery transition.
+    if (current && pending.has(current.state) && !running.has(requestId)) {
+      return publicJob({...current, state: 'UNKNOWN', code: 'RESTART_REQUIRES_RECONCILIATION', billingStatus: 'UNKNOWN'});
+    }
+    return publicJob(current);
+  }
   function get(requestId) {
     if (!ID.test(requestId || '')) error('GEMINI_REQUEST_ID_INVALID');
     const current = store.readGeminiMedia(ownerDigest, requestId).job;
@@ -349,6 +359,7 @@ export function createGeminiMediaService({store, ownerDigest, config, client, cl
   }
   function cancel(requestId) {
     return update(requestId, (job, budget) => {
+      if (job.cancelRequested) return;
       job.cancelRequested = true;
       if (job.state === 'PLANNED' || job.state === 'QUEUED') {
         releaseReservation(job, budget); job.state = 'CANCELLED'; job.code = 'CANCELLED_BEFORE_DISPATCH';
@@ -379,7 +390,7 @@ export function createGeminiMediaService({store, ownerDigest, config, client, cl
     return work;
   }
   function output(requestId) {
-    const job = get(requestId);
+    const job = snapshot(requestId);
     if (!job.ok || job.state !== 'RESULT_AVAILABLE' || job.kind !== 'generation' || !job.output) error('GEMINI_OUTPUT_NOT_AVAILABLE');
     const asset = store.loadGeminiMediaOutput(ownerDigest, requestId);
     if (!asset || asset.sha256 !== job.output.sha256) error('GEMINI_OUTPUT_READBACK_MISMATCH');
@@ -409,5 +420,5 @@ export function createGeminiMediaService({store, ownerDigest, config, client, cl
       delete budget.activeRequests[requestId];
     });
   }
-  return Object.freeze({status, preview, submit, get, refresh, cancel, output, drain, close});
+  return Object.freeze({status, preview, submit, snapshot, get, refresh, cancel, output, drain, close});
 }

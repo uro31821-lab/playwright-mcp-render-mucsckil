@@ -123,7 +123,7 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     });
   }
   function status(session,id){
-    prune();const row=db.prepare('SELECT id,state,result FROM private_pdf_jobs WHERE id=? AND session=?').get(id,mac(session));
+    const row=db.prepare('SELECT id,state,result FROM private_pdf_jobs WHERE id=? AND session=? AND expires>?').get(id,mac(session),clock());
     if(!row)return {status:'job_unavailable'};
     return {status:row.state,jobId:id,...(row.result?JSON.parse(open(id+'/reply',row.result).toString()):{})};
   }

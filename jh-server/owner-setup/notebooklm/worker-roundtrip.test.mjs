@@ -75,6 +75,9 @@ test('ordinary MCP and the private worker return one cited result to the origina
     });
     const origin = 'http://127.0.0.1:' + listener.address().port;
     await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp?catalog=103')));
+    const statusTool = (await client.listTools()).tools.find(tool => tool.name === 'jh_notebooklm_status');
+    assert.deepEqual(statusTool.annotations, {readOnlyHint: true, destructiveHint: false,
+      openWorldHint: false, idempotentHint: true});
     const ownerChat = 'synthetic-originating-chat';
     const call = async (name, args, chat = ownerChat) => {
       const response = await client.callTool({name, arguments: args, _meta: {'openai/session': chat}});
