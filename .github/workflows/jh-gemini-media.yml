@@ -48,6 +48,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -85,6 +86,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -104,10 +106,19 @@ jobs:
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs jh-server/owner-setup/station-web-worker/repair-search.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the existing-Node update delivery from reviewed Git inputs
+        shell: powershell
+        run: |
+          $upgradePath = Join-Path $env:RUNNER_TEMP 'JH Station update delivery'
+          $sourceCommit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node jh-server/owner-setup/station-web-worker/build-upgrade.mjs --output $upgradePath --expected-commit $sourceCommit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_ENV -Encoding utf8 -Value "JH_STATION_UPGRADE_TEST_ROOT=$upgradePath"
       - name: Verify the existing-Node Station upgrade and preserved native scheduler state
         shell: powershell
         env:
           CI: 'true'
         run: |
-          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/upgrade-station.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station-native.test.mjs jh-server/owner-setup/station-web-worker/receiver-health.test.mjs jh-server/owner-setup/station-web-worker/checkout-client.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/build-upgrade.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station-native.test.mjs jh-server/owner-setup/station-web-worker/receiver-health.test.mjs jh-server/owner-setup/station-web-worker/checkout-client.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

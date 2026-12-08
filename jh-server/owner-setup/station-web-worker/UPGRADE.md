@@ -19,7 +19,7 @@
 ## 실행 방법
 
 1. 기존 JH Station을 등록한 Windows 사용자로 로그인한 상태에서 업데이트 ZIP을 **전부 압축 해제**합니다.
-2. 압축을 푼 폴더의 **`upgrade-station.cmd`를 더블클릭**합니다.
+2. 압축을 푼 폴더의 **`실행.cmd` 하나를 더블클릭**합니다.
 3. 마지막 결과가 표시될 때까지 창을 유지합니다. 결과 화면을 보내면 서버 연결과 실제 작업 반환 여부를 이어서 확인할 수 있습니다.
 
 Google 계정 등록을 다시 진행하지 않습니다. 실행에 필요한 파일은 같은 폴더에 둬야 합니다.
@@ -56,6 +56,18 @@ PC가 꺼져 있거나 해당 Windows 사용자가 로그아웃한 상태에서�
 
 ## 배포 파일 구성 확인
 
-배포자는 `upgrade-manifest.json`에 승인된 기존 파일 목록과 새 파일 목록을 기록합니다. 기존 기준은 `c8af022`의 9개 실행 파일이며, 검색 복구가 적용된 PC는 `browser.mjs`만 검토된 `558e19c` 파일로 바뀐 목록을 함께 허용합니다. 새 코드에 모듈이 추가되면 `buildUpgradeManifest`의 명시적 `files` 목록에도 추가해야 합니다.
+배포자는 `build-upgrade.mjs`로 기존 PC용 업데이트 폴더를 만듭니다. 새 설치용 `build-bundle.mjs`와 구별하며, 업데이트 폴더에는 Node 실행 파일이나 Playwright 패키지를 넣거나 내려받지 않습니다. 기존 기준은 `c8af02216bfbe4b21f04b9ea03f11b2745eb8a9f`의 9개 실행 파일이며, 검색 복구가 적용된 PC는 `browser.mjs`만 검토된 `558e19c337f353bc0aa38546ee5be255ca2034df` 파일로 바뀐 목록을 함께 허용합니다. 생성기는 이 두 커밋의 고정 Git blob·SHA-256을 실제 Git 객체와 대조하며, 대상 PC에서 읽은 해시로 허용 목록을 늘리지 않습니다.
+
+저장소 루트에서 다음 명령을 실행합니다. `VERIFIED_FULL_COMMIT_SHA`는 검증한 40자리 커밋 SHA로 바꾸고, 출력에는 아직 없는 새 폴더를 지정합니다.
+
+```text
+node jh-server/owner-setup/station-web-worker/build-upgrade.mjs --output ../JH_Station_Update --expected-commit VERIFIED_FULL_COMMIT_SHA
+```
+
+현재 HEAD가 지정한 커밋과 다르거나 필요한 Git 기록이 없거나 후보 소스가 수정돼 있으면 생성이 중단됩니다. 배포용 파일은 그 커밋의 Git blob 바이트로 복사하므로 작업 PC의 줄바꿈 설정에 따라 달라지지 않습니다. 생성한 `upgrade-manifest.json`은 승인된 기존 목록과 새 `UPGRADE_REQUIRED_FILES` 목록을 포함하고, `BUILD-SOURCES.json`에는 원본 커밋·blob·파일 해시와 후보 식별자를 남깁니다. 새 모듈은 먼저 명시적 필수 파일 목록에 추가해야 합니다.
+
+최상위 실행 진입점은 하나이며, 검증된 `upgrade-station.cmd` 원본을 `실행.cmd`로 복사합니다. Windows CI는 이 생성기가 만든 같은 구성의 폴더를 사용해 실제 CMD·예약 작업 전환·기존 상태 보존·현재 RESULT 기록을 확인합니다. 시험에 사용하는 인증 자료는 가상이며 운영 서버 요청 전에 중단합니다. 생성 성공이나 CI 결과를 실제 병원 PC 적용 또는 서버 연결 성공으로 표시하지 않습니다.
+
+검증한 폴더는 기존 JH Windows 전달용 무결성 검사·포장 절차로 ZIP과 짝이 되는 manifest를 만듭니다. 이미 만든 ZIP·manifest 쌍을 덮어쓰지 않습니다.
 
 업데이트 실행기는 `upgrade-station.mjs`, `repair-search.mjs`, `install.mjs`, `managed-runtime.mjs`를 함께 사용합니다. 이는 검증 도우미를 재사용하기 위한 구성입니다. 기존 설치 프로그램이나 Node 설치 과정을 다시 실행하지 않습니다.
