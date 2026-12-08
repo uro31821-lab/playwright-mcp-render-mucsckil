@@ -1,0 +1,10 @@
+--- a/plugin.json
++++ b/plugin.json
+@@ -174 +174 @@
+-  "version": "1.34.326"
++  "version": "1.34.327"
+--- a/.codex-plugin/plugin.json
++++ b/.codex-plugin/plugin.json
+@@ -43 +43 @@
+-  "version": "1.34.326",
++  "version": "1.34.327",

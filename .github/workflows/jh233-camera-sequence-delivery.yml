@@ -1,0 +1,57 @@
+name: JH233 camera sequence delivery review
+
+on:
+  push:
+    branches: ['kabiseo-jh233-camera-sequence-20261209']
+    paths:
+      - 'jh-dev-tools/windows-delivery/jh233/**'
+      - 'jh-dev-tools/camera-settings-sequence/**'
+      - '.github/workflows/jh233-camera-sequence-delivery.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jh233-camera-sequence-delivery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-delivery:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Require Windows PowerShell 5.1
+        run: |
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'Windows PowerShell 5.1 required' }
+          $PSVersionTable.PSVersion.ToString()
+      - name: Record reviewed updater and fixture hashes
+        run: |
+          Get-ChildItem './jh-dev-tools/windows-delivery/jh233/delivery' -File -Recurse | Sort-Object FullName | ForEach-Object { $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256; Write-Host ($hash.Hash.ToLowerInvariant() + '  ' + $_.FullName) }
+          Get-ChildItem './jh-dev-tools/windows-delivery/jh233/tests' -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { $hash = Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256; Write-Host ($hash.Hash.ToLowerInvariant() + '  ' + $_.Name) }
+      - name: Verify FIX2 guard preservation and release pins
+        run: python './jh-dev-tools/windows-delivery/jh233/tests/check_source_guards.py'
+      - name: Validate exact scripts and harmless delivery scenarios
+        run: |
+          & './jh-dev-tools/windows-delivery/jh233/tests/Test-JH233Delivery.ps1' -KitRoot './jh-dev-tools/windows-delivery/jh233/delivery'
+          if (-not $?) { throw 'JH233 delivery regressions failed' }
+
+
+  client-settings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Validate client settings and unchanged baseline failures
+        run: python jh-dev-tools/camera-settings-sequence/check_regressions.py

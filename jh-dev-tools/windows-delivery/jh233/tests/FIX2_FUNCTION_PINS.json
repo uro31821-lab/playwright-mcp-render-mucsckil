@@ -1,0 +1,60 @@
+{
+  "schema": "JH233_FIX2_PRESERVED_FUNCTIONS_V1",
+  "records": {
+    "internal/JH233-UPDATE.ps1": {
+      "baselineFileSha256": "b09a9501ab8f3f354a230124f4c7578278891b2bf86b79dbf61b2a8a57bd13d5",
+      "marker": "# MAIN_ENTRY",
+      "functions": {
+        "Evidence": "e509d3588f82ba3d0a3928b857ce474af015c2461231bde25031a39d1a6d27ff",
+        "AddLog": "9f60dc7ba4e2d69159f2182be62150a7d98545093d34713ae55298206959ad86",
+        "Sha256": "8ddbf9c7b93ec4205a009f66911b3ab925789e8f58c4754eea3c08cbbc5e383c",
+        "Hash256": "6f19df5a72a18d782d364075d088173eb19ae42030f61c227a9657f06db48ed9",
+        "TextSha": "900ed077549f62a446173e5d7642baa87c061a0dea6ba20ff51e896657b0df88",
+        "ExecNative": "54861f223b628536da9c9dc105b40b67b5a9a8a7f384b77f46f39c3a5b63a209",
+        "WriteNewUtf8": "53ad1210f07c71c536e247f6d8fac304977d208b45e46b866d6da29c912414f6",
+        "AssertExactProperties": "574263c59496af7057c2c5b7e601f1ae3b41d5bb32170c68953f37672e7a7ea6",
+        "ReadEntryRecordMap": "99bdb9b0dbd3e598732341963111dff8f65e7317d86218e990f838f40c358884",
+        "AssertArchiveEntryMap": "11e934f5392bc886a5420610a6b7920ba4320439b5657748d38a5d43c7914b7b",
+        "AssertTargetMetadata": "2a30224e31aefa7822f2dd8286b743e4fc80a1aa8471534ad5e702d1fac62eaf",
+        "AssertPayloadUnchanged": "964b9177399d08870cc4fc403eeb6a898d3c74d435fc0c260c93071b35891799",
+        "AssertSignedCandidate": "4f4d355b08c72cf1cc7d1c3a929bf32529dea60b12a86a7630f33daf92a9609c",
+        "Read-Jh232StoppedReport": "46d61f612a8c1078acf0e78235680822f479e0411d8d86cf25409fd5fa8a792a",
+        "Test-Jh232History": "d39509e1a857ab288275964a2357d9b87031791d99af06c64db2f11d93669fcf",
+        "Assert-Jh232HistoryRules": "5b7fbe64aca46a139a47d45ec9da695b1689dce06e48f973775c5db11bdc6d0e",
+        "AssertCrashGate": "9b981c0c3b6b4aeecc2649e896db20cd85d19efdc94a71bc6efa477ace59fb1c",
+        "Find-Keytool": "45d1672f29b3d487c6094adb09d36f70b7fef8c20ce28c1ec374f7aac8f411e2",
+        "Set-TemporarySecret": "cd817cae61dcc1ee268672e6c2a115567c935c9bad2164cbe78694285e4044bc",
+        "Clear-TemporarySecrets": "7a2a2051244d63df898cb8b0f4bfcbb92b0e47f79aa70151eebca02f55b22cd6",
+        "Read-PublicSignerCert": "10ecf803eab2d6e32f3552c99dfac8f4f80b914503e049cd1bfa3c0e0e581b3e",
+        "Auto-FindOriginalSigner": "f6b4eaed624e256df0319e83831afee0d2efd8b8e10c315af9e11559bb586ce0",
+        "FindAndroidTools": "2c27064b4f0f2b37f5298f815e2fde1518cf35baa1edc6ade85ffdaebedbcf3e",
+        "ApkMetadata": "a8cd9e0c59108a34c736f70b250a49497babe85e3ac78a7eb476c122ff00b60c",
+        "ApkCertificate": "54958d22827563375b58063a0211666e82352634915bd4e641e32bd14ca17144",
+        "GetOneDevice": "98a1249eecb1628fbcd52e2baf8ae715a16c67c62cfc114cff3e8ba8a5bd61cf",
+        "ReadInstalledApk": "b3e1012da833ba1b6aabe3377b3e745f39b0abb33348844587042c004d32acf8",
+        "SignOrReuse": "de34f0b5148058b24010964688568a190f87359f53e56495157337b6d6b85a00",
+        "Test-Jh232Decision": "858616959ce3fedb0d47b1875b2c2044c4f32fe2aaf0b31eab0b1cccb9e4daef",
+        "Assert-Jh232DecisionRules": "5872b6e8c6ab2e08037942e47b208460462105ab26c0a9eefc4a1c43dca737d6",
+        "Get-Jh232Binding": "b8dbe493af1d5397ccd319d6ce6678eae2b8172f33f00fdc78606bcd47c77c21",
+        "Request-Jh232Consent": "4f6adc2790f2f2d32d9abec4eb3e1d3ae7e0a0dc26e1ab3b7d372c9bebddc419",
+        "Assert-Jh232Usb": "cc4410c486a02c4ab8831faa730358e0ca7e654f3b6245995fb3e1ab2f5c7597",
+        "Get-Jh232InstallRecord": "04976e057727c0cb34fda004efdd5c67becab0af411afd1787fd80e843d6901f",
+        "CreateInstallJournal": "a6157376f1cf537a27f574b25045e6f54cf808370b7976fea17eb3d6abb4ac6b",
+        "Invoke-Jh232Update": "af958249a8a904aabb756cd2538fd9393bac9c8c3d50c6edf1737f20ca946ee0"
+      },
+      "wholeParentEntryMapTailSha256": "ca3537ab1ce63769a840cf3699c9b48d694f008808d3f24359e668e0f1aeb46f"
+    },
+    "internal/BOOTSTRAP.ps1": {
+      "baselineFileSha256": "5034054300b5cb1e65ffb79a23598918d03391911c0d3bb941c9a34b06aa4a75",
+      "marker": "# BOOTSTRAP_MAIN_ENTRY",
+      "functions": {
+        "BootWriteNew": "9f737df8f0bfd157ea059613cc83f88368c15e39a63c9aa8aaf1f84a9d808921",
+        "Assert-JhCloudSourceTag": "5288c52af022d5d0a0fcc21ecb3e58e5e00c392374338a32734ae4c88672d0cb",
+        "Assert-JhPathItem": "c29cac98e66fb6913339e5e12f371b58f8fff793eac849b89d72d219db740ecf",
+        "Assert-JhFolderChain": "41435c471ce1dfd503c3dec9d989d2c2105150ac9155a6c2af86e3b8efde6178",
+        "New-JhPhysicalDir": "4d36cccb13d8c46ac6790f142d58de5f301245390e25b4b893b2a2b649103e41",
+        "Copy-JhStreamChecked": "252234050fb91e7da8a61812b349c21789104f26cf4347800f21ab614d2ff22b"
+      }
+    }
+  }
+}
