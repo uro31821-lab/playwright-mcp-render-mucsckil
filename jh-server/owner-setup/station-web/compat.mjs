@@ -45,6 +45,13 @@ function decode(args, checkout = false) {
     const request = normalizeSiteRequest(input.request);
     if (request) return {operation: 'sites', args: request};
   }
+  if (checkout && input?.operation === 'phone' && exact(input,['operation','request'])) {
+    const request=input.request;
+    if (request?.operation==='open'&&exact(request,['operation','jobId'])&&jobId.test(request.jobId??''))
+      return {operation:'phone',args:request};
+    if (request?.operation==='status'&&exact(request,['operation','channelId'])&&/^[a-f0-9]{64}$/u.test(request.channelId??''))
+      return {operation:'phone',args:request};
+  }
   if (input?.operation === 'status' && exact(input, ['operation', 'jobId']) &&
       typeof input.jobId === 'string' && jobId.test(input.jobId)) return {operation: 'status', args: {jobId: input.jobId}};
   if (input?.operation === 'submit' && exact(input, ['operation', 'requestId', 'task']) &&

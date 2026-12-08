@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Script} from 'node:vm';
+import test from 'node:test';
+import {validateOwnerConfiguration,EXPECTED_ORIGIN,EXPECTED_CATALOG} from '../deployment/owner-config.mjs';
+import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
+import {cert,jwt} from '../owner-enrollment/integration-fixture.mjs';
+import {createPhoneHttp} from './phone-http.mjs';
+import {PHONE_PATH,PHONE_TTL_MS} from './phone-contract.mjs';
+
+const OAuth2Client = createRequire(new URL('../owner-enrollment/package.json',import.meta.url))('google-auth-library').OAuth2Client;
+const clientId = 'phone-http-fixture.apps.googleusercontent.com', subject = 'phone-http-owner-fixture';
+const id = '1'.repeat(64), otherId = '2'.repeat(64), frameId = 'f'.repeat(64);
+const jobId = '793df771-a1be-4172-a13c-a89b8517a1d0';
+const snapshot = (overrides = {}) => ({
+  sessionId:'fe57af98-89bc-4ffc-9a7a-a66635430d5c', actionId:'0d7cda70-f81d-45e6-a8d8-9f70666c4f6b',
+  state:'ready',revision:7,merchantId:'synthetic-merchant',url:'https://merchant.example/details',
+  title:'합성 휴대폰 작업',controls:[{ref:'r_'+'a'.repeat(32),action:'fill',field:'contact_name',label:'연락 이름'},
+    {ref:'r_'+'b'.repeat(32),action:'click',label:'선택한 항목 확인'},
+    {ref:'r_'+'c'.repeat(32),action:'select',field:'option',label:'규격',
+      options:[{value:'',label:'기본 옵션'},{value:'large',label:'큰 옵션'}]}],...overrides
+});
+const manualSnapshot = (payment = false) => snapshot(payment ? {
+  state:'user_control',controls:[],reason:'checkout_user_control',handoff:{surface:'hospital_pc_window',reason:'payment'},
+  summary:{merchant:'합성 판매처',purpose:'선택한 시험 상품',amount:23000,currency:'KRW',selectedOptions:['수량 1']},
+  finalControl:{label:'결제하기',observed:true,automatable:false}
+} : {state:'needs_user',controls:[],reason:'checkout_authentication_required',
+  handoff:{surface:'hospital_pc_window',reason:'authentication'}});
+const tinyFrame = () => ({frameId,mimeType:'image/jpeg',data:Buffer.from([255,216,255,217]).toString('base64'),
+  width:640,height:480,capturedAt:Date.now()});
+
+async function fixture(t, {verify,act: suppliedAct} = {}) {
+  let at = Date.now(), currentView = {status:'ready',channelId:id,job:{jobId,status:'completed',result:snapshot()}};
+  const expires = new Map([[id,at+PHONE_TTL_MS],[otherId,at+PHONE_TTL_MS]]);
+  const config = validateOwnerConfiguration({version:1,serverOrigin:EXPECTED_ORIGIN,catalogDigest:EXPECTED_CATALOG,
+    googleWebClientId:clientId,allowedPresenterClientIds:[clientId],ownerSubject:subject,ownerLabel:'Synthetic phone owner',
+    storageMount:join(tmpdir(),'jh-phone-http-synthetic'),storageEpoch:'phone-http-synthetic-epoch'});
+  const client = new OAuth2Client();
+  client.getFederatedSignonCertsAsync = async () => ({certs:{fixture:cert},format:'PEM'});
+  const realVerifier = new GoogleOwnerVerifier({clientId,allowedSubjects:[subject],allowedPresenters:[clientId],clock:() => at,oauthClient:client});
+  const calls = {view:[],act:[],verify:[]};
+  const broker = {
+    describe(channel) {const expiry=expires.get(channel); return expiry > at ? {id:channel,expiresAt:expiry} : null;},
+    view(channel) {calls.view.push(channel); return {...currentView,channelId:channel,expiresAt:expires.get(channel)};},
+    async act(channel,input) {
+      calls.act.push({channel,input:structuredClone(input)});
+      return suppliedAct ? suppliedAct(channel,input) : {status:'queued',commandId:input.requestId,secret:'BROKER_EXTRA_MUST_NOT_REFLECT'};
+    }
+  };
+  const service = createPhoneHttp({config,broker,clock:() => at,verifier:{async verify(token,nonce) {
+    calls.verify.push({nonce});
+    return verify ? verify({token,nonce,config}) : realVerifier.verify(token,nonce);
+  }}});
+  const server = createServer((req,res) => {
+    service.handle(req,res).then(handled => {if (!handled) res.writeHead(404).end();}, () => res.writeHead(500).end());
+  });
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => {service.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));});
+  async function page(channel = id, cookie) {
+    const response = await fetch(base+PHONE_PATH+'?id='+channel,{headers:cookie?{cookie}:{},redirect:'manual'});
+    const text = await response.text();
+    return {id:channel,response,text,cookie:response.headers.getSetCookie()[0]?.split(';')[0],
+      csrf:text.match(/name="csrf" value="([a-f0-9]{64})"/u)?.[1],
+      nonce:text.match(/data-nonce="([a-f0-9]{64})"/u)?.[1]};
+  }
+  function proof(opened,claims = {}) {
+    const time = Math.floor(at/1000);
+    return jwt({iss:'https://accounts.google.com',aud:clientId,azp:clientId,sub:subject,iat:time,exp:time+180,
+      nonce:opened.nonce,...claims});
+  }
+  async function authenticate(opened,{claims,fields={},headers={},token} = {}) {
+    const idToken = token ?? proof(opened,claims);
+    const response = await fetch(base+PHONE_PATH+'/auth',{method:'POST',redirect:'manual',
+      headers:{origin:config.serverOrigin,cookie:opened.cookie ?? '',...headers},
+      body:new URLSearchParams({id:opened.id,csrf:opened.csrf??'',idToken,...fields})});
+    return {response,text:await response.text(),cookie:response.headers.getSetCookie()[0]?.split(';')[0],idToken};
+  }
+  async function login(channel = id) {
+    const opened = await page(channel), approved = await authenticate(opened);
+    assert.equal(approved.response.status,303,approved.text);
+    const app = await page(channel,approved.cookie);
+    const csrf = app.text.match(new RegExp('\\)\\("'+channel+'","([a-f0-9]{64})"\\);','u'))?.[1];
+    assert(csrf,'authenticated page has its separate action CSRF');
+    return {...approved,id:channel,csrf,opened,app};
+  }
+  async function state(session,channel = session?.id ?? id,headers = {}) {
+    const response = await fetch(base+PHONE_PATH+'/state?id='+channel,{headers:{...(session?.cookie?{cookie:session.cookie}:{}),...headers}});
+    return {response,value:await response.json()};
+  }
+  async function action(session,action = {kind:'frame'},extra = {},headers = {}) {
+    const request = {id:session?.id ?? id,csrf:session?.csrf ?? '3'.repeat(64),requestId:randomUUID(),revision:7,action,...extra};
+    const response = await fetch(base+PHONE_PATH+'/action',{method:'POST',headers:{origin:config.serverOrigin,
+      'content-type':'application/json',...(session?.cookie?{cookie:session.cookie}:{}),...headers},body:JSON.stringify(request)});
+    return {response,value:await response.json(),request};
+  }
+  return {config,base,calls,service,broker,page,proof,authenticate,login,state,action,get at(){return at;},
+    advance(ms){at+=ms;},setExpiry(channel,value){expires.set(channel,value);},
+    setView(value){currentView=structuredClone(value);}};
+}
+
+test('phone locator reveals no task, image or authority before owner sign-in; exact routes preserve worker handler', async t => {
+  const f = await fixture(t);
+  f.setView({status:'needs_user',channelId:id,job:{jobId,status:'needs_user',result:manualSnapshot()},frame:tinyFrame()});
+  const opened = await f.page();
+  assert.equal(opened.response.status,200);
+  assert.match(opened.cookie,/^__Host-jh-station-phone=[a-f0-9]{64}$/u);
+  assert.match(opened.response.headers.get('set-cookie'),/Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=(?:[1-5]?\d\d|600)$/u);
+  assert.equal(opened.response.headers.get('referrer-policy'),'no-referrer');
+  assert.match(opened.response.headers.get('cache-control'),/no-store/u);
+  assert.match(opened.response.headers.get('content-security-policy'),/frame-ancestors 'none'/u);
+  assert.match(opened.response.headers.get('content-security-policy'),/script-src 'nonce-/u);
+  for (const secret of ['합성 휴대폰 작업',jobId,frameId,tinyFrame().data]) assert(!opened.text.includes(secret));
+  assert.equal(f.calls.view.length,0);
+  assert.equal((await f.state(null)).response.status,401);
+  assert.equal((await f.action(null)).response.status,401);
+  assert.equal(f.calls.act.length,0);
+  assert.equal((await fetch(f.base+PHONE_PATH+'/worker',{method:'POST'})).status,404);
+  assert.equal((await fetch(f.base+PHONE_PATH+'?id='+id+'&extra=1')).status,400);
+  assert.equal((await fetch(f.base+PHONE_PATH+'/state?id='+id,{method:'POST'})).status,400);
+});
+
+test('real Google library owner proof rotates cookie and CSRF, limits one channel, and exposes only projected private state', async t => {
+  const f = await fixture(t);
+  const session = await f.login();
+  assert.notEqual(session.cookie,session.opened.cookie);
+  assert.notEqual(session.csrf,session.opened.csrf);
+  assert.equal(session.response.headers.get('location'),PHONE_PATH+'?id='+id);
+  assert.equal(session.text,'');
+  assert(!session.app.text.includes(session.idToken));
+  assert(!session.app.text.includes('accounts.google.com/gsi/client'));
+  assert.equal((await f.state(session)).value.job.result.title,'합성 휴대폰 작업');
+  assert.equal((await f.state({id,cookie:session.opened.cookie})).response.status,401);
+  assert.equal((await f.state(session,otherId)).response.status,401);
+  assert.equal((await f.action(session,{kind:'frame'},{id:otherId})).response.status,401);
+  assert.equal((await f.authenticate(session.opened)).response.status,403);
+  assert.equal(f.calls.verify.length,1,'consumed login proof is not verified twice');
+  for (const script of session.app.text.matchAll(/<script nonce="[a-f0-9]+">([\s\S]*?)<\/script>/gu)) new Script(script[1]);
+  assert(!session.app.text.includes('innerHTML'));
+});
+
+test('owner, audience and nonce mismatch consume proof without reflecting the ID token or verifier exception', async t => {
+  const f = await fixture(t);
+  for (const claims of [{sub:'different-owner'},{aud:'other.apps.googleusercontent.com'},{nonce:'9'.repeat(64)}]) {
+    const opened = await f.page(), denied = await f.authenticate(opened,{claims});
+    assert.equal(denied.response.status,403);
+    assert(!denied.text.includes(denied.idToken));
+    assert.equal((await f.authenticate(opened)).response.status,403);
+    assert.equal((await f.state({id,cookie:opened.cookie})).response.status,401);
+  }
+  const raw = await fixture(t,{verify:async () => {throw Error('SECRET_VERIFIER_EXCEPTION');}});
+  const failed = await raw.authenticate(await raw.page());
+  assert.equal(failed.response.status,403);
+  assert(!failed.text.includes('SECRET_VERIFIER_EXCEPTION'));
+});
+
+test('login CSRF, origin, FetchSite, duplicate cookies and duplicate form fields cannot establish a session', async t => {
+  const f = await fixture(t), opened = await f.page();
+  for (const request of [
+    {headers:{origin:'https://untrusted.example'}},
+    {headers:{'sec-fetch-site':'cross-site'}},
+    {headers:{cookie:opened.cookie+'; '+opened.cookie}},
+    {headers:{authorization:'Bearer synthetic-other-authority'}},
+    {fields:{csrf:'b'.repeat(64)}},
+    {fields:{id:otherId}}
+  ]) assert.equal((await f.authenticate(opened,request)).response.status,403);
+  for (const field of ['csrf','idToken']) {
+    const form = new URLSearchParams({id,csrf:opened.csrf,idToken:f.proof(opened)});
+    form.append(field,form.get(field));
+    const duplicated = await fetch(f.base+PHONE_PATH+'/auth',{method:'POST',
+      headers:{origin:f.config.serverOrigin,cookie:opened.cookie},body:form});
+    assert.equal(duplicated.status,400,field+' duplicates cannot establish a session');
+  }
+  assert.equal(f.calls.verify.length,0);
+  assert.equal((await f.authenticate(opened)).response.status,303,'unconsumed matching proof remains usable');
+});
+
+test('callback is consumed before async verification and expiry is rechecked after verification', async t => {
+  let release, entered;
+  const started = new Promise(resolve => {entered=resolve;});
+  const hold = new Promise(resolve => {release=resolve;});
+  const f = await fixture(t,{verify:async ({config}) => {entered(); await hold; return {accountDigest:config.accountDigest};}});
+  const opened = await f.page(), first = f.authenticate(opened);
+  await started;
+  assert.equal((await f.authenticate(opened)).response.status,403);
+  assert.equal(f.calls.verify.length,1);
+  f.advance(PHONE_TTL_MS+1); release();
+  const expired = await first;
+  assert.equal(expired.response.status,410);
+  assert.equal(expired.cookie,undefined);
+  assert.equal((await f.state({id,cookie:opened.cookie})).response.status,401);
+});
+
+test('authenticated actions enforce same Origin, FetchSite, current CSRF, exact bounded JSON and original request IDs', async t => {
+  const f = await fixture(t), session = await f.login();
+  for (const [extra,headers] of [
+    [{},{origin:'https://untrusted.example'}],[{},{'sec-fetch-site':'cross-site'}],
+    [{},{cookie:session.cookie+'; '+session.cookie}],[{csrf:session.opened.csrf},{}],
+    [{extra:true},{}],[{requestId:'not-a-uuid'},{}],[{revision:0},{}]
+  ]) assert((await f.action(session,{kind:'frame'},extra,headers)).response.status >= 400);
+  for (const action of [{kind:'release'},{kind:'click',frameId,x:4096,y:10},
+    {kind:'text',frameId,text:'x'.repeat(2049)},{kind:'key',frameId,key:'F12'},
+    {kind:'control',ref:'r_'+'a'.repeat(32),action:'click',value:'forbidden'}])
+    assert.equal((await f.action(session,action)).response.status,400);
+  const duplicated = '{"id":"'+id+'","csrf":"'+session.csrf+'","requestId":"'+randomUUID()+'","revision":7,"revision":8,"action":{"kind":"frame"}}';
+  const response = await fetch(f.base+PHONE_PATH+'/action',{method:'POST',headers:{origin:f.config.serverOrigin,
+    cookie:session.cookie,'content-type':'application/json'},body:duplicated});
+  assert.equal(response.status,400);
+  assert.equal(f.calls.act.length,0);
+  const requestId = randomUUID();
+  const first = await f.action(session,{kind:'click',frameId,x:22,y:33},{requestId});
+  const replay = await f.action(session,{kind:'click',frameId,x:22,y:33},{requestId});
+  assert.equal(first.response.status,200);
+  assert.equal(replay.value.commandId,requestId);
+  assert.deepEqual(f.calls.act[0].input,f.calls.act[1].input);
+  assert.equal(f.calls.act[0].input.requestId,requestId);
+});
+
+test('private typed input reaches only broker action; responses, pages and errors never echo input or extra broker fields', async t => {
+  const f = await fixture(t), session = await f.login();
+  const secret = 'PHONE_PRIVATE_INPUT_MUST_NOT_ECHO_87012';
+  const response = await f.action(session,{kind:'text',frameId,text:secret});
+  assert.equal(response.response.status,200);
+  assert.equal(f.calls.act.at(-1).input.action.text,secret);
+  const state = await f.state(session), app = await f.page(id,session.cookie);
+  for (const visible of [JSON.stringify(response.value),JSON.stringify(state.value),app.text]) {
+    assert(!visible.includes(secret));
+    assert(!visible.includes('BROKER_EXTRA_MUST_NOT_REFLECT'));
+    assert(!visible.includes(session.idToken));
+  }
+  const failing = await fixture(t,{act:async () => {throw Error(secret);}});
+  const failed = await failing.action(await failing.login(),{kind:'text',frameId,text:secret});
+  assert.equal(failed.response.status,503);
+  assert.deepEqual(failed.value,{status:'unavailable',reason:'phone_outcome_unknown'});
+  assert(!JSON.stringify(failed.value).includes(secret));
+});
+
+test('expired, replaced or rolled-back browser sessions cannot read or act and closed service revokes them', async t => {
+  const f = await fixture(t), session = await f.login();
+  f.setExpiry(id,f.at+PHONE_TTL_MS-1);
+  assert.equal((await f.state(session)).response.status,401,'changed channel expiry is a different binding');
+  f.setExpiry(id,f.at+PHONE_TTL_MS);
+  f.advance(PHONE_TTL_MS+1);
+  assert.equal((await f.state(session)).response.status,401);
+  assert.equal((await f.action(session)).response.status,401);
+  const later = await fixture(t), active = await later.login();
+  later.advance(-1);
+  assert.equal((await later.state(active)).response.status,503);
+  later.advance(1);
+  assert.equal((await later.state(active)).response.status,401);
+  later.service.close();
+  assert.equal((await later.state(active)).response.status,503);
+});
+
+test('pending owner challenges are bounded and successful login releases a pending slot', async t => {
+  const f = await fixture(t), pages = [];
+  for (let i=0;i<64;i++) pages.push(await f.page());
+  assert(pages.every(page => page.response.status===200));
+  assert.equal((await f.page()).response.status,429);
+  assert.equal((await f.authenticate(pages[0])).response.status,303);
+  assert.equal((await f.page()).response.status,200);
+});
+
+test('private frames are normalized and restricted to manual state; returned state carries no private frame', async t => {
+  const f = await fixture(t), session = await f.login(), frame = tinyFrame();
+  f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()},frame,secret:'NO_REFLECTION'});
+  const visible = (await f.state(session)).value;
+  assert.deepEqual(visible.frame,frame);
+  assert(!Object.hasOwn(visible,'secret'));
+  f.setView({status:'ready',job:{jobId,status:'completed',result:snapshot()},frame});
+  assert(!Object.hasOwn((await f.state(session)).value,'frame'));
+  f.setView({status:'returned',job:{jobId,status:'completed',result:manualSnapshot()},frame});
+  assert(!Object.hasOwn((await f.state(session)).value,'frame'));
+  f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()},frame:{...frame,data:'<script>not an image</script>'}});
+  assert.deepEqual((await f.state(session)).value,{status:'unavailable',reason:'phone_unavailable'});
+});
+
+const realBrowser = {timeout:60000,skip:process.env.CI !== 'true' && !process.env.CHROME_BIN
+  ? 'Actual mobile Chromium UI NOT_RUN locally; set CHROME_BIN (required in CI)' : false};
+test('actual mobile browser signs in, selects a control, sends private touch/text, and preserves payment/returned boundaries', realBrowser, async t => {
+  const {chromium} = await import('playwright');
+  let f;
+  const frame = tinyFrame();
+  f = await fixture(t,{act:async (_channel,input) => {
+    if (input.action.kind==='frame') f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()},frame});
+    return {status:'queued',commandId:input.requestId};
+  }});
+  const browser = await chromium.launch({headless:true,...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {channel:'chrome'}),
+    args:['--no-sandbox']});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  let dropActionResponse = true;
+  // All navigation stays in intercepted synthetic HTTPS/loopback. The only
+  // owner token is signed by the existing synthetic test certificate.
+  await context.route('**/*',async route => {
+    const url = new URL(route.request().url());
+    if (url.origin===f.config.serverOrigin) {
+      const request = route.request(), headers = {...await request.allHeaders()};
+      delete headers.host; delete headers['content-length'];
+      const response = await fetch(f.base+url.pathname+url.search,{method:request.method(),headers,
+        ...(request.postDataBuffer()?{body:request.postDataBuffer()}:{}),redirect:'manual'});
+      if (url.pathname===PHONE_PATH+'/action' && dropActionResponse) {
+        dropActionResponse = false; await response.body?.cancel(); await route.abort('failed'); return;
+      }
+      await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
+    } else if (url.origin==='https://accounts.google.com') {
+      await route.fulfill({contentType:'application/javascript',body:'/* synthetic identity widget only */'});
+    } else await route.abort();
+  });
+  const sample = await context.newPage();
+  await sample.setViewportSize({width:640,height:480});
+  await sample.setContent('<h1>합성 판매처 화면</h1><p>이 화면은 네트워크를 사용하지 않는 시험 자료입니다.</p>');
+  frame.data = (await sample.screenshot({type:'jpeg'})).toString('base64');
+  await sample.close();
+  f.setView({status:'ready',job:{jobId,status:'completed',result:snapshot({title:'<img src=x onerror=alert(1)>'})}});
+  const page = await context.newPage(), pageErrors = [];
+  page.on('pageerror',error => pageErrors.push(error.message));
+  page.on('dialog',dialog => {pageErrors.push('unexpected dialog: '+dialog.message()); void dialog.dismiss();});
+  await page.goto(f.config.serverOrigin+PHONE_PATH+'?id='+id);
+  const nonce = await page.locator('#g_id_onload').getAttribute('data-nonce');
+  await page.evaluate(token => window.jhPhoneIdentity({credential:token}),f.proof({nonce}));
+  await Promise.all([page.waitForResponse(response => response.url().endsWith('/auth')),
+    page.getByRole('button',{name:'소유자 확인하고 작업 열기'}).click()]);
+  await page.locator('#phone-app').waitFor();
+  await page.getByText('<img src=x onerror=alert(1)>',{exact:true}).waitFor();
+  assert.equal(await page.locator('img:not(#screen)').count(),0);
+  assert.equal(await page.getByLabel('규격').evaluate(element => element.selectedIndex),0);
+  assert.equal(await page.getByRole('button',{name:'규격 적용'}).isDisabled(),true);
+  await page.getByLabel('연락 이름').fill('합성 이름');
+  await page.getByRole('button',{name:'연락 이름 적용'}).click();
+  await page.waitForFunction(() => !document.querySelector('[data-action="control"]')?.disabled);
+  assert.equal(f.calls.act.at(-1).input.action.value,'합성 이름');
+  assert.deepEqual(f.calls.act[0].input,f.calls.act[1].input,'lost HTTP response retries the exact event and payload');
+  await page.getByLabel('규격').selectOption({label:'기본 옵션'});
+  await page.getByRole('button',{name:'규격 적용'}).click();
+  await page.waitForFunction(() => !document.querySelector('[data-action="control"]')?.disabled);
+  assert.equal(f.calls.act.at(-1).input.action.value,'','a real empty-valued option is distinct from the placeholder');
+  assert.equal(await page.getByLabel('규격').evaluate(element => element.selectedIndex),0);
+  assert.equal(await page.getByRole('button',{name:'규격 적용'}).isDisabled(),true);
+  assert(await page.getByRole('button',{name:'선택을 마치고 대화에서 계속'}).isVisible());
+  f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.getByRole('button',{name:'화면 보기·새로 보기'}).click();
+  await page.waitForFunction(() => document.getElementById('screen').naturalWidth>0);
+  const image = page.locator('#screen'), box = await image.boundingBox();
+  await image.tap({position:{x:box.width/4,y:box.height/4}});
+  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  const click = f.calls.act.find(call => call.input.action.kind==='click').input.action;
+  assert(Math.abs(click.x-160)<=2 && Math.abs(click.y-120)<=2,'touch uses current frame dimensions');
+  const privateText = 'SYNTHETIC_PRIVATE_OTP_742901';
+  await page.getByLabel('선택한 입력칸에 보낼 내용').fill(privateText);
+  await page.getByRole('button',{name:'입력 보내기'}).click();
+  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  assert.equal(await page.getByLabel('선택한 입력칸에 보낼 내용').inputValue(),'');
+  assert(!await page.locator('body').innerText().then(value => value.includes(privateText)));
+  assert.equal(f.calls.act.at(-1).input.action.text,privateText);
+  f.setView({status:'working',job:{jobId,status:'claimed',result:manualSnapshot()},pending:{status:'claimed',commandId:randomUUID()}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('send-text').disabled);
+  assert.equal(await page.getByRole('button',{name:'작업 창 닫기'}).isDisabled(),false);
+  f.setView({status:'user_control',job:{jobId,status:'completed',result:manualSnapshot(true)},frame});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.getByText('판매처 결제 화면 직접 조작',{exact:true}).waitFor();
+  assert.equal(await page.locator('#resume').isVisible(),false);
+  assert.equal(await page.getByRole('button',{name:'결제 승인 및 실행'}).count(),0);
+  const paymentBox = await image.boundingBox();
+  await image.tap({position:{x:paymentBox.width/2,y:paymentBox.height/2}});
+  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  assert.equal(f.calls.act.at(-1).input.action.kind,'click','payment uses the direct human image click');
+  f.setView({status:'outcome_unknown',job:{jobId,status:'completed',result:manualSnapshot(true)},frame});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('send-text').disabled);
+  assert.equal(await page.locator('#frame').isDisabled(),false);
+  f.setView({status:'returned',job:{jobId,status:'completed',result:snapshot()}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.getByText('선택과 현재 화면을 확인했습니다. 요청한 대화로 돌아가 JH와 이어가세요.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#controls button').count(),0);
+  assert.equal(await page.locator('#resume').isVisible(),false);
+  assert.equal(await page.locator('#screen').isVisible(),false);
+  assert.deepEqual(pageErrors,[]);
+});

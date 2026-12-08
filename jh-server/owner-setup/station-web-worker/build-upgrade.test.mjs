@@ -40,6 +40,8 @@ test('upgrade builder packages exact candidate Git bytes and all three pinned ba
     assert.equal(hash(bytes),file.sha256);
   }
   assert.equal(result.payloadFileCount,UPGRADE_REQUIRED_FILES.length);
+  for(const path of ['station-web-worker/phone-client.mjs','station-web/phone-contract.mjs'])
+    assert.ok(descriptor.manifest.files.some(file=>file.path===path),'phone runtime is included in the reviewed upgrade: '+path);
   assert.deepEqual(JSON.parse(readFileSync(join(output,'data','station-web-worker','checkout-profiles.json'))),[]);
   for(let index=0;index<2;index++)for(const file of descriptor.manifest.previous[index].files) {
     const revision=index===1&&file.path==='station-web-worker/browser.mjs'?UPGRADE_SEARCH_COMMIT:UPGRADE_BASE_COMMIT;
@@ -48,7 +50,8 @@ test('upgrade builder packages exact candidate Git bytes and all three pinned ba
   assert.notEqual(descriptor.manifest.previous[0].files.find(file=>file.path.endsWith('/browser.mjs')).sha256,
     descriptor.manifest.previous[1].files.find(file=>file.path.endsWith('/browser.mjs')).sha256);
   const released=descriptor.manifest.previous[2].files;
-  assert.deepEqual(released.map(file=>file.path),[...UPGRADE_REQUIRED_FILES].sort());
+  assert.equal(released.length,16,'the approved predecessor remains the exact delivered sixteen-file receiver');
+  assert.ok(released.every(file=>!file.path.includes('phone-')),'new phone modules cannot be promoted into the approved old baseline');
   assert.deepEqual(source.approvedBaseline.receiverFiles.map(({path,sha256})=>({path,sha256})),released);
   for(const {path,blob,sha256} of source.approvedBaseline.receiverFiles) {
     const revision=UPGRADE_RECEIVER_COMMIT+':'+prefix+path;

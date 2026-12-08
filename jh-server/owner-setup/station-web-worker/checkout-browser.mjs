@@ -8,6 +8,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {isPublicIPv4} from './browser.mjs';
 import {allowedEntryUrl, normalizeCheckoutTask, validateSnapshotAction, safeFields, safeReasons} from '../station-checkout/contract.mjs';
 import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
+import {MAX_FRAME_BYTES, normalizePhoneCommand, normalizePhoneFrame, normalizePhoneResult, safePhoneReason} from '../station-web/phone-contract.mjs';
 
 // A merchant profile is trusted LOCAL deployment material. It is never taken
 // from a task, page, snapshot, model-generated selector, or tool argument.
@@ -22,6 +23,7 @@ const exact = (value, required, optional = []) => object(value) && required.ever
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const types = new Set(['document', 'stylesheet', 'script', 'xhr', 'fetch', 'image', 'font']);
 const ACTION_MS = 25000, RESPONSE_MAX = 4 * 1024 * 1024, REQUEST_MAX = 64 * 1024;
+export const PHONE_FRAME_MAX_AGE_MS = 10000;
 const reasonSet = new Set(safeReasons);
 function stop(reason) {const error = Error(reasonSet.has(reason) ? reason : 'checkout_result_unverified'); throw error;}
 const safeError = error => reasonSet.has(error?.message) ? error.message :
@@ -328,14 +330,52 @@ function installHumanPaymentLatch({binding, nonce, pages}) {
   }, {capture: true});
 }
 
+// A private, read-only counter catches changes that need not change rendered
+// pixels (focus, form values, hidden attributes). No field values leave it.
+function installPhoneFrameEpoch({key, documentId}) {
+  if (window.top !== window) return;
+  let epoch = 0;
+  const take = MutationObserver.prototype.takeRecords;
+  const attribute = Element.prototype.getAttribute, createElement = Document.prototype.createElement;
+  const removeProperty = CSSStyleDeclaration.prototype.removeProperty;
+  const cssText = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'cssText');
+  const stableStyle = text => {
+    const style = createElement.call(document, 'span').style;
+    cssText.set.call(style, text ?? ''); removeProperty.call(style, 'caret-color');
+    return cssText.get.call(style);
+  };
+  // Playwright temporarily hides text carets for screenshots. Only that visual
+  // property is ignored: every other style/content/attribute change invalidates
+  // the generation, including a change while a screenshot is being captured.
+  const changed = records => records.some(record => record.type !== 'attributes' || record.attributeName !== 'style' ||
+    stableStyle(record.oldValue) !== stableStyle(attribute.call(record.target, 'style')));
+  const observer = new MutationObserver(records => {if (changed(records)) ++epoch;});
+  observer.observe(document, {subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true});
+  const listen = EventTarget.prototype.addEventListener;
+  for (const name of ['input', 'change', 'focusin', 'focusout', 'scroll', 'resize'])
+    listen.call(window, name, () => {++epoch;}, {capture: true, passive: true});
+  Object.defineProperty(window, key, {configurable: false, enumerable: false, writable: false,
+    value: () => {if (changed(take.call(observer))) ++epoch; return {documentId, epoch};}});
+}
+
 export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], settings = {}, lookup = systemLookup,
-  request = httpsRequest} = {}) {
+  request = httpsRequest, clock = Date.now} = {}) {
   if (!chromium?.launchPersistentContext || !isAbsolute(userDataRoot ?? '') ||
       !['chrome', 'msedge', 'chromium'].includes(settings.browserChannel ?? 'chrome') ||
       (settings.headless != null && typeof settings.headless !== 'boolean')) stop('browser_unavailable');
   const catalog = profiles.map(validateCheckoutProfile);
   if (catalog.some(value => !value) || new Set(catalog.map(profile => profile.id)).size !== catalog.length) stop('checkout_profile_review_required');
-  const sessions = new Map(); let executing = false;
+  const sessions = new Map(), closingSessions = new Set(); let executing = false, activeHuman;
+  const phoneStop = reason => {throw Error(reason);};
+  function revokePhone(session) {
+    if (session.phone) session.phoneClosed.add(session.phone.channelId + ':' + session.phone.revision);
+    session.phone = null; session.phoneInput = null;
+    if (session.phonePayment) {session.humanPayment = false; session.phonePaymentUntil = 0;}
+  }
+  function phoneLease(session) {
+    if (session?.phone && clock() >= session.phone.expiresAt) revokePhone(session);
+    return session?.phone ?? null;
+  }
   function privateDirectory(path) {
     mkdirSync(path, {recursive: true, mode: 0o700});
     const stat = lstatSync(path);
@@ -354,6 +394,18 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       fsyncSync(fd);
     } catch (error) {if (error.code === 'EEXIST') stop('checkout_action_already_used'); throw error;}
     finally {if (fd != null) closeSync(fd);}
+  }
+  function reservePhoneInput(commandId) {
+    const actions = join(userDataRoot, 'action-reservations'); privateDirectory(actions);
+    let fd;
+    try {
+      fd = openSync(join(actions, commandId + '.json'), constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+      // A crash/unknown delivery must never replay an input. In particular, do
+      // not write a payload or even a password-derived payload hash here.
+      writeFileSync(fd, JSON.stringify({version: 1, commandId})); fsyncSync(fd);
+    } catch (error) {
+      phoneStop(error.code === 'EEXIST' ? 'phone_action_already_used' : 'phone_input_rejected');
+    } finally {if (fd != null) closeSync(fd);}
   }
   const manualFile = sessionId => join(userDataRoot, 'manual-sessions', sessionId + '.json');
   function reserveManualSession(task, session, current) {
@@ -389,6 +441,18 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     }
     if (session.pending || session.redirect) stop('checkout_timeout');
   }
+  async function readReview(session, current) {
+    const fields = current.summary;
+    const amountText = await readText(session.page, fields.amount, 60), currency = await readText(session.page, fields.currency, 10);
+    if (!/^(?:₩\s*)?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\s*원)?$/u.test(amountText) || currency !== 'KRW') stop('checkout_result_unverified');
+    const amount = Number(amountText.replace(/[₩,원\s]/gu, ''));
+    if (!Number.isSafeInteger(amount) || amount < 0) stop('checkout_result_unverified');
+    const finalElement = await uniqueElement(session.page, current.finalControl.target), final = await finalElement.evaluate(describeElement);
+    if (!final.visible || final.disabled || final.label !== current.finalControl.label) stop('checkout_result_unverified');
+    const summary = {merchant: await readText(session.page, fields.merchant, 160), purpose: await readText(session.page, fields.purpose, 300),
+      amount, currency, selectedOptions: await Promise.all(fields.selectedOptions.map(target => readText(session.page, target, 240)))};
+    return {summary, finalControl: {label: final.label, observed: true, automatable: false}, finalElement, fingerprint: digest(final)};
+  }
   async function snapshot(task, session) {
     await settle(session);
     if (session.blocked) stop(session.blocked);
@@ -402,7 +466,11 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     }
     // Unknown password/OTP/challenge content is never made actionable even if
     // a surrounding page happens to match a previously reviewed prepare page.
-    const secret = session.page.locator('input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"],#captcha');
+    // Card fields on an exact reviewed order page belong to the terminal human
+    // payment handoff. They are never returned as model controls. Password,
+    // OTP and CAPTCHA still require their separate manual challenge boundary.
+    const secret = session.page.locator('input[type="password"],input[autocomplete="one-time-code"],iframe[src*="recaptcha"],iframe[src*="hcaptcha"],#captcha' +
+      (current.phase === 'review' ? '' : ',input[autocomplete^="cc-"]'));
     for (let index = 0; index < Math.min(await secret.count(), 30); index++) {
       if (await secret.nth(index).isVisible()) {
         session.manual = 'challenge';
@@ -411,18 +479,10 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       }
     }
     if (current.phase === 'review') {
-      const fields = current.summary;
-      const amountText = await readText(session.page, fields.amount, 60), currency = await readText(session.page, fields.currency, 10);
-      if (!/^(?:₩\s*)?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\s*원)?$/u.test(amountText) || currency !== 'KRW') stop('checkout_result_unverified');
-      const amount = Number(amountText.replace(/[₩,원\s]/gu, ''));
-      if (!Number.isSafeInteger(amount) || amount < 0) stop('checkout_result_unverified');
-      const finalElement = await uniqueElement(session.page, current.finalControl.target), final = await finalElement.evaluate(describeElement);
-      if (!final.visible || final.disabled || final.label !== current.finalControl.label) stop('checkout_result_unverified');
-      const summary = {merchant: await readText(session.page, fields.merchant, 160), purpose: await readText(session.page, fields.purpose, 300),
-        amount, currency, selectedOptions: await Promise.all(fields.selectedOptions.map(target => readText(session.page, target, 240)))};
-      session.finalElement = finalElement; session.finalFingerprint = digest(final); session.manual = null;
-      return session.last = {...out, state: 'ready_for_payment', reason: 'checkout_payment_ready', summary,
-        finalControl: {label: final.label, observed: true, automatable: false}};
+      const review = await readReview(session, current);
+      session.finalElement = review.finalElement; session.finalFingerprint = review.fingerprint; session.manual = null;
+      return session.last = {...out, state: 'ready_for_payment', reason: 'checkout_payment_ready', summary: review.summary,
+        finalControl: review.finalControl};
     }
     if (session.manual) {
       return session.last = {...out, state: 'needs_user', reason: session.manual === 'authentication' ? 'checkout_authentication_required' : 'checkout_challenge_required',
@@ -465,18 +525,29 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     const pages = context.pages();
     const page = pages[0] ?? await context.newPage();
     for (const other of pages.slice(1)) await other.close();
-    const session = {context, page, profile, pins, revision: 0, refs: new Map(), budget: {requests: 0, bytes: 0},
+    const session = {context, page, profile, profileBinding, pins, revision: 0, refs: new Map(), budget: {requests: 0, bytes: 0},
       rules: new Set(), pending: 0, signal, blocked: null, redirect: null, manual: null, last: null,
-      current: null, finalElement: null, handedOff: false, humanPayment: false};
+      current: null, finalElement: null, handedOff: false, humanPayment: false,
+      phone: null, phoneClosed: new Set(), phoneReleased: new Map(), phoneInput: null, phonePayment: false, phonePaymentUntil: 0,
+      navigationEpoch: 0, phoneFrameKey: '__jh_phone_frame_' + randomBytes(16).toString('hex')};
     sessions.set(task.sessionId, session);
     const binding = '__jh_user_payment_' + randomBytes(16).toString('hex'), nonce = randomBytes(32).toString('hex');
     await page.exposeBinding(binding, async (source, data) => {
       if (source.page !== page || source.frame !== page.mainFrame() || !session.handedOff ||
           data?.nonce !== nonce || data?.trusted !== true || data?.pageId !== session.current?.id ||
           data?.label !== session.last?.finalControl?.label || data?.url !== page.url()) return;
+      if (session.phonePayment) {
+        const lease = phoneLease(session), input = session.phoneInput;
+        if (!lease || !input || input.channelId !== lease.channelId || clock() >= input.expiresAt) return;
+        session.phonePaymentUntil = Math.min(lease.expiresAt, input.expiresAt);
+      }
       session.humanPayment = true; session.budget = {requests: 0, bytes: 0};
     });
     await context.addInitScript(installHumanPaymentLatch, {binding, nonce, pages: profile.pages.filter(item => item.phase === 'review')});
+    await context.addInitScript(installPhoneFrameEpoch, {key: session.phoneFrameKey, documentId: randomBytes(16).toString('hex')});
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) {++session.navigationEpoch; if (session.phone) session.phone.frame = null;}
+    });
     page.setDefaultTimeout(5000);
     context.on('page', other => {if (other !== page) other.close().catch(() => {});});
     page.on('download', download => download.cancel().catch(() => {}));
@@ -492,7 +563,9 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
         // A final endpoint/body is never allowed by a prepare request rule.
         const final = matches.filter(rule => rule.mode === 'final');
         if (final.length && session.handedOff && !session.humanPayment) await pause(75);
-        const permitted = final.length ? session.handedOff && session.humanPayment && final.some(rule => session.current?.finalControl?.requestRules.includes(rule.id)) :
+        const permitted = final.length ? session.handedOff && session.humanPayment &&
+          (!session.phonePayment || phoneLease(session) && session.phoneInput && clock() < session.phonePaymentUntil) &&
+          final.some(rule => session.current?.finalControl?.requestRules.includes(rule.id)) :
           matches.some(rule => rule.mode === 'read' || rule.mode === 'prepare' && session.rules.has(rule.id) ||
             rule.mode === 'authentication' && !!session.manual);
         const reviewedPage = !navigation || pageCandidates(profile, input.url).length > 0;
@@ -552,11 +625,148 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       handoff: {surface: 'hospital_pc_window', reason: 'payment'}, controls: []};
   }
 
+  async function phoneScreenState(session) {
+    const state = await session.page.evaluate(key => {
+      const tracked = globalThis[key]?.();
+      return tracked ? {...tracked, url: location.href, width: innerWidth, height: innerHeight,
+        scrollX, scrollY, scale: visualViewport?.scale ?? 1} : null;
+    }, session.phoneFrameKey);
+    if (!state || !Number.isSafeInteger(state.width) || !Number.isSafeInteger(state.height) ||
+        state.width < 1 || state.height < 1 || state.width > 4096 || state.height > 4096 || state.scale !== 1)
+      phoneStop('phone_frame_unavailable');
+    return {...state, navigationEpoch: session.navigationEpoch};
+  }
+  async function capturePhone(session) {
+    await settle(session);
+    if (session.blocked) phoneStop('phone_frame_unavailable');
+    const current = await observedPage(session.profile, session.page), before = await phoneScreenState(session);
+    const bytes = await session.page.screenshot({type: 'jpeg', quality: 70, fullPage: false, caret: 'hide', scale: 'css', timeout: 5000});
+    try {
+      const review = current.phase === 'review' ? await readReview(session, current) : null;
+      const after = await phoneScreenState(session);
+      // No frame is usable if its document, content, focus or viewport changed
+      // during capture. The tracker excludes only screenshot caret styling.
+      for (const field of ['documentId','epoch','url','width','height','scrollX','scrollY','scale','navigationEpoch'])
+        if (before[field] !== after[field]) phoneStop('phone_stale_frame');
+      if (!bytes.length || bytes.length > MAX_FRAME_BYTES) phoneStop('phone_frame_unavailable');
+      return {state: after, imageDigest: createHash('sha256').update(bytes).digest('hex'),
+        reviewDigest: review ? digest([review.summary, review.finalControl, review.fingerprint]) : null,
+        pageId: current.id, phase: current.phase, data: bytes.toString('base64')};
+    } finally {bytes.fill(0);}
+  }
+  function phoneFrame(session, screen) {
+    const lease = phoneLease(session);
+    if (!lease) phoneStop('phone_expired');
+    const frame = normalizePhoneFrame({frameId: randomBytes(32).toString('hex'), mimeType: 'image/jpeg', data: screen.data,
+      width: screen.state.width, height: screen.state.height, capturedAt: clock()});
+    if (!frame) phoneStop('phone_frame_unavailable');
+    // Only non-content fingerprints stay in the engine. JPEG/text lifetime is
+    // the dedicated in-memory phone request, never the ordinary receipt/outbox.
+    const {data, ...metadata} = screen;
+    lease.frame = {...metadata, frameId: frame.frameId, capturedAt: frame.capturedAt};
+    return {status: 'frame', frame};
+  }
+  async function human(rawCommand, {signal} = {}) {
+    const command = normalizePhoneCommand(rawCommand, clock());
+    if (!command) return {status: 'unavailable', reason: Number.isSafeInteger(rawCommand?.expiresAt) && rawCommand.expiresAt <= clock()
+      ? 'phone_command_expired' : 'phone_input_rejected'};
+    const session = sessions.get(command.sessionId);
+    if (!session || closingSessions.has(command.sessionId)) return {status: 'unavailable', reason: 'phone_session_changed'};
+    if (executing) return {status: 'unavailable', reason: 'phone_busy'};
+    if (command.profileBinding.reviewRevision !== session.profileBinding.reviewRevision ||
+        command.profileBinding.profileDigest !== session.profileBinding.profileDigest)
+      return {status: 'unavailable', reason: 'phone_profile_changed'};
+    if (command.revision !== session.revision) return {status: 'unavailable', reason: 'phone_session_changed'};
+    const payment = command.mode === 'payment';
+    if (payment ? !session.handedOff || session.last?.state !== 'user_control' || !existsSync(manualFile(command.sessionId)) :
+        session.handedOff || session.last?.state !== 'needs_user' || session.manual !== command.mode || session.last.handoff?.reason !== command.mode)
+      return {status: 'unavailable', reason: 'phone_not_in_user_control'};
+    let lease = phoneLease(session);
+    const leaseKey = command.channelId + ':' + command.revision, released = session.phoneReleased.get(leaseKey);
+    // A lost release receipt may be confirmed, but never recreate the old
+    // frame/input lease. Expiry, cancellation and closure do not enter this map.
+    if (command.action.kind === 'release' && released?.mode === command.mode &&
+        released.expiresAt === command.channelExpiresAt && clock() < released.expiresAt) return {status: 'released'};
+    if (session.phoneClosed.has(leaseKey)) return {status: 'unavailable', reason: 'phone_expired'};
+    if (lease && (lease.channelId !== command.channelId || lease.mode !== command.mode || lease.expiresAt !== command.channelExpiresAt))
+      return {status: 'unavailable', reason: 'phone_busy'};
+    if (!lease && !['frame', 'release'].includes(command.action.kind)) return {status: 'unavailable', reason: 'phone_not_in_user_control'};
+    if (!lease && session.phoneClosed.size >= 128) return {status: 'unavailable', reason: 'phone_unavailable'};
+    if (signal?.aborted) return {status: 'unavailable', reason: 'phone_cancelled'};
+    if (!lease) {
+      lease = session.phone = {channelId: command.channelId, revision: command.revision, mode: command.mode, expiresAt: command.channelExpiresAt, frame: null};
+      if (payment) {session.phonePayment = true; session.humanPayment = false;}
+    }
+    executing = true;
+    const controller = new AbortController(), timeout = AbortSignal.timeout(Math.max(1, command.expiresAt - clock()));
+    const combined = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]);
+    let resolveDone, dispatched = false;
+    activeHuman = {sessionId: command.sessionId, controller, done: new Promise(resolve => {resolveDone = resolve;})};
+    session.signal = combined; session.budget = {requests: 0, bytes: 0};
+    const abort = () => {revokePhone(session); void session.context.close().catch(() => {});};
+    const current = () => {
+      if (combined.aborted) phoneStop(signal?.aborted || controller.signal.aborted ? 'phone_cancelled' : 'phone_command_expired');
+      if (clock() >= command.expiresAt) phoneStop('phone_command_expired');
+      if (phoneLease(session) !== lease) phoneStop('phone_expired');
+    };
+    combined.addEventListener('abort', abort, {once: true});
+    try {
+      current();
+      if (command.action.kind === 'release') {
+        session.phoneReleased.set(leaseKey, {mode: lease.mode, expiresAt: lease.expiresAt});
+        revokePhone(session); return {status: 'released'};
+      }
+      if (command.action.kind === 'frame') {
+        const screen = await capturePhone(session); current(); return phoneFrame(session, screen);
+      }
+      const expected = lease.frame, at = clock();
+      if (!expected || expected.frameId !== command.action.frameId || at < expected.capturedAt || at - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS)
+        phoneStop('phone_stale_frame');
+      const before = await phoneScreenState(session);
+      if (digest(before) !== digest(expected.state)) phoneStop('phone_stale_frame');
+      const screen = await capturePhone(session); current();
+      if (screen.imageDigest !== expected.imageDigest || screen.reviewDigest !== expected.reviewDigest || screen.pageId !== expected.pageId)
+        phoneStop('phone_stale_frame');
+      const input = command.action;
+      if (input.kind === 'click' && (input.x >= screen.state.width || input.y >= screen.state.height)) phoneStop('phone_input_rejected');
+      // An authentication landing page may be displayed, but continuation is
+      // an explicit release followed by the existing reviewed resume operation.
+      if (!payment && command.mode === 'authentication' && screen.phase !== 'authentication') phoneStop('phone_not_in_user_control');
+      if (payment && screen.phase !== 'review' && input.kind !== 'scroll') phoneStop('phone_payment_manual_only');
+      if (digest(await phoneScreenState(session)) !== digest(screen.state)) phoneStop('phone_stale_frame');
+      if (clock() < expected.capturedAt || clock() - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) phoneStop('phone_stale_frame');
+      current(); reservePhoneInput(command.commandId);
+      lease.frame = null; dispatched = true;
+      if (payment) {session.humanPayment = false; session.phonePaymentUntil = 0;}
+      session.phoneInput = {channelId: lease.channelId, expiresAt: command.expiresAt};
+      if (input.kind === 'click') await session.page.mouse.click(input.x, input.y);
+      else if (input.kind === 'text') await session.page.keyboard.insertText(input.text);
+      else if (input.kind === 'key') await session.page.keyboard.press(input.key);
+      else if (input.kind === 'scroll') await session.page.mouse.wheel(0, input.deltaY);
+      current();
+      const next = await capturePhone(session); current();
+      return phoneFrame(session, next);
+    } catch (error) {
+      if (lease) lease.frame = null;
+      if (dispatched) return {status: 'outcome_unknown', reason: 'phone_outcome_unknown'};
+      return {status: 'unavailable', reason: safePhoneReason(error)};
+    } finally {
+      combined.removeEventListener('abort', abort); session.signal = undefined; session.phoneInput = null;
+      if (payment) {session.humanPayment = false; session.phonePaymentUntil = 0;}
+      activeHuman = undefined; executing = false; resolveDone();
+    }
+  }
+
   async function execute(rawTask, {signal} = {}) {
     const task = normalizeCheckoutTask(rawTask);
     if (!task) stop('invalid_job');
-    if (executing) return issue(task, sessions.get(task.sessionId), 'checkout_action_in_progress');
     let session = sessions.get(task.sessionId);
+    if (task.operation === 'close' && activeHuman?.sessionId === task.sessionId) {
+      closingSessions.add(task.sessionId); revokePhone(session);
+      const running = activeHuman; running.controller.abort(); await running.done;
+    }
+    if (executing) return {...base(task, session), reason: 'checkout_action_in_progress'};
+    if (phoneLease(session) && task.operation !== 'close') return {...base(task, session), reason: 'checkout_user_control'};
     if ((session?.handedOff || existsSync(manualFile(task.sessionId))) && task.operation !== 'close') stop('checkout_user_control');
     if (signal?.aborted) stop('checkout_cancelled');
     reserveAction(task); executing = true;
@@ -575,6 +785,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       if (!session) return issue(task, null, 'checkout_session_unavailable', task.operation === 'close' ? 'outcome_unknown' : 'needs_user');
       session.signal = combined; session.budget = {requests: 0, bytes: 0};
       if (task.operation === 'close') {
+        revokePhone(session);
         await session.context.close(); sessions.delete(task.sessionId);
         return {...base(task, session), state: 'closed', revision: ++session.revision, url: '', controls: []};
       }
@@ -630,8 +841,14 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       if (session) {session.rules.clear(); session.signal = undefined;}
       // Open creates the session after the entry lookup above.
       const opened = sessions.get(task.sessionId); if (opened) opened.signal = undefined;
-      executing = false;
+      executing = false; closingSessions.delete(task.sessionId);
     }
   }
-  return {execute, async close() {await Promise.all([...sessions.values()].map(session => session.context.close())); sessions.clear();}};
+  return {execute, human: async (...args) => normalizePhoneResult(await human(...args)) ?? {status: 'unavailable', reason: 'phone_unavailable'},
+    async close() {
+      const running = activeHuman; running?.controller.abort();
+      for (const session of sessions.values()) revokePhone(session);
+      await Promise.all([...sessions.values()].map(session => session.context.close()));
+      await running?.done; sessions.clear();
+    }};
 }

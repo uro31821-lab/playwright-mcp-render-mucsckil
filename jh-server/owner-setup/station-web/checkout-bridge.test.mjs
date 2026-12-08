@@ -20,6 +20,7 @@ import {ADAPTER, receiptOutcomeForState} from '../station-checkout/contract.mjs'
 import {checkoutEntryDigest} from '../station-checkout/capabilities.mjs';
 
 const CHECKOUT_PATH = '/station/checkout/worker';
+const PHONE_PATH = '/station/phone/worker';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const ref = `r_${'a'.repeat(32)}`;
 const url = 'https://www.koreanair.com/checkout';
@@ -143,6 +144,22 @@ async function fixture(t) {
     claim() {return http(CHECKOUT_PATH, {operation: 'claim', worker: checkoutWorker});},
   };
 }
+
+test('real MCP and compatibility phone entry preserve owner scope and cannot carry private input',async t=>{
+  const f=await fixture(t),jobId=randomUUID();
+  assert.equal((await f.call('jh_station_phone',{operation:'open',jobId},null)).status,'chat_session_required');
+  f.setGrant({...f.initialGrant,resource:f.config.serverOrigin+'/station/mcp'});
+  assert.equal((await f.call('jh_station_phone',{operation:'open',jobId})).status,'owner_authorization_required');
+  f.setGrant(f.initialGrant);
+  assert.equal((await f.call('jh_station_phone',{operation:'open',jobId})).reason,'phone_receiver_update_required');
+  assert.equal((await f.compat({operation:'phone',request:{operation:'open',jobId}})).reason,'phone_receiver_update_required');
+  assert.equal((await f.compat({operation:'phone',request:{operation:'text',jobId,text:'synthetic-secret'}})).status,'invalid_station_compat_request');
+  assert.equal((await f.http(PHONE_PATH,{operation:'poll',protocol:1,worker:f.checkoutWorker})).status,'idle');
+  const health=await f.call('jh_station_checkout_worker_status',{});
+  assert.equal(health.phoneControl.status,'ready');
+  assert.equal((await f.call('jh_station_phone',{operation:'open',jobId})).reason,'phone_session_changed');
+  assert.equal((await f.claim()).status,'idle');
+});
 
 function evidence(f, claim, overrides = {}) {
   const now = Date.now();

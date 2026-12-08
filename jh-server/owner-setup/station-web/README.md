@@ -1,11 +1,11 @@
-# JH Station: public web round trip
+# JH Station: public web and phone task windows
 
 This module connects the existing ordinary, owner-authorized ChatGPT MCP to a
-separately authenticated PC receiver. A request is persisted on the owner's
+separately authenticated PC receiver. A public-web request is persisted on the owner's
 bridge, claimed once by the configured PC, executed in a new anonymous local
 Chrome/Edge context, and returned to the originating chat through its job ID.
 
-The first adapter supports Google/Naver public search and reading up to three
+The public-web adapter supports Google/Naver public search and reading up to three
 allowlisted official pages. It returns observed text, links, capture times and
 the authenticated worker's hostname/adapter report. It does not claim that a
 search snippet is a verified live fare, room inventory, or completed reservation.
@@ -21,7 +21,7 @@ The GPT caller must inspect returned evidence before presenting those claims.
 - The MCP SDK's `openai/session` and optional `openai/subject` metadata bind each
   job to its original chat and authorization grant. Task arguments cannot supply
   substitute owner or conversation credentials.
-- V1 uses public, anonymous GET/HEAD navigation. It does not control the clinical
+- Public-web V1 uses public, anonymous GET/HEAD navigation. It does not control the clinical
   application, read local documents, reuse signed-in profiles, edit mail, add
   music, run shell commands, sign in, purchase, or finalize reservations.
 - The PC makes outbound HTTPS requests. No inbound PC port, new paid API, external
@@ -138,6 +138,95 @@ receipt and current authentication without stopping an active receiver. The PC
 must be powered on, awake, online and logged in. No service-account or logged-out
 execution is claimed.
 
+## Phone task window (first adapter: assisted checkout)
+
+The common Station interaction rule is that the phone provides all user input,
+output, selection, login, identity verification and approval; Station runs the
+execution adapter. A feature that still requires direct PC interaction does not
+meet that rule. The first adapter connected to the new phone window is assisted
+checkout. Other Station adapters do not yet have this phone interface.
+
+The intended checkout flow is: show search/product choices on the phone, keep
+the user's selected product and order in the Station browser, prepare the order,
+then show that same session's payment screen on the phone for the user's direct
+action. The current phone API attaches to an existing checkout job; it does not
+itself search for products or create a configured merchant session.
+
+Use the existing ordinary owner-authorized MCP tool with exactly one of:
+
+```json
+{"operation":"open","jobId":"00000000-0000-4000-8000-000000000000"}
+{"operation":"status","channelId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+These are `jh_station_phone` arguments; the identifiers above are placeholders.
+Use an actual returned checkout job ID and then the returned channel ID.
+`open` requires an eligible observed checkout state and the same owner/chat
+binding as that job. It returns `phoneUrl`, `channelId`, `jobId`, `expiresAt`
+and `ownerSignInRequired: true`. A URL is a locator, not an authorization grant.
+The phone must sign in as the already configured Google owner before any task
+details appear. This reuses the existing owner identity without new enrollment.
+The separate, short-lived HttpOnly cookie and CSRF state authorize one channel;
+the link alone cannot view a frame or send an input.
+
+The phone displays the bounded checkout summary and reviewed controls. During
+login, an identity challenge or payment handoff it can display a JPEG of the
+actual Station browser and accept the user's touches, typing, keys and scrolling.
+This is private interaction with the same browser context, order and profile
+binding. It does not copy merchant cookies to the phone, open an independent
+mobile checkout, or promise that existing logins on other devices will transfer.
+The MCP tool exposes link/status metadata only; it cannot retrieve these images,
+read private typed values, or operate the private input endpoint.
+
+| Phone state | User action and continuation |
+| --- | --- |
+| `ready` | Choose the displayed controls, then use “선택을 마치고 대화에서 계속” to return the observed task to the conversation. |
+| `needs_user` for authentication/challenge | Complete the required step directly in the private screen and choose “인증 후 계속”. The queue releases the phone hold only after the receiver observes the same task successfully. |
+| `working` | Wait for the existing action's receipt. New actions are disabled; closing the task remains available. |
+| `user_control` for payment | The user acts directly on the payment screen. There is no resume or model-executed final-payment button. |
+| `outcome_unknown` | Do not repeat the effect. Refresh an available private frame or close; new input remains blocked. |
+| `returned` | Read the observed summary and continue in the original conversation. This state is not purchase confirmation. |
+
+Each new user action gets one request UUID. A transport retry keeps the identical
+UUID and body; private effects are not automatically executed a second time.
+The channel expires after at most ten minutes. Expiry or server restart revokes
+the private link/session and does not automatically resume model automation.
+The queue retains the phone hold. Read the original checkout job again; if its
+status includes `phoneContinuationJobId`, query that actual follow-up job rather
+than creating replacement work. This scoped pointer survives link expiry and
+server restart without rewriting the original receipt. A new phone link still
+requires current receiver/session checks and owner sign-in. Closing a Station
+task does not cancel a merchant order, reverse a payment or imply a refund.
+
+Raw private typed values, authentication tokens and JPEG bytes do not enter MCP
+results, ordinary logs, SQLite job records or the receiver's durable outbox.
+They are handled in bounded transient private-channel memory; typed input is
+cleared from the phone field immediately after sending. Durable state holds the
+non-sensitive session fence, continuation IDs and existing normalized checkout
+receipts. Regular reviewed controls continue to use the existing checkout
+contract; passwords, OTPs and payment details belong only in the private screen.
+
+### Rollout and current limits
+
+Server support and an updated receiver are both required. Inspect
+`jh_station_checkout_worker_status.phoneControl` separately from the public-web
+or checkout heartbeat. An old receiver cannot serve this path; phone creation
+returns `phone_receiver_update_required` until the private receiver is ready.
+The update delivery now has **18 runtime payload files**, as enumerated by
+`station-web-worker/upgrade-station.mjs`'s `UPGRADE_REQUIRED_FILES`, including
+`station-web-worker/phone-client.mjs` and `station-web/phone-contract.mjs`.
+Use the verified update delivery and its manifest, preserving the existing
+registration, credentials, browser data and installed runtime.
+
+The checked-in production merchant list remains `[]` / `not_configured`.
+Catalog entries do not establish executable merchant support, and no guessed
+merchant profile is supplied. Synthetic HTTP/browser tests exercise the private
+channel but are not evidence of a real phone controlling the hospital PC, a live
+merchant order, or a completed payment. A reviewed exact merchant entry, receiver
+rollout and actual same-order phone acceptance remain separate completion gates.
+Existing site access restrictions remain in force. This section documents the
+implementation and its operating requirements, not a completed deployment.
+
 ## Existing tool catalog compatibility
 
 For clients whose installed tool catalog has not refreshed, the ordinary
@@ -178,6 +267,19 @@ profile that covers a product link but not the homepage returns
 product URL to inspect its exact configuration. Selection does not silently
 switch to a different site when the chosen site's profile is unavailable.
 
+The same checkout compatibility marker exposes phone open/status through the
+ordinary `jh_ask_peer` arguments described above:
+
+```text
+Open the phone window for the current checkout job.
+JH_STATION_CHECKOUT_V1={"operation":"phone","request":{"operation":"open","jobId":"00000000-0000-4000-8000-000000000000"}}
+```
+
+For status, use `{"operation":"phone","request":{"operation":"status","channelId":"<returned 64-hex channelId>"}}`
+after the same marker. Substitute the returned ID and serialize the entire
+object with `JSON.stringify`. This path uses the same owner/chat checks and
+returns no private frames or input values.
+
 The example job ID is a placeholder. Use the actual returned job ID for status.
 This compatibility handler invokes the same bridge with the same real owner and
 chat checks. It does not bypass a client permission decision. An ordinary peer
@@ -188,8 +290,9 @@ question without the marker continues through the original peer handler.
 
 
 The Station handler must run before the generated host's broad `/station/*`
-read-only handler. It handles only the exact setup, owner approval, verification
-and worker paths. Keep the existing NotebookLM worker handler ahead of that
+read-only handler. It handles only the exact setup, owner approval, verification,
+phone page/auth/state/action and worker paths, including the separate private
+`/station/phone/worker` receiver endpoint. Keep the existing NotebookLM worker handler ahead of that
 prefix as well. The generated-host regression covers the combined production
 configuration and the unchanged read-only tool catalog.
 
@@ -264,6 +367,7 @@ original single read-only status tool.
 ```sh
 node --test --test-concurrency=1 \
   jh-server/owner-setup/station-web/*.test.mjs \
+  jh-server/owner-setup/station-checkout/*.test.mjs \
   jh-server/owner-setup/station-web-worker/*.test.mjs
 node --test --test-concurrency=1 \
   jh-server/owner-setup/gemini-media/*.test.mjs \

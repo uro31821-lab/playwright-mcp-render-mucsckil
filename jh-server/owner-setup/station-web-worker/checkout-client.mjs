@@ -111,7 +111,7 @@ export function createCheckoutClient({settings,token,post,chromium,profiles=[],b
   const checkoutSettings={...settings,dir,headless:false,worker:{...settings.worker,adapter:ADAPTER}};
   if(!workerInfo(checkoutSettings.worker))throw Error('invalid_worker_identity');
   const outbox=openOutbox(checkoutSettings,token,{namespace:'checkout'});
-  let browser;
+  let browser, closing, closed=false;
   return {
     worker:checkoutSettings.worker,
     async heartbeat(health,options={}) {
@@ -124,7 +124,16 @@ export function createCheckoutClient({settings,token,post,chromium,profiles=[],b
         return browser.execute(task,runOptions);
       }});
     },
-    async close(){try{await browser?.close();}finally{outbox.close();}},
+    human(command,options={}) {
+      // Phone control can only address the existing checkout context. It must
+      // never open a second profile or manufacture a session on its own.
+      if(closed||typeof browser?.human!=='function')return Promise.resolve({status:'unavailable',reason:'phone_unavailable'});
+      return browser.human(command,options);
+    },
+    close(){
+      if(!closing){closed=true;closing=(async()=>{try{await browser?.close();}finally{outbox.close();}})();}
+      return closing;
+    },
   };
 }
 

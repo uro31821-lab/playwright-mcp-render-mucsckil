@@ -6,7 +6,7 @@ import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,realpathSync,r
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {assertTaskMatches,taskXml} from './install.mjs';
+import {assertTaskMatches,taskXml,REQUIRED_PAYLOAD} from './install.mjs';
 import {UPGRADE_BASE_FILES,UPGRADE_REQUIRED_FILES,assertUpgradeTask,buildUpgradeManifest,readUpgradeBundle,upgradeStation} from './upgrade-station.mjs';
 import {buildUpgradeBundle,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
 
@@ -89,6 +89,21 @@ function protectedFiles(f) {
     ...readdirSync(f.workerDir).filter(name=>name.startsWith('job-')).map(name=>'station-web-worker/'+name)
   ].map(path=>[path,hash(readFileSync(join(f.stationState,path)))]);
 }
+
+test('both phone runtime modules are mandatory in new installs and updates before the current receiver can stop',async t=>{
+  for(const path of ['station-web-worker/phone-client.mjs','station-web/phone-contract.mjs']) {
+    assert.ok(REQUIRED_PAYLOAD.includes(path));assert.ok(UPGRADE_REQUIRED_FILES.includes(path));
+    const f=fixture(t);f.state=4;
+    const extra='station-web-worker/synthetic-extra.mjs';writeFileSync(join(f.dataRoot,extra),'export const synthetic=true;\n');
+    assert.throws(()=>buildUpgradeManifest({dataRoot:f.dataRoot,files:[...UPGRADE_REQUIRED_FILES.filter(value=>value!==path),extra],
+      previous:f.manifest.previous}),/UPGRADE_REQUIRED_FILE_MISSING/);
+    rmSync(join(f.dataRoot,extra));
+    rmSync(join(f.dataRoot,path));
+    const result=await upgradeStation({bundleRoot:f.bundleRoot},f.deps);
+    assert.equal(result.status,'blocked');assert.equal(result.reason,'UNSAFE_UPGRADE_FILE');
+    assert.deepEqual(f.calls,[],'a missing phone module never stops or replaces the running receiver');
+  }
+});
 
 test('upgrade stages the complete reviewed payload, preserves both outboxes and account state, and reuses existing Node',async t=>{
   const f=fixture(t),before=protectedFiles(f),descriptor=readUpgradeBundle(f.bundleRoot);

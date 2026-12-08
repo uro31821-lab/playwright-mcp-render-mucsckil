@@ -11,6 +11,7 @@ export const REQUIRED_PAYLOAD=Object.freeze([
   'station-web-worker/install.mjs','station-web-worker/worker.mjs','station-web-worker/local.mjs',
   'station-web-worker/browser.mjs','station-web-worker/setup-client.mjs','station-web-worker/managed-runtime.mjs','station-web/contract.mjs',
   'station-web-worker/receiver-health.mjs','station-web-worker/checkout-client.mjs','station-web-worker/checkout-browser.mjs',
+  'station-web-worker/phone-client.mjs','station-web/phone-contract.mjs',
   'station-web-worker/checkout-profiles.json',
   'station-web/health.mjs','station-checkout/contract.mjs','station-checkout/capabilities.mjs',
   'notebooklm-worker/local.mjs','notebooklm-worker/session.mjs',
