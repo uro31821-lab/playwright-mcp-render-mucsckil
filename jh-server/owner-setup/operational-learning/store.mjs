@@ -3,9 +3,10 @@ import { mkdir, open, lstat, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createState } from './engine.mjs';
+import { LEARNING_STORE_MAX_BYTES, learningCapacityError } from './state-capacity.mjs';
 
 const SCHEMA = 'jh.operational-learning.store.v1';
-const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_BYTES = LEARNING_STORE_MAX_BYTES;
 
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function checkState(state) {
@@ -73,7 +74,8 @@ export class FileLearningStore {
       if (JSON.stringify(next) === JSON.stringify(current)) return result;
       if (next.revision <= current.revision) fail('LEARNING_REVISION_INVALID');
       const payload = JSON.stringify({ schema: SCHEMA, ownerScope: this.ownerScope, state: next }, null, 2) + '\n';
-      if (Buffer.byteLength(payload) > MAX_BYTES) fail('LEARNING_STORE_CAPACITY');
+      const payloadBytes = Buffer.byteLength(payload);
+      if (payloadBytes > MAX_BYTES) throw learningCapacityError('bytes', payloadBytes);
       try { if ((await lstat(this.file)).isSymbolicLink()) fail('LEARNING_STORE_SYMLINK'); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       temporary = path.join(directory, '.' + path.basename(this.file) + '.' + randomUUID() + '.tmp');

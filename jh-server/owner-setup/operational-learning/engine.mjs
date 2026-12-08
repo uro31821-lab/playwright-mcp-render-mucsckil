@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validateRuleUses, ruleUseScopes, ruleDefinition, ruleUseHash } from './rule-use-contract.mjs';
+import { LEARNING_STATE_LIMITS, learningCapacityError } from './state-capacity.mjs';
 
 const SCHEMA = 'jh.operational-learning.v1';
 const DOMAINS = new Set([
@@ -13,7 +14,7 @@ const OUTCOMES = new Set([
 const SOURCES = new Set(['host_verified', 'user_explicit', 'user_reported']);
 const VERIFIED = new Set(['success_verified', 'failure_verified']);
 const STATUSES = new Set(['open', 'accepted', 'implemented', 'verified', 'dismissed', 'resolved']);
-const LIMITS = { events: 10000, attempts: 3000, lessons: 1000, proposals: 1000 };
+const LIMITS = LEARNING_STATE_LIMITS;
 const MEMORY_KINDS = new Set(['fact', 'episode', 'procedure']);
 const PROVENANCE = ['legacy', 'model_inferred', 'host_verified', 'user_explicit'];
 const LESSON_METADATA = ['memoryKind', 'provenance', 'validFrom', 'validUntil', 'supersedes', 'conflictKey', 'reflection'];
@@ -108,7 +109,8 @@ function stateCheck(state) {
   }
 }
 function capacity(state, key) {
-  if (Object.keys(state[key]).length >= LIMITS[key]) fail(`${key} limit reached`);
+  const count = Object.keys(state[key]).length;
+  if (count >= LIMITS[key]) throw learningCapacityError(key, count);
 }
 function commit(state) { state.revision += 1; return state; }
 
