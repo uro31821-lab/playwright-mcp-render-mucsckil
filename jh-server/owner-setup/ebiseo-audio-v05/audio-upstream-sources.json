@@ -174,32 +174,33 @@
     "owner-setup/operational-learning/candidate-evidence.mjs": "19788739004f77d0324d877f4647c9aae8b417f01af41ca3a24901543860dbae",
     "owner-setup/operational-learning/cli.mjs": "99d15f920e1bf163fbe12f40312da71b949563199475fc4ecfe8567fa52e9e67",
     "owner-setup/operational-learning/constraints.mjs": "71504617d0d816dd9ce6713fd06b7418ff285df5c1c3a7a9316ff593c17bf2f8",
-    "owner-setup/operational-learning/curation.mjs": "c48642e1bcb0f6618b910a0f2679aeed662c8a502b86aef0e2032596cfa55169",
-    "owner-setup/operational-learning/decisions.mjs": "5dd41c66746264387217e925c40883f16f6d9a46e3a7d8a15a745cf494b2b14f",
-    "owner-setup/operational-learning/engine.mjs": "7f34c69f8cbd01ddaf51c4a23e76e3953a42c14f1ad2e10dc813cfac7ed814ba",
+    "owner-setup/operational-learning/curation.mjs": "bc764c2e5e0d0d65a75ddbfe727704d644a2b0f097269918207be7aa4fa40307",
+    "owner-setup/operational-learning/decisions.mjs": "26dff681c8147ca69c9fcae76594b71bc551b8ee55cacc055f69e7a464836556",
+    "owner-setup/operational-learning/engine.mjs": "6e5af414a9d0ad1613e89b52d0ca2fef85d45a4913d493facd567abd238fa27f",
     "owner-setup/operational-learning/fixtures/learning-trajectories.json": "f1242495de33cd65bd543d9422b80f2436bbbd9c91bf1b586f87798fde38eb13",
     "owner-setup/operational-learning/host-adapter.mjs": "338b0ce8b26834f2b07721ed58ec0f7fde5bbe107bd52bac01e0cea0f1a11267",
     "owner-setup/operational-learning/host-memory-bridge.mjs": "26b7e2bbda6a0746600a66ea52f5404c19a9742546d86812659aaeafb7fcf95d",
     "owner-setup/operational-learning/host-memory-federation.js": "a66ec239f528e9ce68b69cb86362b9712b551bccdf7c9c1dc2e700657f84a7fc",
-    "owner-setup/operational-learning/host-observations.mjs": "cdf26cb76d603aa6856d760447ce60e863cd61b763f22f1af07ce911087464f4",
+    "owner-setup/operational-learning/host-observations.mjs": "d33ba5ddd85235516259448493108a9cab663a4ffeb32efa9ff46e843f9f45d9",
     "owner-setup/operational-learning/http-runtime.fixture.mjs": "1a9b8f527790ccbcc8f972daa28a9b17110fabd16f866837187f7c31dbcf44ea",
     "owner-setup/operational-learning/instructions.mjs": "4e6c4308193ceca82acebb2d86a0cf350db08db085268518239d659b14920695",
-    "owner-setup/operational-learning/lesson-view.mjs": "047cdc3452989439aa406882447cc8c055c0e499b7035c07ab0d07a10b6ef40e",
-    "owner-setup/operational-learning/mcp-tools.mjs": "051b9cb1cbcdb6f49ed0e045951012f86f716fa749e598d495606e6034511059",
+    "owner-setup/operational-learning/lesson-view.mjs": "24d28842304464e3408a87eccf6d6ed89b72f16a3f18cdcba5ed27510240eb85",
+    "owner-setup/operational-learning/mcp-tools.mjs": "e83d0c865ffe84e7c83b393769413cf63ce45ecd95cd7cb69a16f7d61230970b",
     "owner-setup/operational-learning/owner-host.mjs": "107dffdd60dd7933a4fb7a86ba9702397db4c7baaedd830ee6e0d8f5edf0c992",
     "owner-setup/operational-learning/owner-patch.mjs": "67a0f6e036e5b02d40874c714f83e64992bece62997c364a98ef81fd8da3d194",
     "owner-setup/operational-learning/progress.mjs": "604ccc5664cb77844b71b4588c9a894d03efa78f384f96d7abaa0d9e7015b4ea",
-    "owner-setup/operational-learning/proposal-context.mjs": "b756c83351e0dabc9c9272e9ee50f35e812fd9425568fb947abee23555f0877b",
+    "owner-setup/operational-learning/proposal-context.mjs": "7467f3062a22c97521081dcc452d43a00a527484447e1b46d6af7cd945223cf7",
     "owner-setup/operational-learning/regression.mjs": "c7c40cbaf0f4545314a3f2b0842ea9483f8e6f89a6efce0879b813e4d4b412a9",
     "owner-setup/operational-learning/review-context.mjs": "550e8ab5f2e218c0c4c48a01e2c506cf9d774eaeeaf049422f1c79bf03675910",
     "owner-setup/operational-learning/rule-usage.mjs": "f9698c6f21404fc50fd4e934d43d62d90c9c1a798e9675664cf6610326e321b8",
     "owner-setup/operational-learning/rule-use-contract.mjs": "c34ad5d3c0760400fc9060d67261f574d2aa7023c1d6e923aa94f90eacb78dd5",
-    "owner-setup/operational-learning/rule-use-review.mjs": "778e6c250d25b7420b41048cba62f12e9c77ba579230e023a98d43c44f571b57",
+    "owner-setup/operational-learning/rule-use-review.mjs": "2c6d66199b5783da71d709e721c4538efd53a47b351713a6c4f136d250813d43",
     "owner-setup/operational-learning/runtime-patch.mjs": "1453227fa38c6164e07ae137f2f5d5664cb007e22e11dbf2a96648a34f8757bc",
-    "owner-setup/operational-learning/server-runtime.mjs": "06b16947a95d9cb0ac2bb6e3d3664a41a08986318d429922aa6a780392aad113",
-    "owner-setup/operational-learning/store.mjs": "af04c77807581704f79b473b0b6aa1bf9fe54a02ece4ea36f0a9e8abe5ae9901",
+    "owner-setup/operational-learning/server-runtime.mjs": "63ea2f8b3d2203309a1e3e14c011f0f0a8e110f3bc5771082049d0156488f4ec",
+    "owner-setup/operational-learning/state-capacity.mjs": "70cea43f4d457a2a0d155482f1e5e1cbfd56ce5f246928e9a7e4b35919c1ed43",
+    "owner-setup/operational-learning/store.mjs": "1cfdecf9dfe9e4c111e8598a72536ef14938681fb353a3b152b8c7e22bb3e675",
     "owner-setup/operational-learning/trajectory.mjs": "dc98ac86f017ce57184113b102c3fa701556519e0b1ae4b3727c5d212964b151",
-    "owner-setup/operational-learning/verify.mjs": "a92a7f69cd0c5aa0217260690f71ece2d423f22257f36f7580af3203bd82a8d3",
+    "owner-setup/operational-learning/verify.mjs": "c8eb12b8942161a7095741ec7a37888af74231d23efe9805ce9839ffbb4dda83",
     "owner-setup/owner-enrollment/enrollment-crash-worker.mjs": "763649a662afa3cc8904df959815fe24e2ae1ab93508a6dfd0e599bfdccfc8be",
     "owner-setup/owner-enrollment/enrollment-store.mjs": "71b7513475821c560fc2d89ce1ed5668d4b06687b1a1c1d5400c622484dc5b9f",
     "owner-setup/owner-enrollment/integration-fixture.mjs": "31f1395ca5ac8704becfeaff639934514a12b0509659efe26422b0079266752b",
@@ -342,5 +343,75 @@
       "owner-setup/reservation-link/markdown.mjs",
       "owner-setup/reservation-link/providers/official-live.mjs"
     ]
+  },
+  "learningCapacityReview": {
+    "commit": "ee21f54cda54ceb431df9b3964bba6afefaa0ab8",
+    "previousCommit": "5e10a78ab82e8f68f15b94dabdf0531442de31c5",
+    "previousManifestSha256": "782b6ea84d2a0f84b4496a0328d8295cfb6d1d9149808c8627e1b80fd93bbfd0",
+    "paths": [
+      "owner-setup/operational-learning/curation.mjs",
+      "owner-setup/operational-learning/decisions.mjs",
+      "owner-setup/operational-learning/engine.mjs",
+      "owner-setup/operational-learning/host-observations.mjs",
+      "owner-setup/operational-learning/lesson-view.mjs",
+      "owner-setup/operational-learning/mcp-tools.mjs",
+      "owner-setup/operational-learning/proposal-context.mjs",
+      "owner-setup/operational-learning/rule-use-review.mjs",
+      "owner-setup/operational-learning/server-runtime.mjs",
+      "owner-setup/operational-learning/state-capacity.mjs",
+      "owner-setup/operational-learning/store.mjs",
+      "owner-setup/operational-learning/verify.mjs"
+    ],
+    "inputs": {
+      "owner-setup/operational-learning/curation.mjs": {
+        "previousSha256": "c48642e1bcb0f6618b910a0f2679aeed662c8a502b86aef0e2032596cfa55169",
+        "reviewedSha256": "bc764c2e5e0d0d65a75ddbfe727704d644a2b0f097269918207be7aa4fa40307"
+      },
+      "owner-setup/operational-learning/decisions.mjs": {
+        "previousSha256": "5dd41c66746264387217e925c40883f16f6d9a46e3a7d8a15a745cf494b2b14f",
+        "reviewedSha256": "26dff681c8147ca69c9fcae76594b71bc551b8ee55cacc055f69e7a464836556"
+      },
+      "owner-setup/operational-learning/engine.mjs": {
+        "previousSha256": "7f34c69f8cbd01ddaf51c4a23e76e3953a42c14f1ad2e10dc813cfac7ed814ba",
+        "reviewedSha256": "6e5af414a9d0ad1613e89b52d0ca2fef85d45a4913d493facd567abd238fa27f"
+      },
+      "owner-setup/operational-learning/host-observations.mjs": {
+        "previousSha256": "cdf26cb76d603aa6856d760447ce60e863cd61b763f22f1af07ce911087464f4",
+        "reviewedSha256": "d33ba5ddd85235516259448493108a9cab663a4ffeb32efa9ff46e843f9f45d9"
+      },
+      "owner-setup/operational-learning/lesson-view.mjs": {
+        "previousSha256": "047cdc3452989439aa406882447cc8c055c0e499b7035c07ab0d07a10b6ef40e",
+        "reviewedSha256": "24d28842304464e3408a87eccf6d6ed89b72f16a3f18cdcba5ed27510240eb85"
+      },
+      "owner-setup/operational-learning/mcp-tools.mjs": {
+        "previousSha256": "051b9cb1cbcdb6f49ed0e045951012f86f716fa749e598d495606e6034511059",
+        "reviewedSha256": "e83d0c865ffe84e7c83b393769413cf63ce45ecd95cd7cb69a16f7d61230970b"
+      },
+      "owner-setup/operational-learning/proposal-context.mjs": {
+        "previousSha256": "b756c83351e0dabc9c9272e9ee50f35e812fd9425568fb947abee23555f0877b",
+        "reviewedSha256": "7467f3062a22c97521081dcc452d43a00a527484447e1b46d6af7cd945223cf7"
+      },
+      "owner-setup/operational-learning/rule-use-review.mjs": {
+        "previousSha256": "778e6c250d25b7420b41048cba62f12e9c77ba579230e023a98d43c44f571b57",
+        "reviewedSha256": "2c6d66199b5783da71d709e721c4538efd53a47b351713a6c4f136d250813d43"
+      },
+      "owner-setup/operational-learning/server-runtime.mjs": {
+        "previousSha256": "06b16947a95d9cb0ac2bb6e3d3664a41a08986318d429922aa6a780392aad113",
+        "reviewedSha256": "63ea2f8b3d2203309a1e3e14c011f0f0a8e110f3bc5771082049d0156488f4ec"
+      },
+      "owner-setup/operational-learning/state-capacity.mjs": {
+        "previousSha256": null,
+        "reviewedSha256": "70cea43f4d457a2a0d155482f1e5e1cbfd56ce5f246928e9a7e4b35919c1ed43"
+      },
+      "owner-setup/operational-learning/store.mjs": {
+        "previousSha256": "af04c77807581704f79b473b0b6aa1bf9fe54a02ece4ea36f0a9e8abe5ae9901",
+        "reviewedSha256": "1cfdecf9dfe9e4c111e8598a72536ef14938681fb353a3b152b8c7e22bb3e675"
+      },
+      "owner-setup/operational-learning/verify.mjs": {
+        "previousSha256": "a92a7f69cd0c5aa0217260690f71ece2d423f22257f36f7580af3203bd82a8d3",
+        "reviewedSha256": "c8eb12b8942161a7095741ec7a37888af74231d23efe9805ce9839ffbb4dda83"
+      }
+    },
+    "scope": "Exact reviewed bounded learning-capacity repair; unchanged authority, device, owner, payment and activation inputs retain their prior pins."
   }
 }
