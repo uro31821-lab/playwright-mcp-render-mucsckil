@@ -10,7 +10,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {assertTaskMatches,readTaskXml,readWindowsIdentity,runNative,taskXml} from './install.mjs';
 import {readRepairTaskState} from './repair-search.mjs';
 import {assertUpgradeTask,readUpgradeBundle,UPGRADE_REQUIRED_FILES} from './upgrade-station.mjs';
-import {buildUpgradeBundle,UPGRADE_BASE_COMMIT} from './build-upgrade.mjs';
+import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
 
 // Match the already exercised bundled-installer fixture's explicit copy across
 // the runner's D: build/C: temp volumes, retaining Korean paths and exact bytes.
@@ -58,11 +58,15 @@ function runUpdateEntry(entry,environment) {
 
 // Run this file in its own sequential Windows CI step: the production-name
 // fixture must never overlap the repair CMD's production-name fixture.
-test('built release CMD switches the same-owner Windows task and starts exact payload before synthetic credential rejection',
+for(const previous of [
+  {name:'original nine-file receiver',revision:UPGRADE_BASE_COMMIT,index:0,count:9,runtimeId:'a'.repeat(16)},
+  {name:'released sixteen-file receiver',revision:UPGRADE_RECEIVER_COMMIT,index:2,count:16,runtimeId:UPGRADE_RECEIVER_MANIFEST_SHA256.slice(0,16)},
+]) {
+test('built release CMD upgrades the '+previous.name+' and starts exact payload before synthetic credential rejection',
   {skip:process.platform!=='win32',timeout:60000},async t=>{
     const root=realpathSync(mkdtempSync(join(tmpdir(),'jh 수신기 업데이트 ')));t.after(()=>rmSync(root,{recursive:true,force:true}));
     const stationState=join(root,'local','JHStation'),workerDir=join(stationState,'station-web-worker');
-    const runtimeDirectory=join(stationState,'public-web-runtime','a'.repeat(16)),nodeRoot=join(root,'existing Node');
+    const runtimeDirectory=join(stationState,'public-web-runtime',previous.runtimeId),nodeRoot=join(root,'existing Node');
     const bundleRoot=join(root,'update'),configurationFile=join(stationState,'station-web-config.json');
     for(const path of [workerDir,runtimeDirectory,nodeRoot])mkdirSync(path,{recursive:true,mode:0o700});
     const source=dirname(fileURLToPath(import.meta.url)),repository=resolve(source,'../../..');
@@ -73,9 +77,11 @@ test('built release CMD switches the same-owner Windows task and starts exact pa
     const descriptor=copyUpgradeDelivery(built,bundleRoot,t),dataRoot=join(bundleRoot,'data');
     const nodePath=join(nodeRoot,'node.exe');copyFileSync(process.execPath,nodePath);
     const hash=value=>createHash('sha256').update(value).digest('hex');
-    const oldFiles=descriptor.manifest.previous[0].files;
+    const oldFiles=descriptor.manifest.previous[previous.index].files;
+    assert.equal(oldFiles.length,previous.count);
+    assert.notEqual(descriptor.candidateId,previous.runtimeId,'this fixture must switch to the next manifest identity');
     for(const {path,sha256} of oldFiles) {
-      const content=execFileSync('git',['show',UPGRADE_BASE_COMMIT+':jh-server/owner-setup/'+path],{cwd:repository});
+      const content=execFileSync('git',['show',previous.revision+':jh-server/owner-setup/'+path],{cwd:repository});
       assert.equal(hash(content),sha256);mkdirSync(dirname(join(runtimeDirectory,path)),{recursive:true});writeFileSync(join(runtimeDirectory,path),content);
     }
     writeFileSync(configurationFile,JSON.stringify({stationOrigin:'https://jh-secure-bridge-fix4.onrender.com',stateDirectory:stationState,playwrightRoot:nodeRoot,browserChannel:'chrome',headless:true}));
@@ -143,6 +149,7 @@ test('built release CMD switches the same-owner Windows task and starts exact pa
       }
     }
   });
+}
 
 test('built release CMD preserves a failure RESULT for incomplete extraction before task access',
   {skip:process.platform!=='win32',timeout:60000},async t=>{

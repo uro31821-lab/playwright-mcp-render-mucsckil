@@ -13,6 +13,8 @@ const payloadPath=/^(?:station-web-worker|station-web|station-checkout|notebookl
 const helpers=['upgrade-station.mjs','repair-search.mjs','install.mjs','managed-runtime.mjs'];
 export const UPGRADE_BASE_COMMIT='c8af02216bfbe4b21f04b9ea03f11b2745eb8a9f';
 export const UPGRADE_SEARCH_COMMIT='558e19c337f353bc0aa38546ee5be255ca2034df';
+export const UPGRADE_RECEIVER_COMMIT='4e7914c15c15bc7a37a41a6ae944e3c9aeef18a6';
+export const UPGRADE_RECEIVER_MANIFEST_SHA256='10f9a66145f8b03a2119abf4805cbbb4b106219d48e4c60dced3bfdf492347cc';
 
 // Reviewed Git inputs, not hashes collected from a target PC. Missing history
 // or any mismatch is a build failure; no observed installation is promoted.
@@ -28,6 +30,27 @@ const baseline=[
   ['station-web/contract.mjs','f19ec1283b7c1d607c6a8132392004b14e7780b7','e189609e98405c352647bc208bef1cd848c07bd1a5bc932039738f96680d40f0'],
 ];
 const repairedBrowser=['station-web-worker/browser.mjs','2bef1dd00c9a524875bddcecef67194cb9621801','253b9525de4c753e5f37a094d3e2422185094fa42854649de0056657bbe5ba26'];
+// The delivered sixteen-file receiver was independently matched to these Git
+// blobs and its complete manifest digest. Preserve this exact file set; a
+// locally edited profile, added file or partially upgraded PC is not a baseline.
+const receiverBaseline=[
+  ['notebooklm-worker/local.mjs','f1037836542ecaaf46ed16996e72967fcf8dba23','34997d7047301e451e552be353b7a45c1e405307751431594637ff9c34136b11'],
+  ['notebooklm-worker/session.mjs','42d3869da1d6f235a487fcfd805987ef7476ee14','46cd6d290cb34215367f24bdf3fe4a0b1c4d50fe06099fc789412b12e1493dcd'],
+  ['station-checkout/capabilities.mjs','24f2e0938de2992e3093eb7bff4221dfa6561b6c','b7e19569e54f553febd15d02983231f6d350b922fb0e98e97d99ffc1e4e2115f'],
+  ['station-checkout/contract.mjs','01be20b63bc0176840d4d5340763059450038611','ff55490e1cde99b29171088830638b3464ee8a4bd2ce9227d5aafcc705e3b7cc'],
+  ['station-web-worker/browser.mjs','2bef1dd00c9a524875bddcecef67194cb9621801','253b9525de4c753e5f37a094d3e2422185094fa42854649de0056657bbe5ba26'],
+  ['station-web-worker/checkout-browser.mjs','785e0d0bdc684ffcd26cd1ebd91e5a2eee356486','b14dcc3c209ad4b48d17e1fb06f904328b55feb14ad963a8228a8b9ffd7fe558'],
+  ['station-web-worker/checkout-client.mjs','676884e4893eac2d9694257c0764d758c771d4b9','6dc377d0816cadb2aa4e6cbdcb3d9a9be7d551da4931bfb1f60e45bd47273287'],
+  ['station-web-worker/checkout-profiles.json','fe51488c7066f6687ef680d6bfaa4f7768ef205c','37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570'],
+  ['station-web-worker/install.mjs','df2da21f7d7facfdf5bb41dcf2503ec4b60a2e47','41fa29e723d7a47f0bf4645360c8e0610cc54a240708834a02e1fc986d38cec0'],
+  ['station-web-worker/local.mjs','80814879839e1fc2ea6090aec719cea73c0a00fa','91dda8fc76261178cb27730012ee94980df389e32717635f1519dbf182467c1f'],
+  ['station-web-worker/managed-runtime.mjs','1c3bf9509c4e10c775e57914119805eb926412dc','361393c1bdd1391c80dfa57082aef38e5439993f4d01f07192e4b2c19bf06e3a'],
+  ['station-web-worker/receiver-health.mjs','1851233499d0f311ba1df847a3d3d48194b191b2','7616a9547cff0220ac0bd99b5d11ef603901ccd0aae2153f119fdfb7a78ee586'],
+  ['station-web-worker/setup-client.mjs','82bb021370cf014f832d442ac9fad9f9e6f2317f','2c770da20464d0239b2c8f5283f448860f7c94ce26cf01eb55c9662adda9ba5f'],
+  ['station-web-worker/worker.mjs','1f65aa6fe4ac5a48ac414fa5f7ccb3dfeff5fafb','1efecae70afbac770fc44f45e19fc472020b195e7c1ffd8b80c6b6312e60e633'],
+  ['station-web/contract.mjs','f19ec1283b7c1d607c6a8132392004b14e7780b7','e189609e98405c352647bc208bef1cd848c07bd1a5bc932039738f96680d40f0'],
+  ['station-web/health.mjs','ca904e502ed40db3f9f25dd82fdf159c7ceeaf5c','83f0410952607a8979fbee99b20197ab4fff48dc183b6be390229a263b6ba692'],
+];
 
 function git(root,args) {
   try{return execFileSync('git',args,{cwd:root,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});}
@@ -65,7 +88,7 @@ function assertWorkingSource(root,revision,files) {
   }
 }
 function approvedBaselines(root) {
-  commit(root,UPGRADE_BASE_COMMIT);commit(root,UPGRADE_SEARCH_COMMIT);
+  commit(root,UPGRADE_BASE_COMMIT);commit(root,UPGRADE_SEARCH_COMMIT);commit(root,UPGRADE_RECEIVER_COMMIT);
   const verified=(revision,[path,blob,sha256])=>{
     const actual=sourceFile(root,revision,path);
     if(actual.blob!==blob||actual.sha256!==sha256)fail('BUILD_UPGRADE_BASELINE_MISMATCH');
@@ -74,8 +97,14 @@ function approvedBaselines(root) {
   const original=baseline.map(entry=>verified(UPGRADE_BASE_COMMIT,entry));
   const replacement=verified(UPGRADE_SEARCH_COMMIT,repairedBrowser);
   const repaired=original.map(file=>file.path===replacement.path?replacement:file);
-  return {previous:[original,repaired].map(files=>({files:files.map(({path,sha256})=>({path,sha256}))})),
-    evidence:{baseCommit:UPGRADE_BASE_COMMIT,baseFiles:original,searchCommit:UPGRADE_SEARCH_COMMIT,searchReplacement:replacement}};
+  const receiver=receiverBaseline.map(entry=>verified(UPGRADE_RECEIVER_COMMIT,entry));
+  const files=entries=>entries.map(({path,sha256})=>({path,sha256}));
+  const previous=[original,repaired].map(entries=>({files:files(entries)}));
+  const deliveredManifest={version:1,operation:'upgrade_station_receiver',taskName:'JHStation-PublicWeb',previous,files:files(receiver)};
+  if(hash(Buffer.from(json(deliveredManifest)))!==UPGRADE_RECEIVER_MANIFEST_SHA256)fail('BUILD_UPGRADE_BASELINE_MISMATCH');
+  return {previous:[...previous,{files:files(receiver)}],
+    evidence:{baseCommit:UPGRADE_BASE_COMMIT,baseFiles:original,searchCommit:UPGRADE_SEARCH_COMMIT,searchReplacement:replacement,
+      receiverCommit:UPGRADE_RECEIVER_COMMIT,receiverManifestSha256:UPGRADE_RECEIVER_MANIFEST_SHA256,receiverFiles:receiver}};
 }
 function writeNew(root,path,bytes) {
   const target=join(root,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes,{flag:'wx'});

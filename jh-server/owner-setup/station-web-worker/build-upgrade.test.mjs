@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT} from './build-upgrade.mjs';
+import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
 import {UPGRADE_REQUIRED_FILES,readUpgradeBundle} from './upgrade-station.mjs';
 
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
@@ -15,14 +15,14 @@ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(args,cwd=repository)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']});
 const rootFor=t=>{const root=mkdtempSync(join(tmpdir(),'jh-upgrade-build-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
 
-test('upgrade builder packages exact candidate Git bytes and both pinned baselines without a new runtime',async t=>{
+test('upgrade builder packages exact candidate Git bytes and all three pinned baselines without a new runtime',async t=>{
   const root=rootFor(t),output=join(root,'delivery'),sourceCommit=git(['rev-parse','HEAD']).toString().trim();
   const result=await buildUpgradeBundle({output,expectedCommit:sourceCommit});
   const descriptor=readUpgradeBundle(output),source=JSON.parse(readFileSync(join(output,'BUILD-SOURCES.json')));
   assert.equal(result.sourceCommit,sourceCommit);assert.equal(result.candidateId,descriptor.candidateId);
   assert.equal(result.manifestSha256,descriptor.digest);assert.equal(result.runtimeIncluded,false);
   assert.equal(result.serverVerification,'NOT_RUN');assert.equal(result.pcExecution,'NOT_RUN');
-  assert.deepEqual(result.previousFileCounts,[9,9]);
+  assert.deepEqual(result.previousFileCounts,[9,9,16]);
   assert.deepEqual(readdirSync(output).sort(),['BUILD-SOURCES.json','data','install.mjs','managed-runtime.mjs',
     'repair-search.mjs','upgrade-manifest.json','upgrade-station.mjs','사용안내.txt','실행.cmd'].sort());
   const launcher=readFileSync(join(output,'실행.cmd'));
@@ -32,6 +32,8 @@ test('upgrade builder packages exact candidate Git bytes and both pinned baselin
   assert.match(launcher.toString('ascii'),/RESULT-/u);
   assert.equal(source.approvedBaseline.baseCommit,UPGRADE_BASE_COMMIT);
   assert.equal(source.approvedBaseline.searchCommit,UPGRADE_SEARCH_COMMIT);
+  assert.equal(source.approvedBaseline.receiverCommit,UPGRADE_RECEIVER_COMMIT);
+  assert.equal(source.approvedBaseline.receiverManifestSha256,UPGRADE_RECEIVER_MANIFEST_SHA256);
   for(const file of descriptor.manifest.files) {
     const bytes=readFileSync(join(output,'data',file.path));
     assert.deepEqual(bytes,git(['show',sourceCommit+':'+prefix+file.path]),file.path);
@@ -45,6 +47,21 @@ test('upgrade builder packages exact candidate Git bytes and both pinned baselin
   }
   assert.notEqual(descriptor.manifest.previous[0].files.find(file=>file.path.endsWith('/browser.mjs')).sha256,
     descriptor.manifest.previous[1].files.find(file=>file.path.endsWith('/browser.mjs')).sha256);
+  const released=descriptor.manifest.previous[2].files;
+  assert.deepEqual(released.map(file=>file.path),[...UPGRADE_REQUIRED_FILES].sort());
+  assert.deepEqual(source.approvedBaseline.receiverFiles.map(({path,sha256})=>({path,sha256})),released);
+  for(const {path,blob,sha256} of source.approvedBaseline.receiverFiles) {
+    const revision=UPGRADE_RECEIVER_COMMIT+':'+prefix+path;
+    assert.equal(git(['rev-parse',revision]).toString().trim(),blob,path+' Git blob');
+    assert.equal(hash(git(['show',revision])),sha256,path+' Git bytes');
+  }
+  // This is the exact delivered manifest, including its two earlier baselines.
+  // Reconstruct it without depending on a local release ZIP in Windows CI.
+  const deliveredManifest={version:1,operation:'upgrade_station_receiver',taskName:'JHStation-PublicWeb',
+    previous:descriptor.manifest.previous.slice(0,2),files:released};
+  assert.equal(hash(Buffer.from(JSON.stringify(deliveredManifest,null,2)+'\n')),UPGRADE_RECEIVER_MANIFEST_SHA256);
+  assert.notEqual(descriptor.candidateId,UPGRADE_RECEIVER_MANIFEST_SHA256.slice(0,16),
+    'the next bundle has a distinct manifest identity even when its payload bytes are unchanged');
   writeFileSync(join(output,'data','station-web-worker','worker.mjs'),'tampered candidate');
   assert.throws(()=>readUpgradeBundle(output),/UPGRADE_PAYLOAD_HASH_MISMATCH/);
 });
