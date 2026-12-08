@@ -2,15 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {execFileSync,spawn} from 'node:child_process';
-import {copyFileSync,cpSync,existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {constants,copyFileSync,existsSync,lstatSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {assertTaskMatches,readTaskXml,readWindowsIdentity,runNative,taskXml} from './install.mjs';
 import {readRepairTaskState} from './repair-search.mjs';
-import {assertUpgradeTask,readUpgradeBundle} from './upgrade-station.mjs';
+import {assertUpgradeTask,readUpgradeBundle,UPGRADE_REQUIRED_FILES} from './upgrade-station.mjs';
 import {buildUpgradeBundle,UPGRADE_BASE_COMMIT} from './build-upgrade.mjs';
+
+// Match the already exercised bundled-installer fixture's explicit copy across
+// the runner's D: build/C: temp volumes, retaining Korean paths and exact bytes.
+function copyDeliveryTree(source,destination) {
+  const stat=lstatSync(source);
+  assert(stat.isDirectory()&&!stat.isSymbolicLink(),'built release root must be a regular directory: '+source);
+  mkdirSync(destination);
+  const entries=readdirSync(source,{withFileTypes:true});
+  for(const entry of entries) {
+    const from=join(source,entry.name),to=join(destination,entry.name);
+    assert(!entry.isSymbolicLink(),'release fixture must not contain links: '+from);
+    if(entry.isDirectory())copyDeliveryTree(from,to);
+    else {
+      assert(entry.isFile(),'release fixture must contain only regular files: '+from);
+      copyFileSync(from,to,constants.COPYFILE_EXCL);
+      assert.deepEqual(readFileSync(to),readFileSync(from),'release fixture copy must preserve exact bytes: '+from);
+    }
+  }
+  assert.deepEqual(readdirSync(destination).sort(),entries.map(entry=>entry.name).sort(),'release fixture copy must preserve every entry: '+destination);
+}
+
+function copyUpgradeDelivery(built,destination,t) {
+  const source=realpathSync(built),original=readUpgradeBundle(source);
+  assert.deepEqual(original.manifest.files.map(file=>file.path).sort(),[...UPGRADE_REQUIRED_FILES].sort());
+  for(const name of ['BUILD-SOURCES.json','install.mjs','managed-runtime.mjs','repair-search.mjs','upgrade-station.mjs','upgrade-manifest.json','사용안내.txt','실행.cmd'])
+    assert(lstatSync(join(source,name),{throwIfNoEntry:false})?.isFile(),'built upgrade is missing a required file: '+name);
+  t.diagnostic('Verified source upgrade '+original.digest+' ('+original.manifest.files.length+' payload files); copying '+source+' to '+destination);
+  copyDeliveryTree(source,destination);
+  const copiedRoot=realpathSync(destination);
+  assert.equal(copiedRoot,resolve(destination),'release fixture must use its canonical directory');
+  const descriptor=readUpgradeBundle(copiedRoot);
+  assert.deepEqual(descriptor.raw,original.raw,'copied upgrade must retain the exact validated manifest');
+  return descriptor;
+}
 
 function runUpdateEntry(entry,environment) {
   const cmd=join(environment.SystemRoot,'System32','cmd.exe');
@@ -26,7 +60,7 @@ function runUpdateEntry(entry,environment) {
 // fixture must never overlap the repair CMD's production-name fixture.
 test('built release CMD switches the same-owner Windows task and starts exact payload before synthetic credential rejection',
   {skip:process.platform!=='win32',timeout:60000},async t=>{
-    const root=mkdtempSync(join(tmpdir(),'jh 수신기 업데이트 '));t.after(()=>rmSync(root,{recursive:true,force:true}));
+    const root=realpathSync(mkdtempSync(join(tmpdir(),'jh 수신기 업데이트 ')));t.after(()=>rmSync(root,{recursive:true,force:true}));
     const stationState=join(root,'local','JHStation'),workerDir=join(stationState,'station-web-worker');
     const runtimeDirectory=join(stationState,'public-web-runtime','a'.repeat(16)),nodeRoot=join(root,'existing Node');
     const bundleRoot=join(root,'update'),configurationFile=join(stationState,'station-web-config.json');
@@ -36,8 +70,7 @@ test('built release CMD switches the same-owner Windows task and starts exact pa
     if(!process.env.JH_STATION_UPGRADE_TEST_ROOT)await buildUpgradeBundle({output:built});
     const sourceRecord=JSON.parse(readFileSync(join(built,'BUILD-SOURCES.json')));
     assert.equal(sourceRecord.sourceCommit,execFileSync('git',['rev-parse','HEAD'],{cwd:repository,encoding:'utf8'}).trim());
-    cpSync(built,bundleRoot,{recursive:true,errorOnExist:true,force:false});
-    const descriptor=readUpgradeBundle(bundleRoot),dataRoot=join(bundleRoot,'data');
+    const descriptor=copyUpgradeDelivery(built,bundleRoot,t),dataRoot=join(bundleRoot,'data');
     const nodePath=join(nodeRoot,'node.exe');copyFileSync(process.execPath,nodePath);
     const hash=value=>createHash('sha256').update(value).digest('hex');
     const oldFiles=descriptor.manifest.previous[0].files;
@@ -113,10 +146,10 @@ test('built release CMD switches the same-owner Windows task and starts exact pa
 
 test('built release CMD preserves a failure RESULT for incomplete extraction before task access',
   {skip:process.platform!=='win32',timeout:60000},async t=>{
-    const root=mkdtempSync(join(tmpdir(),'jh 업데이트 파일 누락 '));t.after(()=>rmSync(root,{recursive:true,force:true}));
+    const root=realpathSync(mkdtempSync(join(tmpdir(),'jh 업데이트 파일 누락 ')));t.after(()=>rmSync(root,{recursive:true,force:true}));
     const built=process.env.JH_STATION_UPGRADE_TEST_ROOT??join(root,'built-delivery');
     if(!process.env.JH_STATION_UPGRADE_TEST_ROOT)await buildUpgradeBundle({output:built});
-    const bundleRoot=join(root,'incomplete');cpSync(built,bundleRoot,{recursive:true,errorOnExist:true,force:false});
+    const bundleRoot=join(root,'incomplete');copyUpgradeDelivery(built,bundleRoot,t);
     rmSync(join(bundleRoot,'upgrade-manifest.json'));
     const environment=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.toUpperCase()!=='LOCALAPPDATA'));
     environment.LOCALAPPDATA=join(root,'local');
