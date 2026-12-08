@@ -89,7 +89,7 @@ export async function runCheckoutOne({settings,post,outbox,run,clock=Date.now,cl
       const reason=safeReason(error);
       // After dispatch, lack of a verified result cannot mean safe failure.
       // Preserve uncertainty and require a fresh observation, never replay.
-      const outcome=['checkout_authentication_required','checkout_challenge_required','checkout_profile_review_required',
+      const outcome=['checkout_authentication_required','checkout_challenge_required','checkout_profile_review_required','checkout_profile_changed',
         'checkout_page_review_required','checkout_session_unavailable','checkout_user_control'].includes(reason)?'needs_user':'outcome_unknown';
       receipt=completion(job,outcome,{reason});
     }

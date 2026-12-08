@@ -13,7 +13,7 @@ export const safeFields = Object.freeze([
   'contact_address', 'contact_postcode', 'option', 'search',
 ]);
 export const safeReasons = Object.freeze([
-  'checkout_profile_review_required', 'checkout_page_review_required',
+  'checkout_profile_review_required', 'checkout_profile_changed', 'checkout_page_review_required',
   'checkout_authentication_required', 'checkout_challenge_required', 'checkout_payment_ready', 'checkout_review_changed', 'checkout_user_control',
   'checkout_session_unavailable', 'checkout_stale_snapshot', 'checkout_control_unavailable',
   'checkout_sensitive_field_blocked', 'checkout_final_submission_blocked',
@@ -49,6 +49,12 @@ const timestamp = value => Number.isSafeInteger(value) && value >= 0;
 const revision = value => Number.isSafeInteger(value) && value >= 0;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+export function normalizeProfileBinding(raw) {
+  if (!exactKeys(raw, ['reviewRevision', 'profileDigest']) || !line(raw.reviewRevision, 160) ||
+      typeof raw.profileDigest !== 'string' || !hex.test(raw.profileDigest)) return null;
+  return {reviewRevision: raw.reviewRevision, profileDigest: raw.profileDigest};
+}
+
 // Only a syntax-level public HTTPS check. A reviewed local merchant profile AND
 // DNS/private-address checks are still required in the PC browser before every
 // request; accepting an entry URL here never approves a merchant or endpoint.
@@ -81,11 +87,21 @@ export function normalizeTask(raw) {
   if (!plainObject(raw) || raw.kind !== 'checkout' || !Object.hasOwn(operationFields, raw.operation) ||
       !uuid.test(raw.sessionId) || !uuid.test(raw.actionId)) return null;
   const required = ['kind', 'operation', 'sessionId', 'actionId', ...operationFields[raw.operation]];
-  if (!exactKeys(raw, required, raw.operation === 'action' ? ['value'] : [])) return null;
+  if (!exactKeys(raw, required, raw.operation === 'action' ? ['value'] : raw.operation === 'open' ? ['profileBinding'] : [])) return null;
   const task = {kind: 'checkout', operation: raw.operation, sessionId: raw.sessionId, actionId: raw.actionId};
   if (raw.operation === 'open') {
     const url = allowedEntryUrl(raw.url);
-    return line(raw.merchantId, 80) && merchantId.test(raw.merchantId) && url ? {...task, merchantId: raw.merchantId, url} : null;
+    if (!line(raw.merchantId, 80) || !merchantId.test(raw.merchantId) || !url) return null;
+    const normalized = {...task, merchantId: raw.merchantId, url};
+    // Missing binding is retained only to normalize historical tasks/receipts
+    // without changing their durable digests. New admission and PC execution
+    // each require the exact profile selected from a version-2 capability.
+    if (Object.hasOwn(raw, 'profileBinding')) {
+      const profileBinding = normalizeProfileBinding(raw.profileBinding);
+      if (!profileBinding) return null;
+      normalized.profileBinding = profileBinding;
+    }
+    return normalized;
   }
   if (['action', 'handoff', 'resume'].includes(raw.operation)) {
     if (!revision(raw.revision) || raw.revision < 1) return null;
