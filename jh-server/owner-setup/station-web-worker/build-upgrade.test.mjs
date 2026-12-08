@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname,join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT} from './build-upgrade.mjs';
+import {UPGRADE_REQUIRED_FILES,readUpgradeBundle} from './upgrade-station.mjs';
+
+const repository=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
+const prefix='jh-server/owner-setup/';
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const git=(args,cwd=repository)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']});
+const rootFor=t=>{const root=mkdtempSync(join(tmpdir(),'jh-upgrade-build-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
+
+test('upgrade builder packages exact candidate Git bytes and both pinned baselines without a new runtime',async t=>{
+  const root=rootFor(t),output=join(root,'delivery'),sourceCommit=git(['rev-parse','HEAD']).toString().trim();
+  const result=await buildUpgradeBundle({output,expectedCommit:sourceCommit});
+  const descriptor=readUpgradeBundle(output),source=JSON.parse(readFileSync(join(output,'BUILD-SOURCES.json')));
+  assert.equal(result.sourceCommit,sourceCommit);assert.equal(result.candidateId,descriptor.candidateId);
+  assert.equal(result.manifestSha256,descriptor.digest);assert.equal(result.runtimeIncluded,false);
+  assert.equal(result.serverVerification,'NOT_RUN');assert.equal(result.pcExecution,'NOT_RUN');
+  assert.deepEqual(result.previousFileCounts,[9,9]);
+  assert.deepEqual(readdirSync(output).sort(),['BUILD-SOURCES.json','data','install.mjs','managed-runtime.mjs',
+    'repair-search.mjs','upgrade-manifest.json','upgrade-station.mjs','사용안내.txt','실행.cmd'].sort());
+  const launcher=readFileSync(join(output,'실행.cmd'));
+  assert.deepEqual(launcher,git(['show',sourceCommit+':'+prefix+'station-web-worker/upgrade-station.cmd']));
+  assert.equal([...launcher].some(byte=>byte>127),false);
+  assert.equal(launcher.toString('ascii').replace(/\r\n/gu,'').includes('\n'),false);
+  assert.match(launcher.toString('ascii'),/RESULT-/u);
+  assert.equal(source.approvedBaseline.baseCommit,UPGRADE_BASE_COMMIT);
+  assert.equal(source.approvedBaseline.searchCommit,UPGRADE_SEARCH_COMMIT);
+  for(const file of descriptor.manifest.files) {
+    const bytes=readFileSync(join(output,'data',file.path));
+    assert.deepEqual(bytes,git(['show',sourceCommit+':'+prefix+file.path]),file.path);
+    assert.equal(hash(bytes),file.sha256);
+  }
+  assert.equal(result.payloadFileCount,UPGRADE_REQUIRED_FILES.length);
+  assert.deepEqual(JSON.parse(readFileSync(join(output,'data','station-web-worker','checkout-profiles.json'))),[]);
+  for(let index=0;index<2;index++)for(const file of descriptor.manifest.previous[index].files) {
+    const revision=index===1&&file.path==='station-web-worker/browser.mjs'?UPGRADE_SEARCH_COMMIT:UPGRADE_BASE_COMMIT;
+    assert.equal(hash(git(['show',revision+':'+prefix+file.path])),file.sha256);
+  }
+  assert.notEqual(descriptor.manifest.previous[0].files.find(file=>file.path.endsWith('/browser.mjs')).sha256,
+    descriptor.manifest.previous[1].files.find(file=>file.path.endsWith('/browser.mjs')).sha256);
+  writeFileSync(join(output,'data','station-web-worker','worker.mjs'),'tampered candidate');
+  assert.throws(()=>readUpgradeBundle(output),/UPGRADE_PAYLOAD_HASH_MISMATCH/);
+});
+
+test('builder accepts only checkout EOL differences and rejects changed working source',async t=>{
+  const root=rootFor(t),checkout=join(root,'checkout');
+  git(['clone','--shared','--no-checkout','--quiet',repository,checkout]);
+  const paths=[...new Set([...UPGRADE_REQUIRED_FILES,'station-web-worker/upgrade-station.cmd',
+    'station-web-worker/upgrade-station.mjs','station-web-worker/repair-search.mjs'])];
+  git(['checkout','HEAD','--',...paths.map(path=>prefix+path),prefix+'station-web-worker/.gitattributes'],checkout);
+  const cmd=join(checkout,prefix+'station-web-worker/upgrade-station.cmd');
+  assert.deepEqual(readFileSync(cmd),git(['show','HEAD:'+prefix+'station-web-worker/upgrade-station.cmd'],checkout));
+  const status=spawnSync('git',['diff','--quiet','HEAD','--',prefix+'station-web-worker/upgrade-station.cmd'],{cwd:checkout}).status;
+  t.diagnostic('Fresh checkout CMD canonical git-diff status: '+status+'; raw Git bytes are identical.');
+  const worker=join(checkout,prefix+'station-web-worker/worker.mjs');
+  writeFileSync(worker,readFileSync(worker,'utf8').replace(/\r?\n/gu,'\r\n'));
+  const output=join(root,'crlf-delivery');
+  await buildUpgradeBundle({output,repositoryRoot:checkout});
+  assert.deepEqual(readFileSync(join(output,'data','station-web-worker','worker.mjs')),
+    git(['show','HEAD:'+prefix+'station-web-worker/worker.mjs'],checkout));
+  writeFileSync(worker,readFileSync(worker,'utf8')+'\r\n// uncommitted content change\r\n');
+  await assert.rejects(buildUpgradeBundle({output:join(root,'changed-delivery'),repositoryRoot:checkout}),/BUILD_UPGRADE_SOURCE_CHANGED/);
+});
+
+test('builder refuses an existing output, wrong HEAD and caller-supplied previous installation hashes',async t=>{
+  const root=rootFor(t),output=join(root,'existing');mkdirSync(output);
+  writeFileSync(join(output,'keep.txt'),'original output');
+  await assert.rejects(buildUpgradeBundle({output}),/BUILD_OUTPUT_ALREADY_EXISTS/);
+  assert.equal(readFileSync(join(output,'keep.txt'),'utf8'),'original output');
+  const wrong=join(root,'wrong-head');
+  await assert.rejects(buildUpgradeBundle({output:wrong,expectedCommit:'0'.repeat(40)}),/BUILD_UPGRADE_COMMIT_MISMATCH/);
+  assert.equal(existsSync(wrong),false);
+  const arbitrary=join(root,'arbitrary-baseline');
+  const result=spawnSync(process.execPath,[fileURLToPath(new URL('./build-upgrade.mjs',import.meta.url)),
+    '--output',arbitrary,'--previous','arbitrary-installed-hashes.json'],{encoding:'utf8'});
+  assert.equal(result.status,1);assert.match(result.stderr,/BUILD_UPGRADE_ARGUMENTS_INVALID/);
+  assert.equal(existsSync(arbitrary),false);
+});

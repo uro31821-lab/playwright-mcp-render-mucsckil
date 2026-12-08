@@ -8,7 +8,8 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {acquireLock,credential,digest,localSettings,openOutbox,privateDirectory,reserve} from './local.mjs';
-import {recoverOutbox,runOne,safeReason,transport,validatedClaim,watch} from './worker.mjs';
+import {recoverOutbox,runOne,safeReason,transport,validatedClaim,watch,watchReceiver} from './worker.mjs';
+import {openReceiverHealth,HEARTBEAT_INTERVAL_MS} from './receiver-health.mjs';
 import {taskDigest} from '../station-web/contract.mjs';
 
 function fixture(t) {
@@ -209,8 +210,104 @@ test('watch stops on authentication rejection and backs off without exposing rem
   assert.equal(calls,1);
   const waits=[],reports=[];
   await watch({poll:async()=>{throw Error('network secret token');},delay:async ms=>waits.push(ms),report:value=>reports.push(value),maxPolls:5});
-  assert.deepEqual(waits,[40000,80000,160000,300000]);assert.equal(reports[0].reason,'verification_incomplete');
+  assert.deepEqual(waits,[5000,10000,20000,30000]);assert.equal(reports[0].reason,'verification_incomplete');
   assert.equal(safeReason(Error('private content')),'verification_incomplete');
+});
+
+test('a completed failure receipt for unavailable browser policy pauses the receiver before another claim',async()=>{
+  let calls=0;
+  await assert.rejects(watch({poll:async()=>{calls++;return {status:'failed',reason:'browser_policy_unavailable'};},
+    delay:async()=>assert.fail('unsafe browser policy must stop'),maxPolls:3}),/browser_policy_unavailable/);
+  assert.equal(calls,1);
+});
+
+function manualDelay() {
+  const pending=[],consumers=[];
+  return {
+    delay:(ms,_value,{signal}={})=>new Promise((resolve,reject)=>{
+      const cleanup=()=>signal?.removeEventListener('abort',aborted);
+      const aborted=()=>{cleanup();reject(Error('interrupted'));};
+      if(signal?.aborted)return aborted();
+      signal?.addEventListener('abort',aborted,{once:true});
+      const item={ms,release(){cleanup();resolve();}};
+      const consume=consumers.shift();if(consume)consume(item);else pending.push(item);
+    }),
+    next:()=>pending.length?Promise.resolve(pending.shift()):new Promise(resolve=>consumers.push(resolve))
+  };
+}
+
+test('heartbeats continue while a browser task is pending and publish working phase without executing again',
+  {timeout:5000},async t=>{
+    const f=fixture(t),health=openReceiverHealth(f.settings.dir,{clock:()=>f.now}),waits=manualDelay();
+    const browser=Promise.withResolvers(),started=Promise.withResolvers(),sent=[];let executions=0,completions=0;
+    const stop=new AbortController();t.after(()=>stop.abort());
+    const post=async body=>{
+      if(body.operation==='heartbeat'){sent.push(body);return {status:'ready',worker:f.settings.worker};}
+      if(body.operation==='claim')return f.job;
+      completions++;return {status:body.outcome,jobId:body.jobId,taskDigest:body.taskDigest};
+    };
+    const result=watchReceiver({settings:f.settings,post,health,signal:stop.signal,once:true,heartbeatDelay:waits.delay,
+      poll:options=>runOne({...f,clock:()=>f.now,post,...options,run:async()=>{
+        executions++;started.resolve();return browser.promise;
+      }})});
+    await started.promise;
+    for(let n=0;n<3;n++) {
+      const pending=await waits.next();assert.equal(pending.ms,HEARTBEAT_INTERVAL_MS);pending.release();
+      // Waiting for the next scheduled beat proves the previous request ended.
+      // The task remains blocked until all these independent beats are checked.
+      await Promise.resolve();
+    }
+    const pending=await waits.next();
+    assert.equal(sent.length,4);assert.equal(sent[1].health.phase,'working');assert.equal(sent[3].health.phase,'working');
+    assert.equal(completions,0);assert.equal(executions,1);
+    browser.resolve({pages:[f.page]});
+    assert.equal((await result).status,'completed');
+    assert.equal(completions,1);assert.equal(f.outbox.list().length,0);
+    assert.equal(sent.at(-1).health.phase,'stopping');
+    assert.equal(JSON.parse(readFileSync(join(f.settings.dir,'receiver-health.local'),'utf8')).phase,'stopping');
+    assert.equal(pending.ms,HEARTBEAT_INTERVAL_MS);
+  });
+
+test('permanent heartbeat rejection cancels the active task and preserves its unknown receipt without replay',
+  {timeout:5000},async t=>{
+    const f=fixture(t),health=openReceiverHealth(f.settings.dir,{clock:()=>f.now}),waits=manualDelay();
+    const started=Promise.withResolvers();let beats=0,executions=0,claims=0;
+    const post=async body=>{
+      if(body.operation==='heartbeat') {
+        if(++beats>1)throw Error('server_unauthorized');
+        return {status:'ready',worker:f.settings.worker};
+      }
+      if(body.operation==='claim'){claims++;return f.job;}
+      throw Error('server_unauthorized');
+    };
+    const result=watchReceiver({settings:f.settings,post,health,once:true,heartbeatDelay:waits.delay,
+      poll:options=>runOne({...f,clock:()=>f.now,post,...options,run:async(_task,{signal})=>{
+        executions++;started.resolve();
+        return new Promise((_resolve,reject)=>{
+          if(signal.aborted)reject(Error('web_cancelled'));
+          else signal.addEventListener('abort',()=>reject(Error('web_cancelled')),{once:true});
+        });
+      }})});
+    const rejected=assert.rejects(result,/server_unauthorized/);
+    await started.promise;(await waits.next()).release();await rejected;
+    assert.equal(beats,2);assert.equal(claims,1);assert.equal(executions,1);
+    const record=f.outbox.list()[0];assert.equal(record.phase,'receipt');assert.equal(record.receipt.outcome,'outcome_unknown');
+    const saved=JSON.parse(readFileSync(join(f.settings.dir,'receiver-health.local'),'utf8'));
+    assert.equal(saved.phase,'paused');assert.equal(saved.reason,'server_unauthorized');
+    await runOne({...f,clock:()=>f.now,run:async()=>{executions++;},post:async body=>{
+      assert.deepEqual(body,record.receipt);return {status:'outcome_unknown',jobId:body.jobId,taskDigest:body.taskDigest};
+    }});
+    assert.equal(executions,1);assert.equal(f.outbox.list().length,0);
+  });
+
+test('cancellation received with a claim records uncertainty before any browser execution',async t=>{
+  const f=fixture(t),controller=new AbortController();let executions=0;
+  const result=await runOne({...f,clock:()=>f.now,signal:controller.signal,run:async()=>{executions++;return {pages:[f.page]};},
+    post:async body=>{
+      if(body.operation==='claim'){controller.abort();return f.job;}
+      assert.equal(body.outcome,'outcome_unknown');return {status:body.outcome,jobId:body.jobId,taskDigest:body.taskDigest};
+    }});
+  assert.equal(executions,0);assert.equal(result.status,'outcome_unknown');assert.equal(result.reason,'web_cancelled');
 });
 
 test('Windows delivery entry is ASCII CRLF and does not weaken PowerShell policy or ask for admin',()=>{

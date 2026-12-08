@@ -10,6 +10,9 @@ export const TASK_NAME='JHStation-PublicWeb';
 export const REQUIRED_PAYLOAD=Object.freeze([
   'station-web-worker/install.mjs','station-web-worker/worker.mjs','station-web-worker/local.mjs',
   'station-web-worker/browser.mjs','station-web-worker/setup-client.mjs','station-web-worker/managed-runtime.mjs','station-web/contract.mjs',
+  'station-web-worker/receiver-health.mjs','station-web-worker/checkout-client.mjs','station-web-worker/checkout-browser.mjs',
+  'station-web-worker/checkout-profiles.json',
+  'station-web/health.mjs','station-checkout/contract.mjs','station-checkout/capabilities.mjs',
   'notebooklm-worker/local.mjs','notebooklm-worker/session.mjs',
 ]);
 const ORIGIN='https://jh-secure-bridge-fix4.onrender.com';
@@ -36,6 +39,7 @@ const knownWorkerReasons=new Set([
   'invalid_settings','invalid_station_origin','invalid_worker_identity','worker_already_running','worker_recovery_required',
   'server_unauthorized','worker_not_registered','outbox_unavailable','playwright_unavailable','node_version_unsupported',
   'server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed','verification_incomplete',
+  'checkout_profiles_missing','checkout_profile_review_required',
   'web_authentication_required','web_challenge_required','web_page_unavailable','web_result_unverified',
   'web_navigation_blocked','web_dns_unavailable','web_private_address','web_timeout','web_cancelled',
   'browser_unavailable','browser_policy_unavailable','execution_interrupted','duplicate_job','invalid_job',
@@ -230,7 +234,7 @@ export function validatePayload(bundleRoot) {
   const seen=new Set();
   for(const item of manifest.files) {
     if(!item||Object.keys(item).some(key=>!['path','sha256'].includes(key))||typeof item.path!=='string'||
-       !/^(?:station-web-worker|station-web|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/u.test(item.path)||seen.has(item.path)||!hex.test(item.sha256))fail('PACKAGE_PATH_INVALID');
+       !/^(?:station-web-worker|station-web|station-checkout|notebooklm-worker)\/[A-Za-z0-9_.-]+\.(?:mjs|json)$/u.test(item.path)||seen.has(item.path)||!hex.test(item.sha256))fail('PACKAGE_PATH_INVALID');
     seen.add(item.path);const source=join(dataDirectory,item.path);normalDirectory(dirname(source));
     if(!existsSync(source))fail('PACKAGE_FILE_MISSING');normalFile(source,2*1024*1024);
     if(sha256(readFileSync(source))!==item.sha256)fail('PACKAGE_HASH_MISMATCH');

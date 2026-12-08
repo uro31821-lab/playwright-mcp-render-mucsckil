@@ -2,9 +2,13 @@ import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {assertConfig} from '../deployment/owner-config.mjs';
-import {normalizeTask, workerInfo} from './contract.mjs';
-import {openStationQueue} from './queue.mjs';
+import * as publicWebContract from './contract.mjs';
+import * as checkoutContract from '../station-checkout/contract.mjs';
+import {openStationQueue, READY_MS} from './queue.mjs';
 import {openEnrollment} from './enrollment.mjs';
+import {normalizeReceiverHealth} from './health.mjs';
+import {normalizeSiteRequest, getCheckoutSites} from '../station-checkout/sites.mjs';
+import {normalizeCheckoutCapabilities, checkoutEntryDigest} from '../station-checkout/capabilities.mjs';
 
 export const WORKER_PATH = '/station/web/worker';
 export const VERIFY_PATH = '/station/web/verify';
@@ -24,7 +28,15 @@ const unavailable = () => ({status: 'worker_not_connected'});
 export function createStationBridge({config, queueFor,
   workerHash = () => process.env.JH_STATION_WORKER_TOKEN_SHA256,
   expectedHost = () => process.env.JH_STATION_WORKER_HOSTNAME,
-  registration, enrollmentHandler}) {
+  registration, enrollmentHandler, protocol = publicWebContract, workerPath = WORKER_PATH, enableVerification = true}) {
+  if (!['/station/web/worker','/station/checkout/worker'].includes(workerPath) ||
+      protocol.ADAPTER !== (workerPath === WORKER_PATH ? publicWebContract.ADAPTER : checkoutContract.ADAPTER) ||
+      (workerPath !== WORKER_PATH && enableVerification)) throw Error('station_bridge_protocol_invalid');
+  const {normalizeTask, workerInfo} = protocol;
+  const isCheckout = protocol.ADAPTER === checkoutContract.ADAPTER;
+  // A fresh authenticated report describes installed rules, not a successful
+  // merchant visit. Never persist it as execution authority across a restart.
+  let capabilityObservation = null;
   const active = () => {
     try {
       const value = registration ? registration() : {workerHash: workerHash(), hostname: expectedHost()};
@@ -39,7 +51,24 @@ export function createStationBridge({config, queueFor,
   const receiverState = current => {
     if (!current) return unavailable();
     const observed = queueFor().health(current.workerHash, current.hostname);
-    return observed.status === 'ready' && matches(observed.worker, current) ? observed : unavailable();
+    return matches(observed.worker, current) ? observed : unavailable();
+  };
+  const reportedCapabilities = (current, observed) => {
+    const report = capabilityObservation, at = Date.now();
+    return report && current && report.workerHash === current.workerHash &&
+      matches(report.worker, current) && observed.worker &&
+      ['workerId', 'hostname', 'adapter'].every(key => report.worker[key] === observed.worker[key]) &&
+      at >= report.observedAt && at - report.observedAt < READY_MS ? report : null;
+  };
+  const entryConfiguration = (merchantId, url, current, observed) => {
+    if (observed.status !== 'ready') return {status: observed.status, reason: observed.status};
+    const report = reportedCapabilities(current, observed);
+    if (!report) return {status: 'capabilities_unavailable', reason: 'checkout_capabilities_unavailable'};
+    const profile = report.value.profiles.find(item => item.merchantId === merchantId);
+    if (!profile) return {status: 'profile_review_required', reason: 'checkout_profile_review_required'};
+    if (!profile.entryDigests.includes(checkoutEntryDigest(url)))
+      return {status: 'entry_review_required', reason: 'checkout_navigation_blocked'};
+    return {status: 'configured', reason: null, reviewRevision: profile.reviewRevision, observedAt: report.observedAt};
   };
   const verificationBinding = (hash, info) => JSON.stringify(['station-installation-verification-v1',
     config.accountDigest, hash, info.workerId, info.hostname, info.adapter]);
@@ -67,7 +96,13 @@ export function createStationBridge({config, queueFor,
     if (!current) return unavailable();
     const observed = queueFor().health(current.workerHash, current.hostname);
     if (observed.status === 'ready' && !matches(observed.worker, current)) return unavailable();
-    return queueFor().enqueue(owner.value, args.requestId, task, current.workerHash, current.hostname);
+    const admission = isCheckout && task.operation === 'open' ? () => {
+      const configuration = entryConfiguration(task.merchantId, task.url, current, receiverState(current));
+      return configuration.status === 'configured' ? null : {status: configuration.reason};
+    } : undefined;
+    // The queue evaluates admission after its durable replay and conversation
+    // checks, so a retry still retrieves an earlier job after a report expires.
+    return queueFor().enqueue(owner.value, args.requestId, task, current.workerHash, current.hostname, admission);
   }
   function status(args, session, metadata) {
     const owner = binding(session, metadata);
@@ -79,11 +114,30 @@ export function createStationBridge({config, queueFor,
     const owner = binding(session, metadata);
     if (owner.error) return {status: owner.error};
     const current = active();
-    return receiverState(current);
+    const observed = receiverState(current);
+    if (!isCheckout) return observed;
+    const report = reportedCapabilities(current, observed);
+    return {...observed, checkoutProfiles: report ? {
+      status: report.value.profiles.length ? 'configured' : 'not_configured', observedAt: report.observedAt,
+      profiles: report.value.profiles.map(profile => ({merchantId: profile.merchantId,
+        reviewRevision: profile.reviewRevision, entryCount: profile.entryDigests.length}))
+    } : {status: 'unavailable', profiles: []}};
+  }
+  function sites(args, session, metadata) {
+    const owner = binding(session, metadata);
+    if (owner.error) return {status: owner.error};
+    const request = normalizeSiteRequest(args);
+    if (!request) return {status: 'invalid_checkout_site_request'};
+    const selected = getCheckoutSites(request);
+    if (!selected.ok) return selected;
+    const current = active(), observed = receiverState(current);
+    if (request.operation === 'list') return {...selected, sites: selected.sites.map(site => ({...site,
+      execution: entryConfiguration(site.id, site.homepage, current, observed)}))};
+    return {...selected, execution: entryConfiguration(selected.site.id, selected.url, current, observed)};
   }
   async function worker(req, res) {
     if (enrollmentHandler && await enrollmentHandler(req, res)) return true;
-    if (![WORKER_PATH, VERIFY_PATH].includes(req.url)) return false;
+    if (req.url !== workerPath && !(enableVerification && req.url === VERIFY_PATH)) return false;
     const send = (code, data) => {
       if (!res.destroyed && !res.writableEnded) res.writeHead(code, {
         'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
@@ -123,7 +177,8 @@ export function createStationBridge({config, queueFor,
         if (!matches(info, current)) return send(403, {status: 'worker_identity_mismatch'});
         if (msg.operation === 'begin' && keys(msg, ['operation', 'worker', 'requestId']) &&
             typeof msg.requestId === 'string' && /^[A-Za-z0-9_-]{16,96}$/.test(msg.requestId)) {
-          const ready = queueFor().heartbeat(hash, info);
+          const ready = queueFor().heartbeat(hash, info, {version: 1, phase: 'recovering', reason: null,
+            consecutiveFailures: 0, observedAt: Date.now()});
           if (ready.status !== 'ready') return send(409, ready);
           return send(200, queueFor().enqueue(verificationBinding(hash, info), msg.requestId, VERIFY_TASK, hash, hostname));
         }
@@ -131,10 +186,17 @@ export function createStationBridge({config, queueFor,
           return send(200, queueFor().status(verificationBinding(hash, info), msg.jobId));
         return send(400, {status: 'invalid_worker_request'});
       }
-      if (['claim', 'heartbeat'].includes(msg?.operation) && keys(msg, ['operation', 'worker'])) {
+      if (['claim', 'heartbeat'].includes(msg?.operation) && keys(msg, msg.operation === 'heartbeat'
+        ? ['operation', 'worker', 'health', ...(isCheckout ? ['capabilities'] : [])] : ['operation', 'worker'])) {
         const info = workerInfo(msg.worker);
         if (!matches(info, current)) return send(403, {status: 'worker_identity_mismatch'});
-        return send(200, queueFor()[msg.operation](hash, info));
+        if (Object.hasOwn(msg, 'health') && !normalizeReceiverHealth(msg.health)) return send(400, {status: 'invalid_worker_request'});
+        const capabilities = Object.hasOwn(msg, 'capabilities') ? normalizeCheckoutCapabilities(msg.capabilities) : null;
+        if (Object.hasOwn(msg, 'capabilities') && !capabilities) return send(400, {status: 'invalid_worker_request'});
+        const result = queueFor()[msg.operation](hash, info, msg.health);
+        if (isCheckout && msg.operation === 'heartbeat' && result.status === 'ready')
+          capabilityObservation = capabilities ? {workerHash: hash, worker: info, value: capabilities, observedAt: Date.now()} : null;
+        return send(200, result);
       }
       if (msg?.operation === 'complete' && keys(msg, ['operation', 'jobId', 'lease', 'taskDigest', 'outcome', 'reason', 'result']) &&
         uuid(msg.jobId) && /^[a-f0-9]{64}$/.test(msg.lease ?? '') && /^[a-f0-9]{64}$/.test(msg.taskDigest ?? '') &&
@@ -149,7 +211,7 @@ export function createStationBridge({config, queueFor,
       for (const chunk of chunks) chunk.fill(0);
     }
   }
-  return {submit, status, health, worker};
+  return {submit, status, health, worker, ...(isCheckout ? {sites} : {})};
 }
 
 export function installStationBridge(config, ownerKey) {
@@ -165,8 +227,15 @@ export function installStationBridge(config, ownerKey) {
   }});
   const bridge = createStationBridge({config, queueFor, registration: () => enrollment.registration(),
     enrollmentHandler: (req, res) => enrollment.handle(req, res)});
-  return {...bridge, close() {
-    try { enrollment.close(); } finally { try { queue?.close(); } finally { key.fill(0); } }
+  const checkoutKey = createHmac('sha256', ownerKey).update('JH station assisted checkout queue key v1').digest();
+  let checkoutQueue;
+  const checkoutQueueFor = () => checkoutQueue ??= openStationQueue(config, checkoutKey, {queueKind:'checkout',protocol:checkoutContract});
+  if (existsSync(join(config.stateDir,'private-station-checkout.sqlite'))) checkoutQueueFor();
+  const checkout = createStationBridge({config,queueFor:checkoutQueueFor,protocol:checkoutContract,
+    workerPath:'/station/checkout/worker',enableVerification:false,
+    registration:()=>{const current=enrollment.registration();return current?{...current,adapter:checkoutContract.ADAPTER}:null;}});
+  return {...bridge,checkout,async worker(req,res){return await bridge.worker(req,res) || await checkout.worker(req,res);},close() {
+    try { enrollment.close(); } finally { try { queue?.close();checkoutQueue?.close(); } finally { key.fill(0);checkoutKey.fill(0); } }
   }};
 }
 
@@ -201,4 +270,34 @@ export function registerStationTools({z, register, session, service}) {
     description: '실제 인증된 PC 수신기의 최근 응답 시각과 실행 어댑터를 읽습니다. 연결 준비 상태는 개별 웹 작업의 성공과 다릅니다.',
     inputSchema: {}, annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
   }, (args, extra) => invoke('health', args, extra));
+  const checkoutInvoke=(action,args,extra)=>Promise.resolve()
+    .then(()=>service()?.checkout?.[action](args,session,extra?._meta)??unavailable())
+    .then(reply,()=>reply({status:'service_unavailable'}));
+  register('jh_station_checkout_sites', {
+    title: '주문·예약 사이트 선정과 현재 지원 설정 확인',
+    description: '쇼핑·예약·여행 후보를 읽거나 목적과 선택 링크에 맞는 사이트를 정합니다. 기본은 삼성닷컴입니다. ' +
+      '선택한 링크는 홈페이지로 바꾸지 않습니다. execution.status=configured는 연결된 PC에 정확한 진입 규칙이 있다는 뜻이며 실제 주문·예약 성공이 아닙니다. ' +
+      '사이트 목록이나 같은 도메인이라는 이유만으로 실행 권한을 부여하지 않습니다.',
+    inputSchema: {operation: z.enum(['list', 'resolve']), category: z.enum(['shopping', 'reservation', 'travel']).optional(),
+      siteId: z.string().min(1).max(80).optional(), url: z.string().max(4096).optional()},
+    annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
+  }, (args, extra) => checkoutInvoke('sites', args, extra));
+  register('jh_station_checkout_prepare', {
+    title:'병원 PC에서 선택한 예약·주문을 결제 직전까지 준비',
+    description:'소유자가 선택한 사이트의 검토된 화면에서 입력·옵션 선택·다음 단계 이동을 수행합니다. '+
+      'open 후 현재 snapshot의 revision/ref로만 action을 요청합니다. 임의 스크립트·CSS·비밀번호·인증번호·카드정보·최종 결제 제출은 지원하지 않습니다. '+
+      'ready_for_payment는 실제 총액과 최종 버튼을 관찰한 상태이며 구매 완료가 아닙니다. handoff payment 후에는 사용자가 동일 병원 PC 창을 조작합니다. 휴대폰 원격 화면을 제공한다고 가정하지 마세요.',
+    inputSchema:{requestId:z.string().regex(/^[A-Za-z0-9_-]{16,96}$/),task:z.unknown()},
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}
+  },(args,extra)=>checkoutInvoke('submit',args,extra));
+  register('jh_station_checkout_status', {
+    title:'예약·주문 준비 작업의 실제 PC 회신 확인',
+    description:'같은 소유자와 대화에 묶인 준비 작업의 실제 화면·선택지·총액·사용자 인계 상태를 읽습니다. queued/completed만으로 예약 또는 결제 완료를 주장하지 마세요.',
+    inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
+  },(args,extra)=>checkoutInvoke('status',args,extra));
+  register('jh_station_checkout_worker_status', {
+    title:'병원 PC 예약 준비 실행기 연결 확인',inputSchema:{},
+    description:'공개 검색 수신기와 구별하여 실제 예약 준비 실행기의 최근 인증 응답을 확인합니다.',
+    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
+  },(args,extra)=>checkoutInvoke('health',args,extra));
 }

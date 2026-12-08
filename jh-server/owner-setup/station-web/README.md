@@ -35,6 +35,24 @@ The GPT caller must inspect returned evidence before presenting those claims.
 | `jh_station_web_status` | Read the same `jobId` until a terminal result. |
 | `jh_station_worker_status` | Read the configured receiver's recent authenticated heartbeat. |
 
+The separate assisted-checkout tools include `jh_station_checkout_sites`,
+`jh_station_checkout_prepare`, `jh_station_checkout_status` and
+`jh_station_checkout_worker_status`. Site selection is read-only and uses the
+same ordinary owner OAuth and host conversation binding. The catalog is a
+curated shortlist, not an execution allowlist. Its defaults are Samsung Korea
+for shopping, Naver Reservation for reservations and Jeju Air for travel.
+Naver Shopping, Coupang and Trip.com remain explicit alternatives. Given a
+selected link, resolution preserves that canonical URL and rejects conflicting
+site/category selections rather than substituting a homepage.
+
+The receiver advertises bounded profile IDs, review revisions and exact-entry
+URL digests only on its authenticated checkout heartbeat. The server exposes
+configuration separately from transport readiness and accepts a new checkout
+`open` only when a fresh report covers that exact entry. Legacy, expired or
+missing reports do not prove configuration. Previously accepted requests retain
+their durable replay result even after the report disappears. Browser execution
+still independently enforces the reviewed local profile and final-action stop.
+
 Example tool arguments (synthetic query):
 
 ```json
@@ -115,6 +133,25 @@ The supported payloads are:
 {"operation":"submit","requestId":"example_station_request_0001","task":{"kind":"search","query":"제주 공항 공식 안내","provider":"google","limit":3}}
 {"operation":"status","jobId":"00000000-0000-4000-8000-000000000000"}
 ```
+
+For read-only site selection through an older tool catalog, use the separate
+checkout marker with an exact nested request:
+
+```text
+Resolve the default checkout destination and report its entry configuration.
+JH_STATION_CHECKOUT_V1={"operation":"sites","request":{"operation":"resolve"}}
+```
+
+The nested request supports `operation: "list"` with optional `category`, or
+`operation: "resolve"` with optional `category`, `siteId` and `url`. A listed
+site whose `execution.status` is `profile_review_required` is not configured
+for browser preparation. `configured` describes installed rules only; a real
+site visit and its returned evidence are still required to establish success.
+For `list`, each site's execution status checks its homepage entry only. A
+profile that covers a product link but not the homepage returns
+`entry_review_required` for that list entry; use `resolve` with the selected
+product URL to inspect its exact configuration. Selection does not silently
+switch to a different site when the chosen site's profile is unavailable.
 
 The example job ID is a placeholder. Use the actual returned job ID for status.
 This compatibility handler invokes the same bridge with the same real owner and

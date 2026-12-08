@@ -1,19 +1,24 @@
 import {createRequire} from 'node:module';
 import {join,resolve} from 'node:path';
 import {lstatSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {credential,digest,localSettings,reserve,acquireLock,openOutbox,openSetupJournal} from './local.mjs';
 import {normalizeTask,taskDigest,workerInfo,safeReasons,validResult} from '../station-web/contract.mjs';
 import {executePublicWeb} from './browser.mjs';
 import {runSetup,setupReasons} from './setup-client.mjs';
+import {openReceiverHealth,permanentReceiverError,receiverHeartbeat,retryDelay,validateHeartbeat} from './receiver-health.mjs';
+import {createCheckoutClient,fairStationPoll} from './checkout-client.mjs';
+import {loadCheckoutProfiles} from './checkout-browser.mjs';
+import {safeReasons as checkoutReasons} from '../station-checkout/contract.mjs';
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hex64=/^[a-f0-9]{64}$/;
-const localReasons=new Set([...safeReasons,...setupReasons,'credential_unavailable','credential_origin_mismatch','credential_protection_unavailable',
+const localReasons=new Set([...safeReasons,...checkoutReasons,...setupReasons,'credential_unavailable','credential_origin_mismatch','credential_protection_unavailable',
   'unsafe_worker_state','invalid_settings','invalid_station_origin','invalid_worker_identity','worker_already_running',
   'worker_recovery_required','server_unauthorized','worker_not_registered','outbox_unavailable','playwright_unavailable',
-  'node_version_unsupported','server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed']);
+  'node_version_unsupported','server_not_ready','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed','receiver_health_unavailable',
+  'checkout_profiles_missing']);
 export const safeReason=error=>localReasons.has(error?.message)?error.message:'verification_incomplete';
 
 async function boundedJson(response,limit=384*1024) {
@@ -27,13 +32,14 @@ async function boundedJson(response,limit=384*1024) {
   finally{reader.releaseLock();body?.fill(0);for(const chunk of chunks)chunk.fill(0);}
 }
 
-export function transport(settings,token,http=fetch) {
-  const endpoint=settings.stationOrigin+'/station/web/worker';
-  return async payload=>{
+export function transport(settings,token,http=fetch,{workerPath='/station/web/worker'}={}) {
+  if(!['/station/web/worker','/station/checkout/worker'].includes(workerPath))throw Error('invalid_settings');
+  const endpoint=settings.stationOrigin+workerPath;
+  return async (payload,{signal}={})=>{
     let response;
     try{response=await http(endpoint,{method:'POST',redirect:'error',credentials:'omit',
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-      body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)});}
+      body:JSON.stringify(payload),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)});}
     catch{throw Error('worker_response_unavailable');}
     if(!response.ok||response.redirected||response.headers.get('content-type')?.split(';')[0]!=='application/json') {
       await response.body?.cancel();throw Error(response.status===401||response.status===403?'server_unauthorized':'worker_response_unavailable');
@@ -49,7 +55,7 @@ export function validatedClaim(job,settings,now=Date.now()) {
   if(!job||Object.keys(job).some(k=>!keys.includes(k))||job?.status!=='claimed'||!uuid.test(job.jobId)||!hex64.test(job.lease)||!hex64.test(job.taskDigest)||
      !task||taskDigest(task)!==job.taskDigest||!sameWorker(job.worker,settings.worker)||
      !Number.isSafeInteger(job.claimedAt)||job.claimedAt>now+30000||job.claimedAt<now-120000||
-     !Number.isSafeInteger(job.expiresAt)||job.expiresAt<=now||job.expiresAt>job.claimedAt+120000)throw Error('invalid_job');
+     !Number.isSafeInteger(job.expiresAt)||job.expiresAt<=now||job.expiresAt<=job.claimedAt||job.expiresAt>job.claimedAt+120000)throw Error('invalid_job');
   return {...job,task};
 }
 const claimMetadata=job=>({jobId:job.jobId,lease:job.lease,taskDigest:job.taskDigest,worker:job.worker,expiresAt:job.expiresAt});
@@ -85,14 +91,17 @@ export async function recoverOutbox({post,outbox}) {
   return results;
 }
 
-export async function runOne({settings,post,outbox,run,clock=Date.now,claim=reserve,signal,onClaim=()=>{}}) {
+export async function runOne({settings,post,outbox,run,clock=Date.now,claim=reserve,signal,onClaim=()=>{},onPhase=()=>{}}) {
+  onPhase('recovering');
   const recovered=await recoverOutbox({post,outbox});
   if(recovered.length)return {status:'receipts_recovered',count:recovered.length,results:recovered};
   if(signal?.aborted)return {status:'stopped'};
+  onPhase('idle');
   const raw=await post({operation:'claim',worker:settings.worker});
   if(raw?.status==='idle')return {status:'idle'};
   const job=validatedClaim(raw,settings,clock());
   await onClaim(job);
+  onPhase('working');
   let receipt;
   if(!claim(settings.dir,job.jobId)) {
     receipt=completion(job,'outcome_unknown',{reason:'duplicate_job'});
@@ -101,6 +110,7 @@ export async function runOne({settings,post,outbox,run,clock=Date.now,claim=rese
     const startedAt=clock(),timeout=Math.max(1,Math.min(90000,job.expiresAt-startedAt-5000));
     const deadline=AbortSignal.timeout(timeout),combined=signal?AbortSignal.any([signal,deadline]):deadline;
     try {
+      if(combined.aborted)throw Error(deadline.aborted?'web_timeout':'web_cancelled');
       const output=await run(job.task,{signal:combined});
       const result={pages:output?.pages,execution:{...settings.worker,startedAt,finishedAt:clock()}};
       if(combined.aborted)throw Error(deadline.aborted?'web_timeout':'web_cancelled');
@@ -115,27 +125,72 @@ export async function runOne({settings,post,outbox,run,clock=Date.now,claim=rese
   }
   const record={version:1,jobId:job.jobId,phase:'receipt',receipt};
   outbox.save(record); // Durable before transmission; retries send these same bytes.
+  onPhase('recovering');
   return deliver(record,post,outbox);
 }
 
-export async function watch({poll,signal,delay=pause,report=()=>{},maxPolls=Infinity}) {
+export async function watch({poll,signal,delay=pause,report=()=>{},onState=()=>{},maxPolls=Infinity,idleMs=20000,activeMs=1000}) {
+  if(!Number.isSafeInteger(idleMs)||idleMs<1000||idleMs>30000||!Number.isSafeInteger(activeMs)||activeMs<500||activeMs>30000)throw Error('invalid_settings');
   let failures=0,lastStatus;
   for(let count=0;count<maxPolls&&!signal?.aborted;count++) {
     let result;
-    try{result=await poll();failures=0;}
-    catch(error){
-      if(['server_unauthorized','receipt_conflict','receipt_evidence_unverified','completion_unconfirmed',
-          'outbox_unavailable','invalid_job'].includes(error?.message))throw error;
-      result={status:'worker_unavailable',reason:safeReason(error)};
-      failures=Math.min(failures+1,4);
+    try{
+      result=await poll();
+      if(result.status==='failed'&&permanentReceiverError({message:result.reason}))throw Error(result.reason);
+      failures=0;
     }
+    catch(error){
+      if(permanentReceiverError(error))throw error;
+      result={status:'worker_unavailable',reason:safeReason(error)};
+      failures=Math.min(failures+1,100);
+    }
+    onState(result,failures);
     if(result.status!==lastStatus||!['idle','worker_unavailable'].includes(result.status))report(result);
     lastStatus=result.status;
     if(count+1>=maxPolls||signal?.aborted)break;
-    try{await delay(Math.min(300000,20000*2**failures),undefined,{signal});}
+    try{await delay(failures?retryDelay(failures):result.status==='idle'?idleMs:activeMs,undefined,{signal});}
     catch(error){if(!signal?.aborted)throw error;}
   }
   return {status:'stopped'};
+}
+
+const cannotReportPaused=error=>['server_unauthorized','worker_not_registered','invalid_worker_identity'].includes(error?.message);
+async function reportFinalHealth(settings,post,health,error) {
+  if(!post||!health||cannotReportPaused(error))return;
+  // This is a single best-effort state update, never a completion receipt retry.
+  // The durable local diagnosis remains available if the server is unreachable.
+  try{await post({operation:'heartbeat',worker:settings.worker,health:health.snapshot()},{signal:AbortSignal.timeout(5000)});}catch{}
+}
+
+export async function watchReceiver({settings,post,poll,health,signal,delay=pause,heartbeatDelay=pause,
+  report=()=>{},once=false,maxPolls=Infinity,idleMs=20000}) {
+  const controller=new AbortController(),combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+  let fatal,firstReady=false,resolveReady;
+  const ready=new Promise(resolve=>{resolveReady=resolve;});
+  const heartbeat=receiverHeartbeat({settings,post,health,signal:combined,delay:heartbeatDelay,report,
+    onReady:()=>{firstReady=true;resolveReady(true);}}).catch(error=>{
+      fatal=error;controller.abort();resolveReady(false);
+    }).finally(()=>resolveReady(false));
+  let result={status:'stopped'},failure;
+  const onState=(value,failures=0)=>health.update(value.status==='worker_unavailable'?'backoff':'idle',value.reason??null,failures);
+  const next=async()=>{
+    health.update('recovering');
+    const value=await poll({signal:combined,onPhase:phase=>health.update(phase)});
+    if(once&&value.status==='failed'&&permanentReceiverError({message:value.reason}))throw Error(value.reason);
+    if(once)onState(value);return value;
+  };
+  try {
+    if(await ready)result=once?await next():await watch({poll:next,signal:combined,delay,report,onState,maxPolls,idleMs});
+  }catch(error){failure=error;}
+  finally {
+    controller.abort();await heartbeat;failure=fatal??failure;
+    if(failure)health.failed(failure);else health.stopped();
+    // An unauthenticated receiver cannot claim work. Do not retry a known
+    // authentication/identity rejection merely to publish its pause state.
+    if(firstReady||failure)await reportFinalHealth(settings,post,health,failure);
+  }
+  if(failure)throw failure;
+  return result;
 }
 
 export function loadPlaywright(settings) {
@@ -153,33 +208,65 @@ export function browserBinaryAvailable(settings,{platform=process.platform,envir
   for(const base of roots)candidates.push(join(base,...(settings.browserChannel==='msedge'?['Microsoft','Edge','Application','msedge.exe']:['Google','Chrome','Application','chrome.exe'])));
   return candidates.some(path=>lstatSync(path,{throwIfNoEntry:false})?.isFile());
 }
+function deployedCheckoutProfiles() {
+  // Profiles are reviewed deployment material beside this worker, never a
+  // task argument, owner setting, page value or inferred merchant definition.
+  try{return loadCheckoutProfiles(fileURLToPath(new URL('./checkout-profiles.json',import.meta.url)));}
+  catch(error){throw Error(error?.code==='ENOENT'?'checkout_profiles_missing':'checkout_profile_review_required');}
+}
 export async function main(command,file,{signal}={}) {
   const [major,minor]=process.versions.node.split('.').map(Number);
   if(major<22||(major===22&&minor<13))throw Error('node_version_unsupported');
   if(!['--enroll','--check','--probe','--once','--watch','--setup'].includes(command))throw Error('invalid_settings');
   const settings=localSettings(file);
   if(command==='--enroll')return {status:'credential_enrolled',sha256:digest(credential(settings,true)),worker:settings.worker};
-  const chromium=loadPlaywright(settings);
-  if(command==='--check')return {status:'local_configuration_verified',playwrightReady:true,
-    browserChannel:settings.browserChannel,browserBinaryPresent:browserBinaryAvailable(settings),worker:settings.worker,browserExecution:'NOT_RUN',serverConnection:'NOT_RUN'};
-  if(process.platform==='win32'&&!browserBinaryAvailable(settings))throw Error('browser_unavailable');
-  const token=credential(settings,command==='--setup'),post=transport(settings,token);
+  if(command==='--check') {
+    const profiles=deployedCheckoutProfiles();
+    loadPlaywright(settings);
+    return {status:'local_configuration_verified',playwrightReady:true,
+      browserChannel:settings.browserChannel,browserBinaryPresent:browserBinaryAvailable(settings),worker:settings.worker,
+      checkoutProfiles:{status:profiles.length?'configured':'not_configured',merchantIds:profiles.map(profile=>profile.id)},
+      browserExecution:'NOT_RUN',serverConnection:'NOT_RUN'};
+  }
   if(command==='--probe') {
-    const response=await post({operation:'heartbeat',worker:settings.worker});
-    if(response?.status!=='ready'||!sameWorker(response.worker,settings.worker))throw Error('server_not_ready');
+    loadPlaywright(settings);
+    if(process.platform==='win32'&&!browserBinaryAvailable(settings))throw Error('browser_unavailable');
+    const post=transport(settings,credential(settings));
+    validateHeartbeat(await post({operation:'heartbeat',worker:settings.worker,
+      health:{version:1,phase:'probe',reason:null,consecutiveFailures:0,observedAt:Date.now()}}),settings.worker);
     return {status:'server_authenticated',worker:settings.worker,browserExecution:'NOT_RUN'};
   }
-  const release=acquireLock(settings.dir);let outbox,journal;
+  const profiles=command==='--setup'?[]:deployedCheckoutProfiles();
+  const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,monitorStarted=false;
   try {
+    if(command!=='--setup')health=openReceiverHealth(settings.dir);
+    const token=credential(settings,command==='--setup');post=transport(settings,token);
+    const chromium=loadPlaywright(settings);
+    if(process.platform==='win32'&&!browserBinaryAvailable(settings))throw Error('browser_unavailable');
     outbox=openOutbox(settings,token);
-    const poll=(options={})=>runOne({settings,post,outbox,signal,...options,run:(task,options)=>executePublicWeb(task,{chromium,settings,...options})});
+    const publicPost=post;
+    const publicPoll=(options={})=>runOne({settings,post:publicPost,outbox,signal,...options,run:(task,options)=>executePublicWeb(task,{chromium,settings,...options})});
     if(command==='--setup') {
       journal=openSetupJournal(settings,token);
-      return await runSetup({settings,token,journal,workerPost:post,pollWorker:poll,signal,
+      return await runSetup({settings,token,journal,workerPost:post,pollWorker:publicPoll,signal,
         report:value=>console.log(JSON.stringify(value))});
     }
-    return command==='--once'?await poll():await watch({poll,signal,report:value=>console.log(JSON.stringify(value))});
-  } finally{journal?.close();outbox?.close();release();}
+    checkout=createCheckoutClient({settings,token,chromium,profiles,
+      post:transport(settings,token,fetch,{workerPath:'/station/checkout/worker'})});
+    // Both adapters reuse the registered PC credential; neither registers a
+    // different owner or changes the public-web adapter's read-only contract.
+    post=async(payload,options={})=>{
+      const ack=await publicPost(payload,options);
+      if(payload.operation==='heartbeat')await checkout.heartbeat(payload.health,options);
+      return ack;
+    };
+    const poll=fairStationPoll(publicPoll,options=>checkout.poll(options));
+    monitorStarted=true;
+    return await watchReceiver({settings,post,poll,health,signal,idleMs:5000,once:command==='--once',report:value=>console.log(JSON.stringify(value))});
+  }catch(error) {
+    if(health&&!monitorStarted){health.failed(error);await reportFinalHealth(settings,post,health,error);}
+    throw error;
+  } finally{try{await checkout?.close();}finally{journal?.close();outbox?.close();release();}}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {

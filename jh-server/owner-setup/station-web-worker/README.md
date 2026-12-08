@@ -14,6 +14,22 @@
 
 수신기는 서버로 나가는 HTTPS 연결만 사용합니다. 공개 웹 작업은 로그인 정보를 넣지 않은 새 브라우저 세션에서 검색·페이지 읽기로 제한됩니다. 메일 정리, 로그인된 계정의 변경, 예약·결제, 임의 셸 명령, 기존 Codex·Antigravity의 권한 확장은 이 버전의 작업 범위가 아닙니다.
 
+## 결제 전 준비 프로필
+
+결제 전 준비 실행기는 배포 파일 `station-web-worker/checkout-profiles.json`의 검토된 프로필만 사용합니다. 사이트 선정 목록에는 삼성닷컴·네이버쇼핑·쿠팡·네이버예약·제주항공·Trip.com이 있으며 **첫 검토 대상은 삼성닷컴**입니다. 실행용 파일은 아직 `[]`입니다. 사이트 선정은 현재 화면·요청 경로가 검증된 실행 설정의 등록과 구분합니다. 프로필이 없는 사이트를 추측하거나, 작업 요청·페이지 내용·계정 설정에서 프로필을 받아 실행하지 않습니다.
+
+`--check`는 프로필을 검증하고 `checkoutProfiles.status`와 `merchantIds`를 보고합니다. 빈 목록은 `not_configured`, 검토된 목록이 있으면 `configured`입니다. `configured`는 로컬 실행 규칙을 읽었다는 뜻이며, 해당 사이트의 현재 화면·로그인·결제 준비 성공을 뜻하지 않습니다. 파일이 없으면 `checkout_profiles_missing`, JSON 또는 검토 조건이 잘못되면 `checkout_profile_review_required`로 큐 작업 전에 중단합니다.
+
+이 JSON은 설치·업데이트의 필수 payload와 해시 목록에 포함됩니다. 검토된 프로필을 추가할 때도 같은 패키지 변경·검증 절차를 거치며 기존 사용자 설정·계정·브라우저 프로필을 변경하지 않습니다. 시험용 가상 사이트는 임시 시험 배포본에서만 사용합니다.
+
+`jh_station_checkout_sites`는 목적에 맞는 사이트 또는 주어진 상품 링크를 선정합니다. 분류가 없거나 쇼핑이면 삼성닷컴, 예약이면 네이버예약, 여행이면 제주항공을 기본으로 사용합니다. 사용자가 이미 선택한 링크를 주면 그 정확한 링크를 유지합니다. 다른 사이트·분류와 충돌하거나 미등록 호스트이면 임의로 홈페이지를 대신 열지 않습니다.
+
+검토된 로컬 프로필에는 `startUrl` 외에 최대 50개의 정확한 `entryUrls`를 넣을 수 있습니다. 추가 주소는 준비 또는 인증 화면 한 개와 읽기 전용 GET 문서 규칙 한 개에 일치해야 하며, 주소와 query의 임의 변경은 허용하지 않습니다. 최종 확인·결제 화면은 추가 진입점이 될 수 없습니다. 도메인 식별만으로 페이지나 네트워크 요청을 허용하지 않습니다.
+
+결제 준비 heartbeat는 실제 검증·복제한 프로필의 사이트 ID, 검토 판번호, 진입 URL의 SHA-256만 전송합니다. 원래 URL·선택자·폼 값은 포함하지 않습니다. 서버는 현재 인증된 PC와 수신 시각에 묶어 60초 미만 동안만 이 보고를 사용합니다. 원격 상태의 `checkoutProfiles`에서 `not_configured`는 명시적인 빈 목록, `unavailable`은 보고 누락·만료·서버 재시작 등으로 확인할 수 없는 상태입니다. `configured`도 개별 사이트 작업 성공을 뜻하지 않습니다.
+
+새 `open` 요청은 정확한 사이트와 링크의 설정이 보고돼야 큐에 들어갑니다. 미설정 요청은 세션·작업을 예약하지 않고 원인을 반환합니다. 이미 접수한 요청의 재조회에는 같은 작업 번호를 반환하므로, 이후 설정 보고가 없어져도 같은 요청을 다시 실행하지 않습니다. 서버 재시작 또는 여러 서버 프로세스 사이의 전환 직후에는 다음 해당 PC heartbeat까지 설정이 `unavailable`일 수 있습니다.
+
 ## 한 번의 설치에서 확인하는 범위
 
 1. 패키지 파일과 동봉된 실행 환경의 실제 SHA-256, 기존 Chrome 또는 Edge 바이너리를 확인합니다.
@@ -37,7 +53,7 @@
 | 명령 | 실제 범위 |
 |---|---|
 | `node worker.mjs --setup <절대 설정 경로>` | 소유자 승인 → 자동 등록 → 인증 → 실제 PC 웹 읽기·서버 결과 검사를 같은 실행에서 처리 |
-| `--check` | 기존 Node·설정·Playwright·브라우저 파일 확인. 실제 브라우저 실행과 서버 접속은 별도 |
+| `--check` | 기존 Node·설정·Playwright·브라우저 파일과 배포 프로필의 지정 상태 확인. 실제 브라우저 실행과 서버 접속은 별도 |
 | `--probe` | 작업 배정 없이 기존 등록의 인증·heartbeat 확인 |
 | `--once` | 미전송 영수증 회수 또는 작업 한 건 실행 |
 | `--watch` | 기본 20초 폴링. 통신 오류는 최대 5분 간격, 401/403은 즉시 종료 |
@@ -49,7 +65,7 @@
 
 ## 전달 패키지
 
-최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`, `runtime/node.exe`, `runtime/runtime-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 payload manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
+최상위 `실행.cmd`, `사용안내.txt`, `data/payload-manifest.json`, `runtime/node.exe`, `runtime/runtime-manifest.json`이 필요합니다. `data` 아래 `station-web-worker`, `station-web`, `station-checkout`, `notebooklm-worker` 상대 경로를 유지합니다. 내부 payload manifest는 `{ "version": 1, "files": [{ "path": "station-web-worker/worker.mjs", "sha256": "…" }] }` 형식입니다.
 
 실행 환경 manifest는 플랫폼·아키텍처·고정 버전과 `runtime/` 기준 상대 경로·크기·SHA-256을 보관합니다. 자기 자신을 제외한 모든 런타임 파일을 열거하며 Node와 양쪽 Playwright 패키지의 라이선스·출처도 포함합니다. 설치기는 알 수 없는 파일, 누락, 변조, 링크와 기존 후보의 불일치를 거부합니다. 설치 모듈의 필수 목록은 `REQUIRED_PAYLOAD`가 기준입니다.
 

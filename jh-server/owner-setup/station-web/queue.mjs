@@ -2,7 +2,8 @@ import {createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID} f
 import {DatabaseSync} from 'node:sqlite';
 import {openSync, closeSync, constants, lstatSync, realpathSync} from 'node:fs';
 import {isAbsolute, join} from 'node:path';
-import {normalizeTask, normalizeReceipt, taskDigest, validResult, workerInfo} from './contract.mjs';
+import * as publicWebContract from './contract.mjs';
+import {normalizeReceiverHealth, receiverDispatchReady, receiverStatus} from './health.mjs';
 
 export const READY_MS = 60000;
 export const QUEUE_MS = 300000;
@@ -19,18 +20,23 @@ const unavailable = () => ({status: 'job_unavailable'});
 const ordered = value => Array.isArray(value) ? value.map(ordered) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
 
-export function openStationQueue(config, key, {clock = Date.now} = {}) {
+export function openStationQueue(config, key, {clock = Date.now, protocol = publicWebContract, queueKind = 'public'} = {}) {
+  if (!['public', 'checkout'].includes(queueKind) ||
+      protocol?.ADAPTER !== (queueKind === 'public' ? 'playwright-public-web-v1' : 'playwright-assisted-checkout-v1') ||
+      ['normalizeTask', 'normalizeReceipt', 'taskDigest', 'validResult', 'workerInfo'].some(name => typeof protocol[name] !== 'function'))
+    throw Error('station_queue_protocol_invalid');
+  const {normalizeTask, normalizeReceipt, taskDigest, validResult, workerInfo} = protocol;
   if (!config || !isAbsolute(config.stateDir ?? '') || !hashPattern.test(config.accountDigest) ||
       !Buffer.isBuffer(key) || key.length !== 32 || typeof clock !== 'function') throw Error('station_state_unavailable');
   const directory = lstatSync(config.stateDir);
   if (!directory.isDirectory() || realpathSync(config.stateDir) !== config.stateDir ||
       (process.platform !== 'win32' && (directory.mode & 0o077))) throw Error('station_state_unavailable');
-  const file = join(config.stateDir, 'private-station-web.sqlite');
+  const file = join(config.stateDir, queueKind === 'public' ? 'private-station-web.sqlite' : 'private-station-checkout.sqlite');
   const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
   closeSync(fd);
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || (process.platform !== 'win32' && (stat.mode & 0o077))) throw Error('station_state_unavailable');
-  const secret = createHmac('sha256', key).update('JH-station-public-web-v1/' + config.accountDigest).digest();
+  const secret = createHmac('sha256', key).update((queueKind === 'public' ? 'JH-station-public-web-v1/' : 'JH-station-assisted-checkout-v1/') + config.accountDigest).digest();
   const mac = value => createHmac('sha256', secret).update(JSON.stringify(value)).digest('hex');
   const db = new DatabaseSync(file);
   try {
@@ -48,10 +54,38 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
       CREATE TABLE IF NOT EXISTS station_web_tombstones(
         dedupe TEXT PRIMARY KEY,scope TEXT NOT NULL,job_id TEXT UNIQUE NOT NULL,
         task_digest TEXT NOT NULL,outcome TEXT NOT NULL,worker TEXT NOT NULL,lease TEXT,receipt TEXT);
+      CREATE TABLE IF NOT EXISTS station_web_health(
+        worker TEXT PRIMARY KEY,observed INTEGER NOT NULL,payload BLOB NOT NULL);
     `);
     const keyCheck = mac(['station-web-key-check', 1]);
     db.prepare('INSERT OR IGNORE INTO station_web_meta VALUES(?,?)').run('key-check-v1', keyCheck);
     if (db.prepare('SELECT value FROM station_web_meta WHERE name=?').get('key-check-v1')?.value !== keyCheck) throw Error('station_state_key_mismatch');
+    if (queueKind === 'checkout') {
+      // This state is separate from the public queue. Keep the one-use action
+      // markers after job retention cleanup, and never store the selected
+      // merchant label in clear text merely to compare later receipts.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(`CREATE TABLE IF NOT EXISTS station_checkout_sessions(
+          id TEXT PRIMARY KEY,scope TEXT NOT NULL,worker TEXT NOT NULL,machine TEXT NOT NULL,
+          created INTEGER NOT NULL,merchant TEXT NOT NULL,manual_only INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS station_checkout_actions(
+            scope TEXT NOT NULL,action TEXT NOT NULL,session TEXT NOT NULL,task_digest TEXT NOT NULL,
+            job_id TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,action));
+          CREATE INDEX IF NOT EXISTS station_checkout_actions_session ON station_checkout_actions(session);`);
+        if (!db.prepare('PRAGMA table_info(station_checkout_sessions)').all().some(column => column.name === 'manual_only'))
+          db.exec('ALTER TABLE station_checkout_sessions ADD COLUMN manual_only INTEGER NOT NULL DEFAULT 0');
+        const format = db.prepare('SELECT value FROM station_web_meta WHERE name=?').get('checkout-merchant-format');
+        if (format && format.value !== 'hmac-v1') throw Error('station_state_unavailable');
+        if (!format) {
+          const update = db.prepare('UPDATE station_checkout_sessions SET merchant=? WHERE id=?');
+          for (const session of db.prepare('SELECT id,merchant FROM station_checkout_sessions').all())
+            update.run(mac(['merchant', session.id, session.merchant]), session.id);
+          db.prepare('INSERT INTO station_web_meta VALUES(?,?)').run('checkout-merchant-format', 'hmac-v1');
+        }
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    }
   } catch (error) { db.close(); secret.fill(0); throw error; }
   let closed = false, fault = false;
   const observations = new Map();
@@ -102,29 +136,56 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
     if (includeResult && row.result) value.result = open(row.id + '/result', row.result);
     return value;
   }
-  function heartbeat(workerHash, rawInfo) {
+  function observation(workerHash) {
+    if (observations.has(workerHash)) return observations.get(workerHash);
+    const id = mac(['health', workerHash]);
+    const row = db.prepare('SELECT observed,payload FROM station_web_health WHERE worker=?').get(id);
+    if (!row) return null;
+    const value = open('health/' + id, row.payload);
+    if (!workerInfo(value.info) || !normalizeReceiverHealth(value.health)) throw Error('station_state_unavailable');
+    const result = {at: row.observed, info: value.info, health: value.health};
+    observations.set(workerHash, result);
+    return result;
+  }
+  function heartbeat(workerHash, rawInfo, rawHealth) {
     assertOpen();
     const info = workerInfo(rawInfo);
-    if (!hashPattern.test(workerHash) || !info) return {status: 'invalid_worker'};
+    const health = rawHealth === undefined ? undefined : normalizeReceiverHealth(rawHealth);
+    if (!hashPattern.test(workerHash) || !info || (rawHealth !== undefined && !health)) return {status: 'invalid_worker'};
     const at = now();
     // Only registered authenticated callers reach this API. Bound memory even if
     // a faulty integration supplies an unbounded series of credential digests.
     if (!observations.has(workerHash) && observations.size >= 16) return {status: 'worker_capacity_reached'};
-    observations.set(workerHash, {at, info});
-    return {status: 'ready', worker: {...info}, lastSeenAt: at};
+    const prior = observation(workerHash);
+    const diagnostic = health ?? (prior && JSON.stringify(prior.info) === JSON.stringify(info) ? prior.health : undefined);
+    observations.set(workerHash, {at, info, ...(diagnostic ? {health: diagnostic} : {})});
+    if (diagnostic) {
+      const id = mac(['health', workerHash]);
+      db.prepare('INSERT INTO station_web_health VALUES(?,?,?) ON CONFLICT(worker) DO UPDATE SET observed=excluded.observed,payload=excluded.payload')
+        .run(id, at, seal('health/' + id, {info, health: diagnostic}));
+    }
+    // This acknowledges authentication/liveness; health() separately decides
+    // whether the receiver is available to accept new work.
+    return {status: 'ready', worker: {...info}, lastSeenAt: at, ...(diagnostic ? {health: diagnostic} : {})};
   }
   function ready(workerHash, expectedHost) {
     assertOpen();
     if (!hashPattern.test(workerHash) || !hostValid(expectedHost)) return false;
-    const observed = observations.get(workerHash), at = now();
-    return !!observed && observed.info.hostname === expectedHost && at >= observed.at && at - observed.at < READY_MS;
+    const observed = observation(workerHash), at = now();
+    return !!observed && observed.info.hostname === expectedHost && at >= observed.at && at - observed.at < READY_MS && receiverDispatchReady(observed.health);
   }
   function health(workerHash, expectedHost) {
-    if (!ready(workerHash, expectedHost)) return {status: 'worker_not_connected'};
-    const observed = observations.get(workerHash);
-    return {status: 'ready', worker: {...observed.info}, lastSeenAt: observed.at};
+    assertOpen();
+    if (!hashPattern.test(workerHash) || !hostValid(expectedHost)) return {status: 'worker_not_connected'};
+    const observed = observation(workerHash), at = now();
+    if (!observed || observed.info.hostname !== expectedHost) return {status: 'worker_not_connected'};
+    const connected = at >= observed.at && at - observed.at < READY_MS;
+    if (!connected && !observed.health) return {status: 'worker_not_connected'}; // Legacy response remains compatible.
+    return {status: connected ? receiverStatus(observed.health) : 'worker_not_connected',
+      worker: {...observed.info}, lastSeenAt: observed.at,
+      ...(observed.health ? {health: {...observed.health}, heartbeatAgeMs: Math.max(0, at - observed.at)} : {})};
   }
-  function enqueue(binding, requestId, rawTask, workerHash, expectedHost) {
+  function enqueue(binding, requestId, rawTask, workerHash, expectedHost, admission) {
     const task = normalizeTask(rawTask);
     if (!bindingValid(binding) || !requestPattern.test(requestId) || !task || !hashPattern.test(workerHash) || !hostValid(expectedHost)) return {status: 'invalid_web_request'};
     const digest = taskDigest(task), scope = mac(['scope', binding]), dedupe = mac(['request', binding, requestId]);
@@ -136,16 +197,62 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
       if (tombstone) return tombstone.task_digest === digest
         ? {status: 'result_expired', jobId: tombstone.job_id, taskDigest: digest, outcome: tombstone.outcome}
         : {status: 'request_conflict'};
+      if (queueKind === 'checkout') {
+        const priorAction = db.prepare('SELECT task_digest,job_id FROM station_checkout_actions WHERE scope=? AND action=?')
+          .get(scope, mac(['action', scope, task.actionId]));
+        if (priorAction) return priorAction.task_digest === digest
+          ? {status: 'checkout_action_already_used', jobId: priorAction.job_id, taskDigest: digest}
+          : {status: 'request_conflict'};
+      }
       if (!ready(workerHash, expectedHost)) return {status: 'worker_not_connected'};
+      // A caller cannot address another conversation's live browser by knowing
+      // its session UUID. Session ownership remains durable across queue restarts.
+      if (queueKind === 'checkout') {
+        const session = db.prepare('SELECT * FROM station_checkout_sessions WHERE id=?').get(task.sessionId);
+        const machine = mac(['machine', observations.get(workerHash).info]), credential = mac(['credential', workerHash]);
+        if (session && (session.scope !== scope || session.worker !== credential || session.machine !== machine))
+          return {status: 'checkout_session_unavailable'};
+        if (task.operation === 'open') {
+          if (session) return {status: 'checkout_session_conflict'};
+          if (db.prepare('SELECT count(*) AS n FROM station_checkout_sessions').get().n >= MAX_HISTORY) return {status: 'history_capacity_reached'};
+        } else if (!session) {
+          return {status: 'checkout_session_unavailable'};
+        }
+        // Reserve manual control before dispatching a payment handoff. A lost
+        // lease or receipt cannot reopen automation on a page the user may now
+        // be operating. This latch is not evidence that the browser handoff ran.
+        if (session?.manual_only && task.operation !== 'close') return {status: 'checkout_manual_control_only'};
+        if (task.operation === 'handoff' && task.reason === 'payment' && db.prepare(`
+          SELECT 1 AS pending FROM station_checkout_actions AS a JOIN station_web_jobs AS j ON a.job_id=j.id
+          WHERE a.session=? AND j.state IN ('queued','claimed') LIMIT 1`).get(task.sessionId))
+          return {status: 'checkout_action_in_progress'};
+      }
+      // Trusted bridge preflight runs only for a new request, after replay and
+      // session checks and before reserving a session or a browser action.
+      if (admission) {
+        const rejected = admission();
+        if (rejected) return rejected;
+      }
       if (db.prepare("SELECT count(*) AS n FROM station_web_jobs WHERE state IN ('queued','claimed')").get().n >= MAX_PENDING) return {status: 'queue_full'};
       const total = db.prepare('SELECT (SELECT count(*) FROM station_web_jobs)+(SELECT count(*) FROM station_web_tombstones) AS n').get().n;
       // Never evict replay markers to admit more work; an operator can migrate
       // the ledger deliberately. This is an explicit, fail-closed bound.
       if (total >= MAX_HISTORY) return {status: 'history_capacity_reached'};
       const info = observations.get(workerHash).info, id = randomUUID();
+      if (queueKind === 'checkout' && task.operation === 'open') {
+        db.prepare('INSERT INTO station_checkout_sessions(id,scope,worker,machine,created,merchant,manual_only) VALUES(?,?,?,?,?,?,?)')
+          .run(task.sessionId, scope, mac(['credential', workerHash]), mac(['machine', info]), at,
+            mac(['merchant', task.sessionId, task.merchantId]), 0);
+      }
       db.prepare(`INSERT INTO station_web_jobs(id,dedupe,scope,worker,machine,expected_host,state,task_digest,created,expires,payload,worker_info)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, dedupe, scope, mac(['credential', workerHash]), mac(['machine', info]),
         mac(['host', expectedHost]), 'queued', digest, at, at + QUEUE_MS, seal(id + '/task', task), seal(id + '/worker', info));
+      if (queueKind === 'checkout') {
+        db.prepare('INSERT INTO station_checkout_actions VALUES(?,?,?,?,?)')
+          .run(scope, mac(['action', scope, task.actionId]), task.sessionId, digest, id);
+        if (task.operation === 'handoff' && task.reason === 'payment')
+          db.prepare('UPDATE station_checkout_sessions SET manual_only=1 WHERE id=?').run(task.sessionId);
+      }
       return {status: 'queued', jobId: id, taskDigest: digest, worker: {...info}};
     });
   }
@@ -155,7 +262,14 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
     const info = heartbeatResult.worker;
     return transaction(() => {
       const at = now(); expire(at);
-      const row = db.prepare(`SELECT * FROM station_web_jobs WHERE state='queued' AND worker=? AND machine=? AND expected_host=? ORDER BY created,rowid LIMIT 1`)
+      const row = db.prepare(queueKind === 'checkout' ? `
+        SELECT j.* FROM station_web_jobs AS j JOIN station_checkout_actions AS a ON a.job_id=j.id
+        WHERE j.state='queued' AND j.worker=? AND j.machine=? AND j.expected_host=?
+          AND NOT EXISTS(SELECT 1 FROM station_checkout_actions AS busy_action
+            JOIN station_web_jobs AS busy_job ON busy_action.job_id=busy_job.id
+            WHERE busy_action.session=a.session AND busy_job.state='claimed')
+        ORDER BY j.created,j.rowid LIMIT 1`
+        : `SELECT * FROM station_web_jobs WHERE state='queued' AND worker=? AND machine=? AND expected_host=? ORDER BY created,rowid LIMIT 1`)
         .get(mac(['credential', workerHash]), mac(['machine', info]), mac(['host', info.hostname]));
       if (!row) return {status: 'idle'};
       const task = open(row.id + '/task', row.payload);
@@ -195,14 +309,30 @@ export function openStationQueue(config, key, {clock = Date.now} = {}) {
       // and tombstone acknowledgements above only repeat immutable history;
       // they do not authorize a new completion after that registration changes.
       if (expectedInfo && row.machine !== mac(['machine', expectedInfo])) return {status: 'evidence_unverified'};
-      let result;
-      if (input.outcome === 'completed') {
-        result = validResult(input.result, {task: open(row.id + '/task', row.payload), taskDigest: row.task_digest,
+      let result, resultTask;
+      if (input.outcome === 'completed' || Object.hasOwn(input, 'result')) {
+        resultTask = open(row.id + '/task', row.payload);
+        result = validResult(input.result, {task: resultTask, taskDigest: row.task_digest,
           claimedAt: row.claimed_at, expiresAt: row.expires, now: at}, open(row.id + '/worker', row.worker_info));
         if (!result) return {status: 'evidence_unverified'};
+        if (queueKind === 'checkout') {
+          const session = db.prepare('SELECT merchant FROM station_checkout_sessions WHERE id=?').get(result.sessionId);
+          const lost = result.merchantId === '' && result.reason === 'checkout_session_unavailable' && ['needs_user','outcome_unknown'].includes(result.state);
+          if (!session || (!lost && mac(['merchant', result.sessionId, result.merchantId]) !== session.merchant)) return {status: 'evidence_unverified'};
+        }
       }
       db.prepare('UPDATE station_web_jobs SET state=?,terminal_at=?,receipt=?,result=?,reason=? WHERE id=?')
         .run(input.outcome, at, receiptDigest, result ? seal(row.id + '/result', result) : null, input.reason ?? null, row.id);
+      // Only an authenticated, lease-bound NEW review produced before local
+      // handoff can release the reservation. Unknown/expired/lost receipts and
+      // completed user_control remain latched. Receipt replay returns above,
+      // so an old refusal cannot unlock a later handoff in the same session.
+      if (queueKind === 'checkout' && input.outcome === 'completed' &&
+          resultTask?.operation === 'handoff' && resultTask.reason === 'payment' &&
+          result?.state === 'ready_for_payment' && result.reason === 'checkout_review_changed' &&
+          result.revision > resultTask.revision && !result.handoff) {
+        db.prepare('UPDATE station_checkout_sessions SET manual_only=0 WHERE id=?').run(result.sessionId);
+      }
       return {status: input.outcome, jobId: row.id, taskDigest: row.task_digest};
     });
   }
