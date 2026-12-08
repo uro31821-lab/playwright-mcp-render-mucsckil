@@ -9,6 +9,9 @@ import {openEnrollment} from './enrollment.mjs';
 import {normalizeReceiverHealth} from './health.mjs';
 import {normalizeSiteRequest, getCheckoutSites} from '../station-checkout/sites.mjs';
 import {normalizeCheckoutCapabilities, checkoutEntryDigest} from '../station-checkout/capabilities.mjs';
+import {createStationPhone} from './phone-broker.mjs';
+import {createPhoneHttp} from './phone-http.mjs';
+import {phoneId} from './phone-contract.mjs';
 
 export const WORKER_PATH = '/station/web/worker';
 export const VERIFY_PATH = '/station/web/verify';
@@ -28,7 +31,8 @@ const unavailable = () => ({status: 'worker_not_connected'});
 export function createStationBridge({config, queueFor,
   workerHash = () => process.env.JH_STATION_WORKER_TOKEN_SHA256,
   expectedHost = () => process.env.JH_STATION_WORKER_HOSTNAME,
-  registration, enrollmentHandler, protocol = publicWebContract, workerPath = WORKER_PATH, enableVerification = true}) {
+  registration, enrollmentHandler, protocol = publicWebContract, workerPath = WORKER_PATH, enableVerification = true,
+  phoneService = () => null}) {
   if (!['/station/web/worker','/station/checkout/worker'].includes(workerPath) ||
       protocol.ADAPTER !== (workerPath === WORKER_PATH ? publicWebContract.ADAPTER : checkoutContract.ADAPTER) ||
       (workerPath !== WORKER_PATH && enableVerification)) throw Error('station_bridge_protocol_invalid');
@@ -125,12 +129,23 @@ export function createStationBridge({config, queueFor,
     const observed = receiverState(current);
     if (!isCheckout) return observed;
     const report = reportedCapabilities(current, observed);
-    return {...observed, checkoutProfiles: report ? {
+    return {...observed, phoneControl: phoneService()?.receiver() ?? {status:'receiver_update_required'}, checkoutProfiles: report ? {
       status: report.value.profiles.length ? 'configured' : 'not_configured', observedAt: report.observedAt,
       profiles: report.value.profiles.map(profile => ({merchantId: profile.merchantId,
         reviewRevision: profile.reviewRevision, entryCount: profile.entryDigests.length,
         ...(report.value.version === 2 ? {profileDigest: profile.profileDigest} : {})}))
     } : {status: 'unavailable', profiles: []}};
+  }
+  function phone(args,session,metadata) {
+    const owner=binding(session,metadata);
+    if(owner.error)return {status:owner.error};
+    const service=phoneService();
+    if(!service)return {status:'unavailable',reason:'phone_receiver_update_required'};
+    if(args?.operation==='open'&&keys(args,['operation','jobId'])&&uuid(args.jobId))
+      return service.create(owner.value,args.jobId);
+    if(args?.operation==='status'&&keys(args,['operation','channelId'])&&phoneId(args.channelId))
+      return service.summary(owner.value,args.channelId);
+    return {status:'invalid_phone_request'};
   }
   function sites(args, session, metadata) {
     const owner = binding(session, metadata);
@@ -220,7 +235,7 @@ export function createStationBridge({config, queueFor,
       for (const chunk of chunks) chunk.fill(0);
     }
   }
-  return {submit, status, health, worker, ...(isCheckout ? {sites} : {})};
+  return {submit, status, health, worker, ...(isCheckout ? {sites,phone} : {})};
 }
 
 export function installStationBridge(config, ownerKey) {
@@ -240,11 +255,14 @@ export function installStationBridge(config, ownerKey) {
   let checkoutQueue;
   const checkoutQueueFor = () => checkoutQueue ??= openStationQueue(config, checkoutKey, {queueKind:'checkout',protocol:checkoutContract});
   if (existsSync(join(config.stateDir,'private-station-checkout.sqlite'))) checkoutQueueFor();
+  const checkoutRegistration=()=>{const current=enrollment.registration();return current?{...current,adapter:checkoutContract.ADAPTER}:null;};
+  const phone=createStationPhone({config,queueFor:checkoutQueueFor,registration:checkoutRegistration});
+  const phoneHttp=createPhoneHttp({config,broker:phone});
   const checkout = createStationBridge({config,queueFor:checkoutQueueFor,protocol:checkoutContract,
     workerPath:'/station/checkout/worker',enableVerification:false,
-    registration:()=>{const current=enrollment.registration();return current?{...current,adapter:checkoutContract.ADAPTER}:null;}});
-  return {...bridge,checkout,async worker(req,res){return await bridge.worker(req,res) || await checkout.worker(req,res);},close() {
-    try { enrollment.close(); } finally { try { queue?.close();checkoutQueue?.close(); } finally { key.fill(0);checkoutKey.fill(0); } }
+    registration:checkoutRegistration,phoneService:()=>phone});
+  return {...bridge,checkout,async worker(req,res){return await phoneHttp.handle(req,res) || await phone.worker(req,res) || await bridge.worker(req,res) || await checkout.worker(req,res);},close() {
+    try {phoneHttp.close();phone.close();enrollment.close();} finally { try { queue?.close();checkoutQueue?.close(); } finally { key.fill(0);checkoutKey.fill(0); } }
   }};
 }
 
@@ -295,13 +313,13 @@ export function registerStationTools({z, register, session, service}) {
     title:'병원 PC에서 선택한 예약·주문을 결제 직전까지 준비',
     description:'소유자가 선택한 사이트의 검토된 화면에서 입력·옵션 선택·다음 단계 이동을 수행합니다. '+
       'open은 사이트 resolve가 돌려준 profileBinding을 그대로 포함하며 설정이 바뀌면 다시 검토합니다. 같은 요청은 원래 task와 requestId로 조회하고 새 설정으로 자동 재접수하지 않습니다. open 후 현재 snapshot의 revision/ref로만 action을 요청합니다. 임의 스크립트·CSS·비밀번호·인증번호·카드정보·최종 결제 제출은 지원하지 않습니다. '+
-      'ready_for_payment는 실제 총액과 최종 버튼을 관찰한 상태이며 구매 완료가 아닙니다. handoff payment 후에는 사용자가 동일 병원 PC 창을 조작합니다. 휴대폰 원격 화면을 제공한다고 가정하지 마세요.',
+      'ready_for_payment는 실제 총액과 최종 버튼을 관찰한 상태이며 구매 완료가 아닙니다. 사용자 선택·로그인·인증·결제 확인은 jh_station_phone으로 같은 작업의 휴대폰 창을 연결합니다. phoneControl 준비가 확인되지 않으면 휴대폰 연결 미완료로 알립니다. 최종 결제는 휴대폰 사용자의 직접 조작이며 모델 명령으로 실행하지 않습니다.',
     inputSchema:{requestId:z.string().regex(/^[A-Za-z0-9_-]{16,96}$/),task:z.unknown()},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true}
   },(args,extra)=>checkoutInvoke('submit',args,extra));
   register('jh_station_checkout_status', {
     title:'예약·주문 준비 작업의 실제 PC 회신 확인',
-    description:'같은 소유자와 대화에 묶인 준비 작업의 실제 화면·선택지·총액·사용자 인계 상태를 읽습니다. queued/completed만으로 예약 또는 결제 완료를 주장하지 마세요.',
+    description:'같은 소유자와 대화에 묶인 준비 작업의 실제 화면·선택지·총액·사용자 인계 상태를 읽습니다. phoneContinuationJobId가 있으면 휴대폰 선택·인증 뒤 이어진 그 작업을 조회합니다. 원래 영수증은 바꾸지 않습니다. queued/completed만으로 예약 또는 결제 완료를 주장하지 마세요.',
     inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
   },(args,extra)=>checkoutInvoke('status',args,extra));
   register('jh_station_checkout_worker_status', {
@@ -309,4 +327,10 @@ export function registerStationTools({z, register, session, service}) {
     description:'공개 검색 수신기와 구별하여 실제 예약 준비 실행기의 최근 인증 응답을 확인합니다.',
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
   },(args,extra)=>checkoutInvoke('health',args,extra));
+  register('jh_station_phone', {
+    title:'같은 Station 작업을 휴대폰에서 선택·인증·확인',
+    description:'현재 대화의 실제 checkout 작업에 휴대폰 전용 창을 연결하거나 상태를 읽습니다. open은 jobId, status는 channelId를 받습니다. 반환 링크에는 권한이 없으며 휴대폰에서 등록된 소유자 확인이 필요합니다. 선택·입력·인증 후 같은 작업으로 이어집니다. 실제 화면과 비밀번호·OTP·카드 입력은 사용자 전용 경로에만 있고 이 도구로 읽거나 입력할 수 없습니다. 결제는 휴대폰의 실제 화면에서 사용자가 직접 합니다. returned는 같은 작업 재개이며 구매 성공을 뜻하지 않습니다. 수신기 업데이트·검토된 사이트·실제 휴대폰 검증 여부는 별개입니다.',
+    inputSchema:{operation:z.enum(['open','status']),jobId:z.string().uuid().optional(),channelId:z.string().regex(/^[a-f0-9]{64}$/).optional()},
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}
+  },(args,extra)=>checkoutInvoke('phone',args,extra));
 }

@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
-import {EventEmitter} from 'node:events';
-import {existsSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
+import {createHash, randomBytes, randomUUID} from 'node:crypto';
+import {EventEmitter, once} from 'node:events';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, isAbsolute, join} from 'node:path';
 import test from 'node:test';
-import {createCheckoutBrowser, validateCheckoutProfile} from './checkout-browser.mjs';
+import {createCheckoutBrowser, validateCheckoutProfile, observeCheckoutPage, observeStablePhoneFrame, PHONE_FRAME_MAX_AGE_MS} from './checkout-browser.mjs';
 import * as checkoutContract from '../station-checkout/contract.mjs';
 import {normalizeCheckoutResult} from '../station-checkout/contract.mjs';
 import {checkoutProfileBinding} from '../station-checkout/capabilities.mjs';
 import {openStationQueue} from '../station-web/queue.mjs';
+import {normalizePhoneResult, PHONE_COMMAND_MS, MAX_FRAME_BYTES} from '../station-web/phone-contract.mjs';
+import {createStationPhone} from '../station-web/phone-broker.mjs';
+import {createPhoneHttp} from '../station-web/phone-http.mjs';
+import {validateOwnerConfiguration, EXPECTED_ORIGIN, EXPECTED_CATALOG} from '../deployment/owner-config.mjs';
+import {runPhoneOne, phoneTransport} from './phone-client.mjs';
 
 const origin = 'https://merchant.example';
 const target = selector => ({selector});
@@ -78,6 +84,50 @@ test('checkout profiles require exact reviewed pages, safe fields and disjoint f
   const role = profile();
   role.pages[0].controls[1].target = {role: 'button', name: 'Search'};
   assert.ok(validateCheckoutProfile(role), 'reviewed role/name locators are supported without guessed dynamic IDs');
+});
+
+test('new phone frames require two exact consecutive observations and never hide persistent instability or cancellation', async () => {
+  const screen = imageDigest => ({imageDigest, reviewDigest: 'review', pageId: 'review', phase: 'review',
+    state: {documentId: 'synthetic-document', epoch: 2, width: 780, height: 493}, data: 'synthetic-image-' + imageDigest});
+  const a = screen('A'), b = screen('B'), c = screen('C');
+  let captures = 0; const settling = [a, b, b];
+  assert.equal(await observeStablePhoneFrame(async () => settling[captures++]), b);
+  assert.equal(captures, 3, 'only the stable B frame is issued, never the transient first frame');
+  captures = 0; const changing = [a, b, c];
+  await assert.rejects(observeStablePhoneFrame(async () => changing[captures++]), {message: 'phone_stale_frame'});
+  assert.equal(captures, 3, 'an unstable image stops at the bound instead of extending the command');
+  const abort = new AbortController(); captures = 0;
+  await assert.rejects(observeStablePhoneFrame(async () => {captures++; abort.abort(); return a;}, {signal: abort.signal}),
+    {message: 'phone_cancelled'});
+  assert.equal(captures, 1, 'cancellation does not acquire another image');
+});
+
+test('page observation recomputes reviewed identity only after a real mid-read navigation and rejects stable unknown pages', async () => {
+  function reader(change) {
+    let url = origin + '/checkout', generation = 0, reads = 0, waits = 0;
+    const item = {isVisible: async () => true, elementHandle: async () => ({innerText: async () => {
+      reads++; return change({reads, navigate: next => {url = next; generation++;}});
+    }})};
+    const page = {url: () => url, locator: () => ({count: async () => 1, nth: () => item}),
+      waitForLoadState: async state => {assert.equal(state, 'domcontentloaded'); waits++;}};
+    return {page, navigationEpoch: () => generation, get reads() {return reads;}, get waits() {return waits;}};
+  }
+  const moved = reader(({reads, navigate}) => {if (reads === 1) navigate(origin + '/review'); return 'Synthetic review';});
+  const current = await observeCheckoutPage(profile(), moved.page, {navigationEpoch: moved.navigationEpoch});
+  assert.equal(current.id, 'review'); assert.equal(moved.reads, 2); assert.equal(moved.waits, 1);
+  const unknown = reader(() => 'Unreviewed identity');
+  await assert.rejects(observeCheckoutPage(profile(), unknown.page, {navigationEpoch: unknown.navigationEpoch}),
+    {message: 'checkout_page_review_required'});
+  assert.equal(unknown.reads, 1); assert.equal(unknown.waits, 0, 'a stable unreviewed page is not polled until it happens to match');
+  const moving = reader(({navigate}) => {navigate(origin + '/checkout'); return 'Synthetic details';});
+  await assert.rejects(observeCheckoutPage(profile(), moving.page, {navigationEpoch: moving.navigationEpoch}),
+    {message: 'checkout_page_review_required'});
+  assert.equal(moving.reads, 3); assert.equal(moving.waits, 2, 'continuous document changes stop at the read-only bound');
+  const abort = new AbortController();
+  const cancelled = reader(() => {abort.abort(); return 'Synthetic details';});
+  await assert.rejects(observeCheckoutPage(profile(), cancelled.page, {signal: abort.signal, navigationEpoch: cancelled.navigationEpoch}),
+    {message: 'checkout_cancelled'});
+  assert.equal(cancelled.reads, 1); assert.equal(cancelled.waits, 0);
 });
 
 test('additional entry URLs are canonical, bounded and unambiguous reviewed prepare/authentication reads', () => {
@@ -223,13 +273,13 @@ test('an action reservation survives engine/process recreation and cannot be exe
   await assert.rejects(restarted.execute(same), {message: 'checkout_action_already_used'});
 });
 
-function fixture({authenticationResponse = {}} = {}) {
+function fixture({authenticationResponse = {}, requireAuthentication = false} = {}) {
   const state = {seen: [], prepared: [], payments: 0, authenticated: 0};
   const shell = (title, body) => '<!doctype html><meta charset="utf-8"><title>' + title + '</title><h1>' + title + '</h1>' + body;
   const html = path => {
     if (path === '/') return shell('Synthetic search', '<label>Destination <input id="query"></label><button id="search">Search</button>' +
       '<script>search.onclick=()=>location.href="/results?q="+encodeURIComponent(query.value)</script>');
-    if (path.startsWith('/results?')) return shell('Synthetic results', '<a id="choose" href="/checkout">Select room</a>');
+    if (path.startsWith('/results?')) return shell('Synthetic results', '<a id="choose" href="' + (requireAuthentication ? '/login' : '/checkout') + '">Select room</a>');
     if (path.startsWith('/products/synthetic-001?')) return shell('Synthetic selected product',
       '<p id="selected-product">SYNTHETIC-001</p><a id="product-details" href="/checkout">Configure selected product</a>');
     if (path === '/checkout') return shell('Synthetic details', '<label>Guest name <input id="guest" autocomplete="name" aria-label="Guest name"></label>' +
@@ -278,7 +328,7 @@ function fixture({authenticationResponse = {}} = {}) {
 // synthetic merchant above. No production merchant, real account or money.
 const live = {timeout: 60000, skip: process.env.CI !== 'true' && !process.env.CHROME_BIN ?
   'Actual Chromium NOT_RUN locally; set CHROME_BIN (required in CI)' : false};
-async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}) {
+async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}, engineOptions = {}) {
   const {chromium: realChromium} = await import('playwright');
   const contexts = [], launched = [], f = fixture(fixtureOptions);
   const chromium = {launchPersistentContext: async (path, options) => {
@@ -288,10 +338,33 @@ async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}) {
     const context = await realChromium.launchPersistentContext(path, actual); contexts.push(context); return context;
   }};
   const engine = createCheckoutBrowser({chromium, userDataRoot: directory(t), profiles, request: f.request,
-    lookup: async () => [{address: '142.250.1.10', family: 4}]});
+    lookup: async () => [{address: '142.250.1.10', family: 4}], ...engineOptions});
   t.after(() => engine.close());
   return {engine, contexts, launched, ...f};
 }
+
+function phoneChannel(snapshot, reviewed, mode = snapshot.handoff?.reason ?? 'payment', clock = Date.now) {
+  const channelId = randomBytes(32).toString('hex'), channelExpiresAt = clock() + 600000;
+  return (action, extra = {}) => ({protocol: 1, commandId: randomUUID(), channelId, sessionId: snapshot.sessionId,
+    revision: snapshot.revision, profileBinding: checkoutProfileBinding(reviewed), mode,
+    expiresAt: clock() + 20000, channelExpiresAt, action, ...extra});
+}
+async function phonePoint(locator) {
+  const box = await locator.boundingBox(); assert.ok(box);
+  return {x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2)};
+}
+
+test('private phone commands cannot create sessions or launch an otherwise idle browser', async t => {
+  const engine = createCheckoutBrowser({userDataRoot: directory(t), profiles: [profile()],
+    chromium: {launchPersistentContext: async () => assert.fail('phone channel never opens a browser')}});
+  t.after(() => engine.close());
+  const command = phoneChannel({sessionId: randomUUID(), revision: 1}, profile());
+  assert.equal((await engine.human(command({kind: 'frame'}))).reason, 'phone_session_changed');
+  assert.equal((await engine.human(command({kind: 'frame'}, {expiresAt: Date.now() - 1}))).reason, 'phone_command_expired');
+  assert.equal((await engine.human(command({kind: 'evaluate', script: 'arbitrary'}))).reason, 'phone_input_rejected');
+  assert.equal((await engine.human(command({kind: 'key', key: 'Control+L', frameId: 'a'.repeat(64)}))).reason, 'phone_input_rejected');
+  assert.equal(checkoutContract.normalizeTask({kind: 'checkout', operation: 'human', sessionId: randomUUID(), actionId: randomUUID()}), null);
+});
 
 test('actual browser opens the exact selected product entry without replacing it with the home page', live, async t => {
   const p = selectedProductProfile(), f = await liveBrowser(t, [p]);
@@ -409,6 +482,323 @@ test('actual browser and durable queue re-review changed totals before a new pay
   assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
   assert.equal(queue.enqueue(binding, randomUUID(), task(sessionId, 'snapshot'), workerHash, worker.hostname).status,
     'checkout_manual_control_only');
+});
+
+test('actual phone frames reject stale content and replay; only a current human command can submit after payment handoff', live, async t => {
+  let now = Date.now(); const clock = () => now;
+  const diagnostics = [];
+  const p = profile(); p.startUrl = origin + '/review';
+  const f = await liveBrowser(t, [p], {}, {clock, onPhoneDiagnostic: stage => {diagnostics.push(stage); throw Error('synthetic_observer_failure');}}), sessionId = randomUUID();
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+  assert.equal((await f.engine.human(phoneChannel(result, p, 'payment', clock)({kind: 'frame'}))).reason, 'phone_not_in_user_control');
+  result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
+  const command = phoneChannel(result, p, 'payment', clock), page = f.contexts[0].pages()[0];
+  await page.locator('#receipt').evaluate(node => node.insertAdjacentHTML('afterend', '<canvas id="paint-only" width="8" height="8"></canvas>'));
+  const read = async () => {
+    const reply = await f.engine.human(command({kind: 'frame'}));
+    assert.equal(reply.status, 'frame', reply.reason); assert.ok(normalizePhoneResult(reply)); return reply.frame;
+  };
+  let frame = await read();
+  assert.equal(frame.mimeType, 'image/jpeg'); assert.ok(frame.width > 0 && frame.height > 0);
+  assert.equal(f.contexts[0].pages().length, 1, 'phone views the dedicated checkout tab only');
+  assert.equal((await f.engine.human(command({kind: 'frame'}, {profileBinding: {...checkoutProfileBinding(p), profileDigest: '0'.repeat(64)}}))).reason,
+    'phone_profile_changed');
+  assert.equal((await f.engine.human(command({kind: 'frame'}, {revision: result.revision + 1}))).reason, 'phone_session_changed');
+  const point = await phonePoint(page.locator('#pay'));
+  await page.locator('#paint-only').evaluate(node => {node.getContext('2d').fillRect(0, 0, 8, 8);});
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'image', 'pixel-only changes retain the exact old owner-frame input guard');
+  assert.equal(f.state.payments, 0, 'stable new pixels cannot silently replace the frame the owner acted on');
+  frame = await read();
+  await page.locator('#amount').evaluate(node => {node.textContent = '250,000원';});
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'screen_before', 'an observer cannot replace the unchanged stale-frame rejection');
+  assert.equal(f.state.payments, 0, 'changed visible amount cannot be clicked from the old frame');
+  frame = await read(); now += PHONE_FRAME_MAX_AGE_MS + 1;
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}))).reason, 'phone_stale_frame');
+  assert.equal(diagnostics.at(-1), 'frame_age');
+  assert.equal(f.state.payments, 0, 'expired frame has no browser input effect');
+  frame = await read();
+  await page.getByRole('button', {name: 'Pay now', exact: true}).click();
+  await page.waitForTimeout(150);
+  assert.equal(f.state.payments, 0, 'once the phone owns payment, an unrelated trusted driver cannot arm its input lease');
+  frame = await read();
+  const paidCommand = command({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.locator('#pay'))});
+  const paid = await f.engine.human(paidCommand);
+  assert.equal(paid.status, 'frame', paid.reason);
+  assert.equal(f.state.payments, 1); assert.equal(await page.locator('#receipt').innerText(), 'SYNTHETIC_PAID');
+  await page.getByRole('button', {name: 'Pay now', exact: true}).click(); await page.waitForTimeout(150);
+  assert.equal(f.state.payments, 1, 'the completed phone input leaves no reusable payment permission');
+  frame = await read();
+  const replay = await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...point}, {commandId: paidCommand.commandId}));
+  assert.equal(replay.reason, 'phone_action_already_used'); assert.equal(f.state.payments, 1);
+  const marker = JSON.parse(readFileSync(join(dirname(f.launched[0].path), 'action-reservations', paidCommand.commandId + '.json')));
+  assert.deepEqual(marker, {version: 1, commandId: paidCommand.commandId}, 'durable phone reservation contains no frame or input payload');
+  assert.equal((await f.engine.human(command({kind: 'release'}))).status, 'released');
+  assert.equal((await f.engine.human(command({kind: 'frame'}))).reason, 'phone_expired');
+  await assert.rejects(f.engine.execute(task(sessionId, 'resume', {revision: result.revision})), {message: 'checkout_user_control'});
+  assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
+  assert.equal(f.state.payments, 1, 'release never clears the durable payment handoff or resubmits payment');
+});
+
+test('reviewed card fields stay private to phone payment while password and OTP challenges still block model preparation', live, async t => {
+  const p = profile(); p.startUrl = origin + '/review';
+  const diagnostics = [], captures = []; let captureCount = 0, reported = false;
+  const f = await liveBrowser(t, [p], {}, {onPhoneDiagnostic: stage => diagnostics.push(stage)}), sessionId = randomUUID();
+  const frameReason = reply => {
+    const stage = diagnostics.at(-1) ?? 'none', directory = process.env.JH_STATION_PHONE_DIAGNOSTICS_DIR;
+    // This single synthetic-merchant fixture may retain two failed-comparison
+    // images for CI diagnosis. No production engine or client stores a frame.
+    if (reply.status !== 'frame' && !reported && isAbsolute(directory ?? '') && captures.length === 2 &&
+        captures.every(item => item.bytes.length <= MAX_FRAME_BYTES)) {
+      reported = true;
+      const [expected, observed] = captures;
+      const segments = bytes => {
+        const rows = []; let at = 2;
+        if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8) return rows;
+        while (rows.length < 64 && at + 4 <= bytes.length && bytes[at] === 0xff) {
+          const marker = bytes[at + 1], size = bytes.readUInt16BE(at + 2) + 2;
+          if (size < 4 || at + size > bytes.length) break;
+          const end = marker === 0xda ? bytes.length : at + size;
+          rows.push({marker, start: at, end}); at = end;
+        }
+        return rows;
+      };
+      const a = segments(expected.bytes), b = segments(observed.bytes);
+      const comparison = {fixture: 'synthetic-card-review', realAccount: false, stage,
+        expected: {capture: expected.index, bytes: expected.bytes.length},
+        observed: {capture: observed.index, bytes: observed.bytes.length}, bytesEqual: expected.bytes.equals(observed.bytes),
+        segmentCountEqual: a.length === b.length, segments: a.map((part, index) => ({marker: part.marker,
+          expectedBytes: part.end - part.start, observedBytes: b[index] ? b[index].end - b[index].start : null,
+          equal: !!b[index] && part.marker === b[index].marker &&
+            expected.bytes.subarray(part.start, part.end).equals(observed.bytes.subarray(b[index].start, b[index].end))}))};
+      try {
+        mkdirSync(directory, {recursive: true, mode: 0o700});
+        writeFileSync(join(directory, 'synthetic-card-expected.jpg'), expected.bytes, {flag: 'wx', mode: 0o600});
+        writeFileSync(join(directory, 'synthetic-card-observed.jpg'), observed.bytes, {flag: 'wx', mode: 0o600});
+        writeFileSync(join(directory, 'synthetic-card-comparison.json'), JSON.stringify(comparison, null, 2) + '\n', {flag: 'wx', mode: 0o600});
+        t.diagnostic('Synthetic card comparison: ' + JSON.stringify(comparison));
+      } catch {t.diagnostic('Synthetic card comparison artifact unavailable');}
+    }
+    return (reply.reason ?? reply.status) + '; stale stage=' + stage;
+  };
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+  const page = f.contexts[0].pages()[0];
+  const screenshot = page.screenshot.bind(page);
+  page.screenshot = async options => {
+    const bytes = await screenshot(options);
+    captures.push({index: ++captureCount, bytes: Buffer.from(bytes)});
+    if (captures.length > 2) captures.shift().bytes.fill(0);
+    return bytes;
+  };
+  t.after(() => {page.screenshot = screenshot; for (const capture of captures) capture.bytes.fill(0);});
+  await page.locator('#pay').evaluate(node => node.insertAdjacentHTML('beforebegin',
+    '<label>Card number <input id="card-number" autocomplete="cc-number"></label>'));
+  result = await f.engine.execute(task(sessionId, 'snapshot'));
+  assert.equal(result.state, 'ready_for_payment'); assert.deepEqual(result.controls, []);
+  for (const field of ['<input id="extra-challenge" type="password">', '<input id="extra-challenge" autocomplete="one-time-code">']) {
+    await page.locator('#pay').evaluate((node, html) => node.insertAdjacentHTML('beforebegin', html), field);
+    result = await f.engine.execute(task(sessionId, 'snapshot'));
+    assert.equal(result.reason, 'checkout_challenge_required'); assert.deepEqual(result.controls, []);
+    await page.locator('#extra-challenge').evaluate(node => node.remove());
+    result = await f.engine.execute(task(sessionId, 'resume', {revision: result.revision}));
+    assert.equal(result.state, 'ready_for_payment');
+  }
+  assert.equal(f.state.payments, 0);
+  result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
+  assert.equal(result.state, 'user_control'); assert.deepEqual(result.controls, []);
+  const command = phoneChannel(result, p);
+  let frame = await f.engine.human(command({kind: 'frame'})); assert.equal(frame.status, 'frame', frameReason(frame));
+  frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId,
+    ...await phonePoint(page.getByLabel('Card number', {exact: true}))}));
+  assert.equal(frame.status, 'frame', frameReason(frame));
+  const input = command({kind: 'text', frameId: frame.frame.frameId, text: 'SYNTHETIC_CARD_VALUE'});
+  frame = await f.engine.human(input); assert.equal(frame.status, 'frame', frameReason(frame));
+  assert.equal(await page.getByLabel('Card number', {exact: true}).inputValue(), 'SYNTHETIC_CARD_VALUE');
+  assert.ok(!JSON.stringify(result).includes('SYNTHETIC_CARD_VALUE'));
+  assert.deepEqual(JSON.parse(readFileSync(join(dirname(f.launched[0].path), 'action-reservations', input.commandId + '.json'))),
+    {version: 1, commandId: input.commandId});
+  assert.equal(f.state.payments, 0, 'entering a card field is not itself a final payment action');
+  frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId, ...await phonePoint(page.locator('#pay'))}));
+  assert.equal(frame.status, 'frame', frameReason(frame)); assert.equal(f.state.payments, 1);
+});
+
+test('closing an actual phone session aborts an in-flight input without claiming to undo its effect', live, async t => {
+  const p = profile(); p.startUrl = origin + '/login';
+  const f = await liveBrowser(t, [p]), sessionId = randomUUID();
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+  result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'authentication'}));
+  const command = phoneChannel(result, p), page = f.contexts[0].pages()[0];
+  let frame = await f.engine.human(command({kind: 'frame'}));
+  frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId, ...await phonePoint(page.getByLabel('Username', {exact: true}))}));
+  assert.equal(frame.status, 'frame', frame.reason);
+  const screenshot = page.screenshot.bind(page);
+  page.screenshot = async options => {
+    const bytes = await screenshot(options);
+    await page.getByLabel('Password', {exact: true}).focus();
+    return bytes;
+  };
+  const shifted = command({kind: 'text', frameId: frame.frame.frameId, text: 'MUST_NOT_ENTER_A_DIFFERENT_FIELD'});
+  const rejected = await f.engine.human(shifted);
+  assert.equal(rejected.reason, 'phone_stale_frame', 'focus changed after capture but before input must invalidate the frame');
+  assert.equal(await page.getByLabel('Username', {exact: true}).inputValue(), '');
+  assert.equal(await page.getByLabel('Password', {exact: true}).inputValue(), '');
+  assert.equal(existsSync(join(dirname(f.launched[0].path), 'action-reservations', shifted.commandId + '.json')), false);
+  page.screenshot = screenshot;
+  frame = await f.engine.human(command({kind: 'frame'}));
+  frame = await f.engine.human(command({kind: 'click', frameId: frame.frame.frameId, ...await phonePoint(page.getByLabel('Username', {exact: true}))}));
+  assert.equal(frame.status, 'frame', frame.reason);
+  let entered, release; const entering = new Promise(resolve => {entered = resolve;});
+  const held = new Promise(resolve => {release = resolve;}), original = page.keyboard.insertText.bind(page.keyboard);
+  page.keyboard.insertText = async text => {await original(text); entered(); await held;};
+  const input = command({kind: 'text', frameId: frame.frame.frameId, text: 'SYNTHETIC_PRIVATE_INPUT'});
+  const running = f.engine.human(input); await entering;
+  const closing = f.engine.execute(task(sessionId, 'close')); release();
+  assert.equal((await running).status, 'outcome_unknown', 'input may have reached the page before cancellation');
+  assert.equal((await closing).state, 'closed');
+  assert.equal((await f.engine.human(command({kind: 'frame'}))).reason, 'phone_session_changed');
+  const markers = readdirSync(join(dirname(f.launched[0].path), 'action-reservations'))
+    .map(name => readFileSync(join(dirname(f.launched[0].path), 'action-reservations', name), 'utf8')).join('\n');
+  assert.ok(!markers.includes('SYNTHETIC_PRIVATE_INPUT'));
+  assert.equal(f.state.payments, 0); assert.equal(f.state.authenticated, 0);
+});
+
+test('actual phone HTTP, worker relay and Chromium keep selection, owner login, private authentication and resume in one checkout session', live, async t => {
+  let now = Date.now(); const clock = () => now;
+  const p = profile(); p.pages.find(page => page.id === 'results').controls[0].destination = origin + '/login';
+  const f = await liveBrowser(t, [p], {requireAuthentication: true}, {clock}), sessionId = randomUUID();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'jh-phone-round-trip-')));
+  const clientId = 'synthetic-station-phone.apps.googleusercontent.com';
+  const config = validateOwnerConfiguration({version: 1, serverOrigin: EXPECTED_ORIGIN, catalogDigest: EXPECTED_CATALOG,
+    googleWebClientId: clientId, allowedPresenterClientIds: [clientId], ownerSubject: 'synthetic-phone-owner',
+    ownerLabel: 'Synthetic phone owner', storageMount: root, storageEpoch: 'synthetic-phone-round-trip'});
+  mkdirSync(config.stateDir, {mode: 0o700});
+  const worker = {workerId: randomUUID(), hostname: 'SYNTHETIC-PHONE-PC', adapter: checkoutContract.ADAPTER};
+  const token = randomBytes(32).toString('base64url'), workerHash = createHash('sha256').update(token).digest('hex');
+  const binding = JSON.stringify(['synthetic-owner', 'synthetic-phone-chat']), key = randomBytes(32);
+  const queue = openStationQueue(config, key, {queueKind: 'checkout', protocol: checkoutContract, clock});
+  const broker = createStationPhone({config, queueFor: () => queue, registration: () => ({workerHash, ...worker}), clock});
+  let verified = 0;
+  const http = createPhoneHttp({config, broker, clock, verifier: {verify: async (identity, nonce) => {
+    assert.equal(identity, 'SYNTHETIC_OWNER_PROOF'); assert.match(nonce, /^[a-f0-9]{64}$/u); verified++;
+    return {accountDigest: config.accountDigest};
+  }}});
+  const server = createServer((req, res) => {
+    (async () => {if (!await http.handle(req, res) && !await broker.worker(req, res)) res.writeHead(404).end();})()
+      .catch(() => res.writeHead(500).end());
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+  t.after(async () => {
+    http.close(); broker.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+    queue.close(); key.fill(0); rmSync(root, {recursive: true, force: true});
+  });
+  const receipts = [];
+  async function completeNext() {
+    const claim = queue.claim(workerHash, worker); assert.equal(claim.status, 'claimed');
+    const startedAt = clock(), observed = await f.engine.execute(claim.task);
+    const outcome = checkoutContract.receiptOutcomeForState(observed.state);
+    const receipt = {operation: 'complete', jobId: claim.jobId, lease: claim.lease, taskDigest: claim.taskDigest, outcome,
+      result: {...observed, execution: {...worker, startedAt, finishedAt: clock()}}, ...(observed.reason ? {reason: observed.reason} : {})};
+    assert.equal(queue.complete(receipt, workerHash, worker).status, outcome);
+    receipts.push(receipt); return {jobId: claim.jobId, result: observed};
+  }
+  async function model(input) {
+    queue.heartbeat(workerHash, worker);
+    assert.equal(queue.enqueue(binding, randomUUID(), input, workerHash, worker.hostname).status, 'queued');
+    return completeNext();
+  }
+  let observed = await model(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+  observed = await model(action(observed.result, 'Destination', 'Jeju'));
+  observed = await model(action(observed.result, 'Search'));
+  const post = phoneTransport({stationOrigin: config.serverOrigin}, token, (url, options) => {
+    assert.equal(url, config.serverOrigin + '/station/phone/worker');
+    return fetch(base + '/station/phone/worker', options);
+  });
+  const cycle = () => runPhoneOne({worker, post, clock, human: (command, options) => f.engine.human(command, options)});
+  assert.equal((await cycle()).status, 'idle');
+  const link = broker.create(binding, observed.jobId); assert.equal(link.status, 'phone_link_ready');
+  const id = link.channelId, path = '/station/phone?id=' + id;
+  assert.equal((await fetch(base + '/station/phone/state?id=' + id)).status, 401);
+  const start = await fetch(base + path), loginPage = await start.text();
+  assert.ok(!loginPage.includes('Synthetic results'), 'locator alone does not reveal task content');
+  const pendingCookie = start.headers.getSetCookie()[0].split(';')[0];
+  const loginCsrf = loginPage.match(/name="csrf" value="([a-f0-9]{64})"/u)?.[1]; assert.ok(loginCsrf);
+  const authenticated = await fetch(base + '/station/phone/auth', {method: 'POST', redirect: 'manual',
+    headers: {origin: config.serverOrigin, cookie: pendingCookie},
+    body: new URLSearchParams({id, csrf: loginCsrf, idToken: 'SYNTHETIC_OWNER_PROOF'})});
+  assert.equal(authenticated.status, 303); assert.equal(verified, 1);
+  const cookie = authenticated.headers.getSetCookie()[0].split(';')[0]; assert.notEqual(cookie, pendingCookie);
+  const app = await (await fetch(base + path, {headers: {cookie}})).text();
+  const csrf = app.match(new RegExp('\\)\\("' + id + '","([a-f0-9]{64})"\\);', 'u'))?.[1]; assert.ok(csrf);
+  const state = async () => {
+    const response = await fetch(base + '/station/phone/state?id=' + id, {headers: {cookie}});
+    assert.equal(response.status, 200); return response.json();
+  };
+  const inputIds = [];
+  async function send(action) {
+    const view = await state(), requestId = randomUUID();
+    const response = await fetch(base + '/station/phone/action', {method: 'POST', headers: {
+      origin: config.serverOrigin, cookie, 'content-type': 'application/json'},
+    body: JSON.stringify({id, csrf, requestId, revision: view.job.result.revision, action})});
+    const reply = await response.json(); assert.equal(response.status, 200); assert.equal(reply.status, 'queued', reply.reason);
+    if (['text','click','key','scroll'].includes(action.kind)) inputIds.push(requestId);
+    return reply;
+  }
+  const selection = (await state()).job.result.controls.find(control => control.label === 'Select room');
+  await send({kind: 'control', ref: selection.ref, action: selection.action});
+  observed = await completeNext();
+  assert.equal(observed.result.state, 'needs_user'); assert.equal(observed.result.handoff.reason, 'authentication');
+  const authenticationRevision = observed.result.revision;
+  async function privateAction(action) {
+    await send(action); assert.equal((await cycle()).status, 'accepted');
+    const value = await state(); assert.ok(value.frame, value.reason); return value.frame;
+  }
+  let frame = await privateAction({kind: 'frame'});
+  assert.equal((await f.engine.execute(task(sessionId, 'resume', {revision: authenticationRevision}))).reason, 'checkout_user_control',
+    'an already queued model command cannot resume while the phone owns the tab');
+  // Lose the completion of a successful release. Only release confirmation is
+  // idempotent: the old frame remains closed and no input is replayed. The user
+  // can then ask to continue again, even if authentication is not finished yet.
+  await send({kind: 'resume'});
+  let lostCommand, released;
+  const lost = await runPhoneOne({worker, clock, human: (command, options) => f.engine.human(command, options),
+    post: async (payload, options) => {
+      if (payload.operation === 'complete') {released = payload.result; throw Error('synthetic_lost_release_completion');}
+      const response = await post(payload, options); lostCommand = response.command; return response;
+    }});
+  assert.equal(lost.status, 'outcome_unknown'); assert.deepEqual(released, {status: 'released'});
+  assert.equal((await f.engine.human({...lostCommand, commandId: randomUUID(), action: {kind: 'frame'}})).reason, 'phone_expired');
+  now += PHONE_COMMAND_MS + 1;
+  assert.equal((await state()).reason, 'phone_command_expired');
+  await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
+  observed = await completeNext(); assert.equal(observed.result.state, 'needs_user');
+  assert.ok(observed.result.revision > authenticationRevision);
+  frame = await privateAction({kind: 'frame'});
+  const page = f.contexts[0].pages()[0];
+  for (const [label, value] of [['Username','synthetic-phone-user'], ['Password','SYNTHETIC_PHONE_PASSWORD'], ['OTP','753159']]) {
+    frame = await privateAction({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.getByLabel(label, {exact: true}))});
+    frame = await privateAction({kind: 'text', frameId: frame.frameId, text: value});
+  }
+  frame = await privateAction({kind: 'click', frameId: frame.frameId,
+    ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))});
+  assert.equal(f.state.authenticated, 1); assert.equal(f.state.payments, 0);
+  assert.equal(page.url(), origin + '/checkout');
+  await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
+  observed = await completeNext();
+  const returned = await state();
+  assert.equal(returned.status, 'returned'); assert.equal(returned.job.result.state, 'ready');
+  assert.equal(returned.job.result.sessionId, sessionId); assert.equal(returned.job.jobId, observed.jobId);
+  assert.equal(returned.job.result.url, origin + '/checkout');
+  assert.equal(f.contexts.length, 1); assert.equal(f.launched.length, 1);
+  assert.ok(f.state.seen.some(row => row.path === '/checkout' && row.headers.cookie?.includes('synthetic_auth=yes')),
+    'phone authentication retained the same merchant cookie and browser session');
+  const ordinary = JSON.stringify(receipts);
+  for (const secret of ['SYNTHETIC_PHONE_PASSWORD','753159','synthetic-phone-user','"frameId"','"image/jpeg"'])
+    assert.ok(!ordinary.includes(secret), 'ordinary checkout receipts exclude private phone content');
+  for (const commandId of inputIds) assert.deepEqual(JSON.parse(readFileSync(join(dirname(f.launched[0].path),
+    'action-reservations', commandId + '.json'))), {version: 1, commandId});
+  assert.equal(f.state.payments, 0, 'neither the phone login nor workflow return submits a payment');
 });
 
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {

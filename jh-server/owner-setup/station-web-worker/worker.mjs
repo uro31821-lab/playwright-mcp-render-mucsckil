@@ -11,6 +11,7 @@ import {openReceiverHealth,permanentReceiverError,receiverHeartbeat,retryDelay,v
 import {createCheckoutClient,fairStationPoll} from './checkout-client.mjs';
 import {loadCheckoutProfiles} from './checkout-browser.mjs';
 import {safeReasons as checkoutReasons} from '../station-checkout/contract.mjs';
+import {createPhoneClient,phoneTransport} from './phone-client.mjs';
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hex64=/^[a-f0-9]{64}$/;
@@ -163,7 +164,7 @@ async function reportFinalHealth(settings,post,health,error) {
 }
 
 export async function watchReceiver({settings,post,poll,health,signal,delay=pause,heartbeatDelay=pause,
-  report=()=>{},once=false,maxPolls=Infinity,idleMs=20000}) {
+  report=()=>{},once=false,maxPolls=Infinity,idleMs=20000,phoneClient}) {
   const controller=new AbortController(),combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
   let fatal,firstReady=false,resolveReady;
   const ready=new Promise(resolve=>{resolveReady=resolve;});
@@ -180,10 +181,13 @@ export async function watchReceiver({settings,post,poll,health,signal,delay=paus
     if(once)onState(value);return value;
   };
   try {
-    if(await ready)result=once?await next():await watch({poll:next,signal:combined,delay,report,onState,maxPolls,idleMs});
+    if(await ready){
+      phoneClient?.start({signal:combined});
+      result=once?await next():await watch({poll:next,signal:combined,delay,report,onState,maxPolls,idleMs});
+    }
   }catch(error){failure=error;}
   finally {
-    controller.abort();await heartbeat;failure=fatal??failure;
+    controller.abort();await heartbeat;await phoneClient?.close();failure=fatal??failure;
     if(failure)health.failed(failure);else health.stopped();
     // An unauthenticated receiver cannot claim work. Do not retry a known
     // authentication/identity rejection merely to publish its pause state.
@@ -237,7 +241,7 @@ export async function main(command,file,{signal}={}) {
     return {status:'server_authenticated',worker:settings.worker,browserExecution:'NOT_RUN'};
   }
   const profiles=command==='--setup'?[]:deployedCheckoutProfiles();
-  const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,monitorStarted=false;
+  const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,phoneClient,monitorStarted=false;
   try {
     if(command!=='--setup')health=openReceiverHealth(settings.dir);
     const token=credential(settings,command==='--setup');post=transport(settings,token);
@@ -253,6 +257,8 @@ export async function main(command,file,{signal}={}) {
     }
     checkout=createCheckoutClient({settings,token,chromium,profiles,
       post:transport(settings,token,fetch,{workerPath:'/station/checkout/worker'})});
+    if(command==='--watch')phoneClient=createPhoneClient({worker:checkout.worker,
+      post:phoneTransport(settings,token),human:(value,options)=>checkout.human(value,options)});
     // Both adapters reuse the registered PC credential; neither registers a
     // different owner or changes the public-web adapter's read-only contract.
     post=async(payload,options={})=>{
@@ -262,11 +268,11 @@ export async function main(command,file,{signal}={}) {
     };
     const poll=fairStationPoll(publicPoll,options=>checkout.poll(options));
     monitorStarted=true;
-    return await watchReceiver({settings,post,poll,health,signal,idleMs:5000,once:command==='--once',report:value=>console.log(JSON.stringify(value))});
+    return await watchReceiver({settings,post,poll,health,signal,phoneClient,idleMs:5000,once:command==='--once',report:value=>console.log(JSON.stringify(value))});
   }catch(error) {
     if(health&&!monitorStarted){health.failed(error);await reportFinalHealth(settings,post,health,error);}
     throw error;
-  } finally{try{await checkout?.close();}finally{journal?.close();outbox?.close();release();}}
+  } finally{try{await phoneClient?.close();}finally{try{await checkout?.close();}finally{journal?.close();outbox?.close();release();}}}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {

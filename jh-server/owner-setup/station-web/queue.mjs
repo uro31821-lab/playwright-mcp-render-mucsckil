@@ -72,7 +72,11 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
           CREATE TABLE IF NOT EXISTS station_checkout_actions(
             scope TEXT NOT NULL,action TEXT NOT NULL,session TEXT NOT NULL,task_digest TEXT NOT NULL,
             job_id TEXT UNIQUE NOT NULL,PRIMARY KEY(scope,action));
-          CREATE INDEX IF NOT EXISTS station_checkout_actions_session ON station_checkout_actions(session);`);
+          CREATE INDEX IF NOT EXISTS station_checkout_actions_session ON station_checkout_actions(session);
+          CREATE TABLE IF NOT EXISTS station_checkout_phone_locks(
+            session TEXT PRIMARY KEY,scope TEXT NOT NULL,channel TEXT NOT NULL,expires INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS station_checkout_phone_continuations(
+            source_job TEXT PRIMARY KEY,scope TEXT NOT NULL,session TEXT NOT NULL,latest_job TEXT NOT NULL);`);
         if (!db.prepare('PRAGMA table_info(station_checkout_sessions)').all().some(column => column.name === 'manual_only'))
           db.exec('ALTER TABLE station_checkout_sessions ADD COLUMN manual_only INTEGER NOT NULL DEFAULT 0');
         const format = db.prepare('SELECT value FROM station_web_meta WHERE name=?').get('checkout-merchant-format');
@@ -185,7 +189,7 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       worker: {...observed.info}, lastSeenAt: observed.at,
       ...(observed.health ? {health: {...observed.health}, heartbeatAgeMs: Math.max(0, at - observed.at)} : {})};
   }
-  function enqueue(binding, requestId, rawTask, workerHash, expectedHost, admission) {
+  function enqueue(binding, requestId, rawTask, workerHash, expectedHost, admission, phoneChannel = null) {
     const task = normalizeTask(rawTask);
     if (!bindingValid(binding) || !requestPattern.test(requestId) || !task || !hashPattern.test(workerHash) || !hostValid(expectedHost)) return {status: 'invalid_web_request'};
     const digest = taskDigest(task), scope = mac(['scope', binding]), dedupe = mac(['request', binding, requestId]);
@@ -218,6 +222,18 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
         } else if (!session) {
           return {status: 'checkout_session_unavailable'};
         }
+        const phone = db.prepare('SELECT * FROM station_checkout_phone_locks WHERE session=?').get(task.sessionId);
+        // A lost server process or expired phone cookie does not resume model
+        // automation. The durable fence remains until the owner closes the
+        // task or obtains a fresh phone connection after expiry. Phone actions
+        // use an internal channel argument, never a field in an MCP task.
+        if (phone && task.operation !== 'close' &&
+            (phone.scope !== scope || !hashPattern.test(phoneChannel ?? '') ||
+             phone.channel !== mac(['phone-channel', phoneChannel]) || phone.expires <= at))
+          return {status: 'phone_control_active'};
+        if (phoneChannel != null && (!phone || phone.scope !== scope ||
+            phone.channel !== mac(['phone-channel', phoneChannel]) || phone.expires <= at))
+          return {status: 'phone_control_unavailable'};
         // Reserve manual control before dispatching a payment handoff. A lost
         // lease or receipt cannot reopen automation on a page the user may now
         // be operating. This latch is not evidence that the browser handoff ran.
@@ -232,6 +248,14 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       if (admission) {
         const rejected = admission();
         if (rejected) return rejected;
+      }
+      if(queueKind==='checkout'&&phoneChannel!=null&&task.operation==='close') {
+        // An authenticated phone cancellation removes work that has not been
+        // claimed. Already dispatched effects remain uncertain until their
+        // own receipts arrive; closing never claims to roll those effects back.
+        db.prepare(`UPDATE station_web_jobs SET state='cancelled',terminal_at=?,reason='checkout_cancelled'
+          WHERE state='queued' AND id IN (SELECT job_id FROM station_checkout_actions WHERE session=?)`)
+          .run(at,task.sessionId);
       }
       if (db.prepare("SELECT count(*) AS n FROM station_web_jobs WHERE state IN ('queued','claimed')").get().n >= MAX_PENDING) return {status: 'queue_full'};
       const total = db.prepare('SELECT (SELECT count(*) FROM station_web_jobs)+(SELECT count(*) FROM station_web_tombstones) AS n').get().n;
@@ -250,6 +274,8 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       if (queueKind === 'checkout') {
         db.prepare('INSERT INTO station_checkout_actions VALUES(?,?,?,?,?)')
           .run(scope, mac(['action', scope, task.actionId]), task.sessionId, digest, id);
+        if(phoneChannel!=null)
+          db.prepare('UPDATE station_checkout_phone_continuations SET latest_job=? WHERE session=? AND scope=?').run(id,task.sessionId,scope);
         if (task.operation === 'handoff' && task.reason === 'payment')
           db.prepare('UPDATE station_checkout_sessions SET manual_only=1 WHERE id=?').run(task.sessionId);
       }
@@ -342,15 +368,83 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       expire(now());
       const scope = mac(['scope', binding]);
       const row = db.prepare('SELECT * FROM station_web_jobs WHERE id=? AND scope=?').get(jobId, scope);
-      if (row) return snapshot(row, true);
+      const continuation=queueKind==='checkout'?db.prepare('SELECT latest_job FROM station_checkout_phone_continuations WHERE source_job=? AND scope=?').get(jobId,scope):null;
+      const followup=continuation&&continuation.latest_job!==jobId?{phoneContinuationJobId:continuation.latest_job}:{};
+      if (row) return {...snapshot(row, true),...followup};
       const tombstone = db.prepare('SELECT * FROM station_web_tombstones WHERE job_id=? AND scope=?').get(jobId, scope);
-      return tombstone ? {status: 'result_expired', jobId, taskDigest: tombstone.task_digest, outcome: tombstone.outcome} : unavailable();
+      return tombstone ? {status: 'result_expired', jobId, taskDigest: tombstone.task_digest, outcome: tombstone.outcome,...followup} : unavailable();
+    });
+  }
+  function phoneRecord(binding, jobId, expectedWorkerHash, expectedWorker, channelId = null) {
+    if (queueKind !== 'checkout' || !bindingValid(binding) || !uuid.test(jobId) ||
+        !hashPattern.test(expectedWorkerHash ?? '') || !workerInfo(expectedWorker)) return null;
+    const scope = mac(['scope', binding]);
+    const row = db.prepare('SELECT * FROM station_web_jobs WHERE id=? AND scope=?').get(jobId, scope);
+    if (!row || !row.payload || row.worker !== mac(['credential', expectedWorkerHash]) ||
+        row.machine !== mac(['machine', expectedWorker])) return null;
+    const task = open(row.id + '/task', row.payload);
+    if (taskDigest(task) !== row.task_digest) return null;
+    const session = db.prepare('SELECT * FROM station_checkout_sessions WHERE id=? AND scope=?').get(task.sessionId,scope);
+    if (!session || session.worker !== row.worker || session.machine !== row.machine) return null;
+    const latest = db.prepare(`SELECT j.id FROM station_checkout_actions a JOIN station_web_jobs j ON a.job_id=j.id
+      WHERE a.session=? ORDER BY j.created DESC,j.rowid DESC LIMIT 1`).get(task.sessionId);
+    if (latest?.id !== row.id) return null;
+    if (channelId != null) {
+      const lock = db.prepare('SELECT * FROM station_checkout_phone_locks WHERE session=?').get(task.sessionId);
+      if (!hashPattern.test(channelId) || !lock || lock.scope !== scope ||
+          lock.channel !== mac(['phone-channel', channelId]) || lock.expires <= now()) return null;
+    }
+    const opening = db.prepare(`SELECT j.id,j.payload FROM station_checkout_actions a JOIN station_web_jobs j ON a.job_id=j.id
+      WHERE a.session=? ORDER BY j.created,j.rowid LIMIT 1`).get(task.sessionId);
+    if (!opening?.payload) return null;
+    const first = open(opening.id + '/task',opening.payload);
+    if (first.operation !== 'open' || !protocol.normalizeProfileBinding?.(first.profileBinding)) return null;
+    return {job:snapshot(row,true),sessionId:task.sessionId,profileBinding:first.profileBinding,
+      worker:{...expectedWorker},taskOperation:task.operation,manualOnly:!!session.manual_only};
+  }
+  function phoneAcquire(binding, jobId, expectedWorkerHash, expectedWorker, channelId, expiresAt) {
+    if (!hashPattern.test(channelId ?? '') || !Number.isSafeInteger(expiresAt)) return null;
+    return transaction(() => {
+      const at = now(); expire(at);
+      if (expiresAt <= at || expiresAt > at + 600000) return null;
+      const context = phoneRecord(binding,jobId,expectedWorkerHash,expectedWorker);
+      if (!context || !['completed','needs_user'].includes(context.job.status) ||
+          !['ready','needs_user','ready_for_payment','user_control'].includes(context.job.result?.state)) return null;
+      if (db.prepare(`SELECT 1 AS busy FROM station_checkout_actions a JOIN station_web_jobs j ON a.job_id=j.id
+        WHERE a.session=? AND j.state IN ('queued','claimed') LIMIT 1`).get(context.sessionId)) return null;
+      const scope = mac(['scope',binding]);
+      const prior = db.prepare('SELECT * FROM station_checkout_phone_locks WHERE session=?').get(context.sessionId);
+      if (prior && (prior.scope !== scope || prior.channel !== mac(['phone-channel',channelId]) && prior.expires > at)) return null;
+      db.prepare('INSERT INTO station_checkout_phone_locks VALUES(?,?,?,?) ON CONFLICT(session) DO UPDATE SET scope=excluded.scope,channel=excluded.channel,expires=excluded.expires')
+        .run(context.sessionId,scope,mac(['phone-channel',channelId]),expiresAt);
+      // Keep only a scoped continuation pointer. The locator's in-memory
+      // browser authority may expire while the owner still needs the receipt.
+      // No frame, key input, cookie or private-channel credential is stored.
+      db.prepare('INSERT OR IGNORE INTO station_checkout_phone_continuations VALUES(?,?,?,?)')
+        .run(jobId,scope,context.sessionId,jobId);
+      return context;
+    });
+  }
+  function phoneRead(binding, jobId, expectedWorkerHash, expectedWorker, channelId) {
+    return transaction(() => {expire(now());return phoneRecord(binding,jobId,expectedWorkerHash,expectedWorker,channelId);});
+  }
+  function phoneRelease(binding,jobId,expectedWorkerHash,expectedWorker,channelId) {
+    return transaction(() => {
+      expire(now());
+      const context = phoneRecord(binding,jobId,expectedWorkerHash,expectedWorker,channelId);
+      if (!context || context.manualOnly || context.job.status !== 'completed' ||
+          !['resume','snapshot'].includes(context.taskOperation) ||
+          !['ready','ready_for_payment'].includes(context.job.result?.state)) return false;
+      db.prepare('DELETE FROM station_checkout_phone_locks WHERE session=? AND channel=?')
+        .run(context.sessionId,mac(['phone-channel',channelId]));
+      return true;
     });
   }
   transaction(() => expire(now()));
   const cleanup = setInterval(() => { try { transaction(() => expire(now())); } catch { fault = true; } }, 60000);
   cleanup.unref();
-  return {ready, health, heartbeat, claim, enqueue, complete, status, close() {
+  return {ready, health, heartbeat, claim, enqueue, complete, status,
+    ...(queueKind === 'checkout' ? {phoneAcquire,phoneRead,phoneRelease} : {}), close() {
     if (closed) return;
     closed = true; clearInterval(cleanup); observations.clear();
     try { db.close(); } finally { secret.fill(0); }

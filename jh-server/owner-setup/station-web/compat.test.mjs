@@ -4,7 +4,7 @@ import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createStationPeerCompat, STATION_PEER_MARKER} from './compat.mjs';
+import {createStationPeerCompat, STATION_PEER_MARKER, STATION_CHECKOUT_MARKER} from './compat.mjs';
 import {createStationBridge} from './bridge.mjs';
 import {openStationQueue} from './queue.mjs';
 
@@ -147,4 +147,23 @@ test('service exceptions are bounded and contain no internal credentials or erro
   const result = await invoke(args({operation: 'health'}), {_meta: {'openai/session': 'synthetic-chat'}});
   assert.equal(status(result), 'service_unavailable');
   assert.ok(!JSON.stringify(result).includes('must_not_leak'));
+});
+
+test('phone compatibility carries only a locator request and preserves the original owner/host binding',async()=>{
+  const session=()=>({verified:'synthetic'}),metadata={'openai/session':'phone-original-chat'},calls=[];
+  const invoke=createStationPeerCompat({service:()=>({checkout:{phone(input,providedSession,providedMeta){
+    calls.push({input,providedSession,providedMeta});return {status:'synthetic_phone'};
+  }}}),session});
+  const phoneArgs=request=>({...args({operation:'health'}),question:'Connect this task on my phone.\n'+STATION_CHECKOUT_MARKER+
+    JSON.stringify({operation:'phone',request})});
+  for(const request of [{operation:'open',jobId:randomUUID()},{operation:'status',channelId:'a'.repeat(64)}])
+    assert.equal(status(await invoke(phoneArgs(request),{_meta:metadata})),'synthetic_phone');
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(call=>call.providedSession===session&&call.providedMeta===metadata));
+  for(const request of [{operation:'open',jobId:randomUUID(),sessionId:randomUUID()},
+    {operation:'status',channelId:'a'.repeat(64),cookie:'secret'},
+    {operation:'input',channelId:'a'.repeat(64),text:'secret'},
+    {operation:'open',jobId:'bad'}])
+    assert.equal(status(await invoke(phoneArgs(request),{_meta:metadata})),'invalid_station_compat_request');
+  assert.equal(calls.length,2,'private input and invented bindings never reach the phone service');
 });

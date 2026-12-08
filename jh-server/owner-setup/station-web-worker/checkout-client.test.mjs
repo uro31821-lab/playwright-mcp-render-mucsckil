@@ -162,6 +162,34 @@ test('client uses the existing worker credential with a private headed checkout 
   await client.close(); assert.equal(closes, 1);
 });
 
+test('phone handling reuses only an existing checkout browser and bypasses its durable job outbox', async t => {
+  const f = fixture(t), stop = new AbortController(), secret = 'SYNTHETIC_PRIVATE_PHONE_INPUT';
+  const command = {protocol: 1, commandId: randomUUID(), channelId: 'a'.repeat(64), sessionId: f.task.sessionId,
+    revision: 1, profileBinding: {reviewRevision: 'synthetic-v1', profileDigest: 'b'.repeat(64)}, mode: 'authentication',
+    expiresAt: f.now + 20000, channelExpiresAt: f.now + 60000,
+    action: {kind: 'text', frameId: 'c'.repeat(64), text: secret}};
+  const frame = {status: 'frame', frame: {frameId: 'd'.repeat(64), mimeType: 'image/jpeg', data: '/9j/2Q==',
+    width: 640, height: 480, capturedAt: f.now}};
+  let factories = 0, humanCalls = 0, closed = 0;
+  const client = createCheckoutClient({settings: f.settings, token: f.token, chromium: {},
+    post: async body => body.operation === 'claim' ? f.job : ack(body),
+    browserFactory: () => {
+      factories++;
+      return {execute: async () => f.output, human: async (value, options) => {
+        humanCalls++; assert.equal(value, command); assert.equal(options.signal, stop.signal); return frame;
+      }, close: async () => {closed++;}};
+    }});
+  t.after(() => client.close());
+  assert.deepEqual(await client.human(command, {signal: stop.signal}), {status: 'unavailable', reason: 'phone_unavailable'});
+  assert.equal(factories, 0); assert.equal(humanCalls, 0);
+  await client.poll({clock: () => f.now}); assert.equal(factories, 1);
+  assert.equal(await client.human(command, {signal: stop.signal}), frame);
+  assert.deepEqual(f.outbox.list(), []); assert.equal(humanCalls, 1); assert.equal(factories, 1);
+  await client.close(); await client.close(); assert.equal(closed, 1);
+  assert.deepEqual(await client.human(command), {status: 'unavailable', reason: 'phone_unavailable'});
+  assert.equal(humanCalls, 1);
+});
+
 test('client advertises and executes the same revalidated profile snapshot despite caller or transport mutation', async t => {
   const f = fixture(t), profiles = [{...syntheticProfile(), id: f.task.merchantId}];
   const verified = structuredClone(profiles), expected = checkoutCapabilitiesFromProfiles(verified), heartbeats = [];
@@ -362,6 +390,67 @@ test('checkout authentication rejection at dual startup prevents both queue clai
   });
   await assert.rejects(main('--once', f.file), /server_unauthorized/);
   assert.equal(claims, 0);
+});
+
+test('actual watch starts phone polling after both heartbeats and legacy phone rejection leaves both queues available', {timeout: 10000}, async t => {
+  for (const status of [401, 404]) {
+    const f = mainFixture(t), stop = new AbortController(), seen = []; let phonePolls = 0;
+    t.mock.method(loadPlaywright(f.settings), 'launchPersistentContext', async () => assert.fail('idle phone polling must not launch a browser'));
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      const path = new URL(url).pathname, body = JSON.parse(options.body); seen.push({path, body});
+      assert.equal(options.headers.Authorization, 'Bearer ' + f.token);
+      if (path === '/station/phone/worker') {
+        assert.equal(body.operation, 'poll'); assert.equal(body.protocol, 1); assert.equal(body.worker.adapter, ADAPTER);
+        assert.equal(Object.hasOwn(body, 'capabilities'), false);
+        assert.deepEqual(seen.slice(0, 2).map(item => [item.path, item.body.operation]),
+          [['/station/web/worker', 'heartbeat'], ['/station/checkout/worker', 'heartbeat']]);
+        phonePolls++; return new Response('PRIVATE_LEGACY_SERVER_DETAIL', {status});
+      }
+      if (body.operation === 'heartbeat') return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
+      assert.equal(body.operation, 'claim');
+      if (path === '/station/web/worker') stop.abort();
+      return jsonResponse({status: 'idle'});
+    });
+    assert.deepEqual(await main('--watch', f.file, {signal: stop.signal}), {status: 'stopped'});
+    assert.equal(phonePolls, 1);
+    assert.deepEqual(seen.filter(item => item.body.operation === 'claim').map(item => item.path),
+      ['/station/checkout/worker', '/station/web/worker']);
+    const health = JSON.parse(readFileSync(join(f.settings.dir, 'receiver-health.local'), 'utf8'));
+    assert.equal(health.phase, 'stopping'); assert.equal(health.reason, null);
+    assert.equal(existsSync(join(f.state, 'station-checkout', 'browser')), false);
+  }
+});
+
+test('actual watch declines a phone command before a checkout context exists without logging or storing its input', {timeout: 10000}, async t => {
+  const f = mainFixture(t), stop = new AbortController(), completed = Promise.withResolvers(), logs = [];
+  const secret = 'SYNTHETIC_PRIVATE_PHONE_INPUT', now = Date.now(), id = randomUUID(); let receipt, polls = 0;
+  t.mock.method(console, 'log', value => logs.push(value));
+  t.mock.method(loadPlaywright(f.settings), 'launchPersistentContext', async () => assert.fail('phone command must not launch a checkout context'));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname, body = JSON.parse(options.body);
+    if (path === '/station/phone/worker') {
+      if (body.operation === 'poll') {
+        polls++;
+        return jsonResponse({status: 'command', command: {protocol: 1, commandId: id, channelId: 'a'.repeat(64),
+          sessionId: randomUUID(), revision: 1, profileBinding: {reviewRevision: 'synthetic-v1', profileDigest: 'b'.repeat(64)},
+          mode: 'authentication', expiresAt: now + 20000, channelExpiresAt: now + 60000,
+          action: {kind: 'text', frameId: 'c'.repeat(64), text: secret}}});
+      }
+      assert.equal(body.operation, 'complete'); receipt = body; completed.resolve();
+      return jsonResponse({status: 'accepted', commandId: body.commandId});
+    }
+    if (body.operation === 'heartbeat') return jsonResponse({status: 'ready', worker: body.worker, lastSeenAt: Date.now()});
+    assert.equal(body.operation, 'claim');
+    if (path === '/station/web/worker') {await completed.promise; stop.abort();}
+    return jsonResponse({status: 'idle'});
+  });
+  assert.deepEqual(await main('--watch', f.file, {signal: stop.signal}), {status: 'stopped'});
+  assert.equal(polls, 1); assert.equal(receipt.commandId, id);
+  assert.deepEqual(receipt.result, {status: 'unavailable', reason: 'phone_unavailable'});
+  assert.equal(JSON.stringify(logs).includes(secret), false);
+  assert.equal(readFileSync(join(f.settings.dir, 'receiver-health.local'), 'utf8').includes(secret), false);
+  for (const dir of [f.settings.dir, join(f.state, 'station-checkout')])
+    assert.deepEqual(readdirSync(join(dir, 'outbox')), []);
 });
 
 test('actual setup keeps its existing public verification path and never initializes checkout', {timeout: 10000}, async t => {

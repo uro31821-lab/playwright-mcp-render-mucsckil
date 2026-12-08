@@ -72,7 +72,16 @@ jobs:
       - name: Verify Station queues, checkout preparation, authenticated return and PC receiver
         env:
           CI: 'true'
+          JH_STATION_PHONE_DIAGNOSTICS_DIR: ${{ runner.temp }}/jh-station-phone-diagnostics
         run: node --test --test-concurrency=1 jh-server/owner-setup/station-web/*.test.mjs jh-server/owner-setup/station-checkout/*.test.mjs jh-server/owner-setup/station-web-worker/*.test.mjs
+      - name: Preserve synthetic phone frame failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: station-phone-synthetic-frame-diagnostics
+          path: ${{ runner.temp }}/jh-station-phone-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Verify private NotebookLM intake, worker and existing owner authorization
         env:
           CI: 'true'

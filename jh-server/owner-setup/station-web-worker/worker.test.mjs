@@ -11,6 +11,7 @@ import {acquireLock,credential,digest,localSettings,openOutbox,privateDirectory,
 import {recoverOutbox,runOne,safeReason,transport,validatedClaim,watch,watchReceiver} from './worker.mjs';
 import {openReceiverHealth,HEARTBEAT_INTERVAL_MS} from './receiver-health.mjs';
 import {taskDigest} from '../station-web/contract.mjs';
+import {createPhoneClient} from './phone-client.mjs';
 
 function fixture(t) {
   const state=mkdtempSync(join(tmpdir(),'jh-station-web-'));
@@ -299,6 +300,38 @@ test('permanent heartbeat rejection cancels the active task and preserves its un
     }});
     assert.equal(executions,1);assert.equal(f.outbox.list().length,0);
   });
+
+test('phone input runs beside receiver heartbeats and shutdown waits for its aborted cleanup', {timeout:5000}, async t=>{
+  const f=fixture(t),health=openReceiverHealth(f.settings.dir,{clock:()=>f.now}),waits=manualDelay();
+  const entered=Promise.withResolvers(),aborted=Promise.withResolvers(),finish=Promise.withResolvers(),task=Promise.withResolvers();
+  const stop=new AbortController(),beats=[];let phonePolls=0,phoneInputs=0,completions=0,claims=0,finished=false;
+  t.after(()=>{stop.abort();finish.resolve();task.resolve({status:'idle'});});
+  const phoneClient=createPhoneClient({worker:{...f.settings.worker,adapter:'playwright-assisted-checkout-v1'},clock:()=>f.now,
+    post:async body=>{
+      if(body.operation==='complete'){completions++;return {status:'accepted',commandId:body.commandId};}
+      phonePolls++;
+      return {status:'command',command:{protocol:1,commandId:randomUUID(),channelId:'a'.repeat(64),
+        sessionId:randomUUID(),revision:1,profileBinding:{reviewRevision:'synthetic-v1',profileDigest:'b'.repeat(64)},
+        mode:'authentication',expiresAt:f.now+20000,channelExpiresAt:f.now+60000,
+        action:{kind:'text',frameId:'c'.repeat(64),text:'SYNTHETIC_PRIVATE_PHONE_INPUT'}}};
+    },human:async(_command,{signal})=>{
+      phoneInputs++;entered.resolve();
+      signal.addEventListener('abort',()=>aborted.resolve(),{once:true});
+      await finish.promise;finished=true;return {status:'unavailable',reason:'phone_cancelled'};
+    }});
+  const result=watchReceiver({settings:f.settings,health,signal:stop.signal,once:true,heartbeatDelay:waits.delay,phoneClient,
+    post:async body=>{beats.push(body);return {status:'ready',worker:f.settings.worker};},
+    poll:async options=>{claims++;options.onPhase('working');return task.promise;}});
+  await entered.promise;(await waits.next()).release();await waits.next();
+  assert.equal(beats.length,2);assert.equal(beats[1].health.phase,'working');
+  assert.equal(claims,1);assert.equal(phonePolls,1);assert.equal(phoneInputs,1);
+  let settled=false;result.then(()=>{settled=true;});task.resolve({status:'idle'});
+  await aborted.promise;assert.equal(settled,false);assert.equal(finished,false);
+  finish.resolve();assert.deepEqual(await result,{status:'idle'});
+  assert.equal(finished,true);assert.equal(completions,0);
+  assert.equal(JSON.stringify(beats).includes('SYNTHETIC_PRIVATE_PHONE_INPUT'),false);
+  assert.equal(health.snapshot().phase,'stopping');
+});
 
 test('cancellation received with a claim records uncertainty before any browser execution',async t=>{
   const f=fixture(t),controller=new AbortController();let executions=0;
