@@ -44,6 +44,7 @@ table { border-collapse: collapse; width: 100%; font-size: 1rem; }
 th, td { border-bottom: 1px solid var(--jh-line); text-align: left; padding: 12px 8px; vertical-align: top; }
 th { font-weight: 650; }
 td:nth-child(2), th:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+td:nth-child(2) { white-space: nowrap; overflow-wrap: normal; }
 a { color: var(--jh-accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 ul { margin: 6px 0; padding-left: 1.25rem; }
 .jh-notes { color: var(--jh-muted); }

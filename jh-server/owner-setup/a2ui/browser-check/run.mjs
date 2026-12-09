@@ -42,9 +42,44 @@ async function layout(page, width) {
   const dimensions = await widget(page).locator('#jh-a2ui-root').evaluate(root => {
     const bounds = root.getBoundingClientRect();
     const table = root.querySelector('table'), wrap = root.querySelector('.jh-table-wrap');
+    const wrapperBounds = wrap?.getBoundingClientRect();
+    const numericCells = [...(table?.querySelectorAll('tbody tr') || [])].map(row => row.cells[1])
+      .filter(cell => cell && /^[+\-]?\d[\d,.]*(?:원|일|%)$/.test(cell.textContent.replace(/\s+/g, '')))
+      .map(cell => {
+        const cellBounds = cell.getBoundingClientRect();
+        const visibleLeft = Math.max(0, bounds.left, wrapperBounds.left, cellBounds.left);
+        const visibleRight = Math.min(document.documentElement.clientWidth, bounds.right, wrapperBounds.right, cellBounds.right);
+        const lineTops = [], characters = [];
+        let invisibleCharacters = 0, clippedCharacters = 0;
+        const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          let offset = 0;
+          for (const character of node.data) {
+            const next = offset + character.length;
+            if (/\S/u.test(character)) {
+              const range = document.createRange();
+              range.setStart(node, offset); range.setEnd(node, next);
+              const rectangles = [...range.getClientRects()].filter(rect => rect.width > 0.1 && rect.height > 0.1);
+              if (rectangles.length === 0) invisibleCharacters++;
+              for (const rect of rectangles) {
+                if (!lineTops.some(top => Math.abs(top - rect.top) <= 1)) lineTops.push(rect.top);
+                if (rect.left < visibleLeft - 1 || rect.right > visibleRight + 1 ||
+                    rect.top < cellBounds.top - 1 || rect.bottom > cellBounds.bottom + 1) clippedCharacters++;
+              }
+              characters.push(character);
+            }
+            offset = next;
+          }
+        }
+        return {text: cell.textContent.trim(), measuredCharacters: characters.join(''),
+          renderedLineCount: lineTops.length, invisibleCharacters, clippedCharacters,
+          clientWidth: cell.clientWidth, scrollWidth: cell.scrollWidth};
+      });
     return {rootWidth: bounds.width, documentWidth: document.documentElement.clientWidth,
       documentScrollWidth: document.documentElement.scrollWidth,
       tableWidth: table?.getBoundingClientRect().width, tableWrapWidth: wrap?.clientWidth,
+      numericCells,
       buttons: [...root.querySelectorAll('button')].map(button => {
         const rect = button.getBoundingClientRect();
         return {width: rect.width, height: rect.height, left: rect.left, right: rect.right,
@@ -54,6 +89,14 @@ async function layout(page, width) {
   assert.equal(dimensions.documentWidth, width);
   assert(dimensions.documentScrollWidth <= width + 1, 'Widget must not overflow the viewport horizontally');
   assert(dimensions.tableWidth <= dimensions.tableWrapWidth + 1, 'Table must fit its visible container');
+  assert(dimensions.numericCells.length >= 2, 'The fixture must expose real numeric cells to measure');
+  for (const cell of dimensions.numericCells) {
+    assert.equal(cell.measuredCharacters, cell.text.replace(/\s+/g, ''), 'Measure the complete number and its unit');
+    assert.equal(cell.renderedLineCount, 1, cell.text + ': number and unit must occupy one rendered line');
+    assert.equal(cell.invisibleCharacters, 0, cell.text + ': no number or unit character may disappear');
+    assert.equal(cell.clippedCharacters, 0, cell.text + ': every character must remain inside its visible cell');
+    assert(cell.scrollWidth <= cell.clientWidth + 1, cell.text + ': numeric content must fit without clipping or scrolling');
+  }
   assert.equal(dimensions.buttons.length, 3);
   for (const button of dimensions.buttons) {
     assert(button.width >= 48 && button.height >= 48, 'Every period button needs a 48px target');
