@@ -42,7 +42,8 @@ function scope(row, input, required = false) {
 }
 function confirmed(row) {
   if ((own(row, 'confirmed') && row.confirmed !== true) ||
-      (own(row, 'complete') && row.complete !== true) || row.superseded === true) {
+      (own(row, 'complete') && row.complete !== true) || row.superseded === true ||
+      ['partial', 'hypothetical', 'corrected'].some(key => own(row, key) && row[key] !== false)) {
     fail('A2UI_REVENUE_ACTUAL_REQUIRED');
   }
 }

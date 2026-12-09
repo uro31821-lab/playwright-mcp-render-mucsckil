@@ -20,16 +20,7 @@ function pick(source, keys) {
   return result;
 }
 
-// These existing source markers must not disappear during projection and turn
-// an explicitly partial, hypothetical or unresolved corrected value into actuals.
-function observedActual(source) {
-  for (const key of ['partial', 'hypothetical', 'corrected']) {
-    if (own(source, key) && source[key] !== false) fail('A2UI_REVENUE_ACTUAL_REQUIRED');
-  }
-}
-
 function projectCalendar(calendar) {
-  observedActual(calendar);
   const result = pick(calendar, ['mode', 'kind', 'month', 'date', 'through', 'cumulativeRevenue',
     'sourceRef', 'clinicRef', 'basisRef', 'currency', 'confirmed', 'complete', 'superseded']);
   result.closures = calendar.closures.map(scalar);
@@ -46,7 +37,6 @@ function projectCalendar(calendar) {
     result.priorYearLookup = pick(prior, ['status', 'clinicRef', 'basisRef', 'currency']);
     if (prior.status === 'read') {
       result.priorYearLookup.records = prior.records.map(record => {
-        observedActual(record);
         return pick(record, ['month', 'clinicRef', 'basisRef', 'currency', 'kind', 'amount', 'sourceRef',
           'confirmed', 'complete', 'superseded']);
       });
@@ -74,6 +64,8 @@ export function buildRevenueRequestFromCalendar(calendar, options = {}) {
   if (typeof bindingKey !== 'string' || !/^[a-f0-9]{64}$/.test(bindingKey)) {
     fail('A2UI_REVENUE_BINDING_REQUIRED');
   }
+  // Validate confirmation/uncertainty flags before dropping non-display fields,
+  // using the same checks as canonical requests. Projection cannot promote them.
   validateRevenueCalendarSource(calendar);
   const projected = projectCalendar(calendar);
   const month = projected.date.slice(0, 7);

@@ -77,6 +77,9 @@ for (const enabled of [false, true]) {
       assert.equal(receipt.chatMetadataChecked, enabled);
       assert.equal(receipt.structuredResult, enabled);
       assert.equal(receipt.calendarSourceResult, enabled);
+      assert.equal(receipt.outputSchemaCatalogues, enabled ? 2 : 0);
+      assert.equal(receipt.ownerOutputValidation, enabled);
+      assert.equal(receipt.structuredErrorResult, enabled);
       assert.equal(receipt.externalFetchAttempts, 0);
       assert.equal(receipt.phoneJobs, 0);
       assert.equal(receipt.production, false);
