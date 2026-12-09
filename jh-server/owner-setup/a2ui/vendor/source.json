@@ -1,0 +1,16 @@
+{
+  "schema": "jh.a2ui.vendor-source.v1",
+  "kind": "existing_first_party_code",
+  "name": "JH 매출비서 계산기",
+  "release": 466,
+  "sourcePath": "scripts/projects/jh-maechul-biseo/scripts/revenue.mjs",
+  "sourceCommit": "403179b1b29e9a657d7e80e6c310224825f9f4d9",
+  "sha256": "7970fff6fe121632af648a4a94d835d23b80d59ed7a2ced99bbfc13d63a676b6",
+  "sizeBytes": 65350,
+  "copiedWithoutModification": true,
+  "dependenciesAdded": [],
+  "exportsUsed": [
+    "chatMonthCalendar",
+    "comparePriorYear"
+  ]
+}

@@ -1,0 +1,55 @@
+name: JH A2UI Revenue Pilot
+
+on:
+  pull_request:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'jh-server/owner-setup/a2ui/**'
+      - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
+      - '.github/workflows/jh-a2ui-revenue.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  revenue-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Install existing pinned dependencies
+        run: |
+          npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
+          npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
+      - name: Verify aggregate calculations, MCP resource and fallback
+        run: node --test jh-server/owner-setup/a2ui/*.test.mjs
+
+  browser-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+      - name: Install the existing locked browser test dependency
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install the matching Chromium test runtime
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Verify synthetic HTTP host and iframe interaction
+        run: node jh-server/owner-setup/a2ui/browser-check/run.mjs --output artifacts/jh-a2ui-browser
+      - name: Preserve synthetic screenshots and verification receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jh-a2ui-browser-${{ github.event.pull_request.head.sha }}
+          path: artifacts/jh-a2ui-browser/
+          if-no-files-found: error
+          retention-days: 14
