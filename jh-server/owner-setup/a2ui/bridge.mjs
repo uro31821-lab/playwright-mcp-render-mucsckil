@@ -1,0 +1,123 @@
+/** Read-only A2UI pilot. No job queues, device controls, storage or network IO. */
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {buildRevenueModel} from './revenue-model.mjs';
+import {buildRevenueSurface} from './surface.mjs';
+
+export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.0.html';
+export const RESOURCE_MIME = 'text/html;profile=mcp-app';
+export const TOOL_NAME = 'jh_a2ui_revenue';
+export const PILOT_FLAG = 'JH_A2UI_REVENUE_PILOT';
+const hash = value => createHash('sha256').update(value).digest('hex');
+const line = (value, max = 512) => typeof value === 'string' && value.length > 0 &&
+  value.length <= max && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
+const money = value => new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0}).format(value);
+
+export function a2uiPilotEnabled(env = process.env) {
+  const flag = env[PILOT_FLAG];
+  if (flag === undefined || flag === '' || flag === '0') return false;
+  if (flag !== '1') throw new Error('A2UI_PILOT_FLAG_INVALID');
+  return true;
+}
+
+/** The resource contains only code. Private aggregates arrive through the tool result. */
+export function getRevenueWidgetHtml() {
+  let html = readFileSync(new URL('./widget.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('./widget.css', import.meta.url), 'utf8');
+  const js = readFileSync(new URL('./renderer.js', import.meta.url), 'utf8');
+  for (const [marker, value] of [
+    ['<!-- JH_A2UI_STYLE -->', '<style>' + css.replace(/<\/style/gi, '<\\/style') + '</style>'],
+    ['<!-- JH_A2UI_SCRIPT -->', '<script type="module">' + js.replace(/<\/script/gi, '<\\/script') + '</script>']
+  ]) {
+    if (html.split(marker).length !== 2) throw new Error('A2UI_WIDGET_BUILD_ANCHOR');
+    html = html.replace(marker, () => value);
+  }
+  return html;
+}
+
+export function revenueText(model) {
+  const period = model.periods.find(row => row.id === model.selectedPeriod);
+  const lines = ['🏴‍☠️ 매출비서 · ' + period.label, '기준일 ' + model.asOf + ' · 자료 마감 ' + period.through];
+  for (const metric of period.metrics) {
+    const value = metric.value == null ? '자료 없음' : metric.unit === 'percent' ?
+      new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2, signDisplay: 'exceptZero'}).format(metric.value) + '%' :
+      money(metric.value) + (metric.unit === 'days' ? '일' : '원');
+    lines.push(metric.label + ': ' + value + (metric.kind === 'estimate' ? ' (추정)' : ''));
+  }
+  if (period.comparison?.label) lines.push(period.comparison.label);
+  lines.push(...period.notes);
+  if (period.sources.length) lines.push('원본: ' + period.sources.map(source => source.ref).join(' · '));
+  lines.push('기간 선택: ' + model.periods.map((row, index) => (index + 1) + '. ' + row.label +
+    (row.id === model.selectedPeriod ? ' (현재 선택)' : '')).join(' / '));
+  lines.push('화면이 열리지 않으면 위 번호로 같은 자료의 기간을 선택해 주세요.');
+  return lines.join('\n');
+}
+
+function binding(claims, meta) {
+  if (!claims || !/^[a-f0-9]{64}$/.test(claims.owner ?? '') || !line(claims.aud) ||
+      !line(claims.client) || !line(claims.notebookGrant, 128) ||
+      ![claims.aud, claims.aud + '/mcp', claims.aud + '/mcp?catalog=103'].includes(claims.resource))
+    return {error: 'owner_authorization_required'};
+  if (!line(meta?.['openai/session']) ||
+      (meta['openai/subject'] != null && !line(meta['openai/subject']))) return {error: 'chat_session_required'};
+  return {digest: hash(JSON.stringify([claims.owner, claims.client, claims.resource,
+    claims.notebookGrant, meta['openai/session'], meta['openai/subject'] ?? null]))};
+}
+
+const failure = (code, message) => ({isError: true,
+  content: [{type: 'text', text: message}],
+  structuredContent: {status: code, readOnly: true, writesState: false, dispatchesTools: false}});
+
+export function createRevenueToolHandler({session}) {
+  return (args, extra = {}) => {
+    const owner = binding(session(), extra._meta);
+    if (owner.error) return failure(owner.error, owner.error === 'chat_session_required' ?
+      '현재 대화 연결을 확인한 뒤 같은 매출 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
+    try {
+      if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'request') ||
+          Buffer.byteLength(JSON.stringify(args.request), 'utf8') > 96 * 1024)
+        return failure('invalid_revenue_request', '이번 대화의 월별 매출 집계와 선택 기간을 확인해 주세요.');
+      const model = buildRevenueModel(args.request);
+      // No raw identity, credential or conversation identifier is returned to the iframe.
+      const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
+      return {content: [{type: 'text', text: revenueText(model)}],
+        structuredContent: {model, a2ui: [buildRevenueSurface(model)], contextBinding,
+          status: 'ready', readOnly: true, writesState: false, dispatchesTools: false,
+          provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.0',
+            protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}},
+        _meta: {'openai/widgetAccessible': false}};
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^[A-Z0-9_]{3,80}$/.test(error.code) ?
+        error.code : 'invalid_revenue_request';
+      return failure(code, '매출 자료의 날짜·집계 기준·진료일 또는 선택 기간을 확인해 주세요. 확인되지 않은 값을 채우지 않았습니다.');
+    }
+  };
+}
+
+/** Called by the existing owner-authenticated MCP composition, only when explicitly enabled. */
+export function registerA2uiTools({z, register, server, session, env = process.env}) {
+  if (!a2uiPilotEnabled(env)) return false;
+  server.registerResource('jh-a2ui-revenue', RESOURCE_URI, {
+    title: '매출비서 기간 선택 화면', description: '선택한 기간의 확인된 매출과 추정치를 보여주는 읽기 전용 화면',
+    mimeType: RESOURCE_MIME
+  }, async () => ({contents: [{uri: RESOURCE_URI, mimeType: RESOURCE_MIME, text: getRevenueWidgetHtml(),
+    _meta: {ui: {prefersBorder: true, csp: {connectDomains: [], resourceDomains: []}},
+      'openai/widgetDescription': '매출비서의 같은 원자료를 기간 버튼, 큰 숫자, 표와 그래프로 확인합니다.',
+      'openai/widgetPrefersBorder': true,
+      'openai/widgetCSP': {connect_domains: [], resource_domains: []}}}]}));
+  register(TOOL_NAME, {
+    title: '매출비서 A2UI 기간 선택 화면',
+    description: '현재 대화에서 확인한 병원 단위 월별 집계로 읽기 전용 화면과 문자 대안을 만듭니다. ' +
+      'request에 taskId, sourceRevision, asOf(한국 날짜), clinicRef, basisRef, selectedPeriod(YYYY-MM), periods(최대 12개)를 넣습니다. ' +
+      '당월은 kind=current와 기존 매출비서 calendar 입력(전일까지의 누계, 확인된 진료일)을, 이전 마감월은 kind=closed와 month, amount, actualWorkdays, sourceRef를 사용합니다. ' +
+      '전년 원문이 없으면 추측하지 않습니다. 환자별 정보는 전달하지 않습니다. 화면의 기간 선택은 같은 자료의 표시만 바꾸며 장부·예약·결제·기기 상태를 변경하지 않습니다.',
+    inputSchema: {request: z.object({taskId: z.string().min(1).max(128), sourceRevision: z.string().min(1).max(128),
+      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), clinicRef: z.string().min(1).max(192),
+      basisRef: z.string().min(1).max(192), selectedPeriod: z.string().regex(/^\d{4}-\d{2}$/),
+      periods: z.array(z.unknown()).min(1).max(12)}).strict()},
+    annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
+    _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
+      'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
+  }, createRevenueToolHandler({session}));
+  return true;
+}

@@ -1,0 +1,378 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:jh:a2ui:revenue:0.1.0",
+  "protocolVersion": "1.0",
+  "catalogId": "urn:jh:a2ui:revenue:0.1.0",
+  "title": "JH 읽기 전용 매출 catalog 0.1.0",
+  "description": "A2UI v1.0의 JH 자체 catalog. 기본 catalog 전체 또는 임의 A2UI 입력 지원을 선언하지 않습니다.",
+  "instructions": "여기에 등록된 컴포넌트만 사용합니다. @path 외 동적 함수와 외부 실행은 지원하지 않습니다. 기간 선택은 같은 taskId, sourceRevision의 사전 계산 결과에만 적용합니다.",
+  "metadata": {
+    "extensions": {
+      "jh_rendererVersion": "0.1.0",
+      "jh_readOnly": true
+    }
+  },
+  "components": {
+    "Column": {
+      "type": "object",
+      "description": "세로 배치",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "description": "좁은 화면에서는 줄 바꿈하는 가로 배치",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "description": "내용 카드",
+      "properties": {
+        "component": {
+          "const": "Card"
+        },
+        "child": {
+          "$ref": "#/$defs/ComponentId"
+        }
+      },
+      "required": [
+        "component",
+        "child"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "description": "HTML과 Markdown을 실행하지 않는 일반 텍스트",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4000
+            },
+            {
+              "$ref": "#/$defs/DataBinding"
+            }
+          ]
+        },
+        "variant": {
+          "enum": [
+            "heading",
+            "subheading",
+            "body",
+            "caption"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Button": {
+      "type": "object",
+      "description": "같은 업무와 원본 버전 안의 기간 선택",
+      "properties": {
+        "component": {
+          "const": "Button"
+        },
+        "child": {
+          "$ref": "#/$defs/ComponentId"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "const": "select_period"
+                },
+                "context": {
+                  "type": "object",
+                  "properties": {
+                    "taskId": {
+                      "type": "string"
+                    },
+                    "sourceRevision": {
+                      "type": "string"
+                    },
+                    "periodId": {
+                      "type": "string",
+                      "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+                    }
+                  },
+                  "required": [
+                    "taskId",
+                    "sourceRevision",
+                    "periodId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "name",
+                "context"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "child",
+        "action"
+      ]
+    },
+    "RevenueMetrics": {
+      "type": "object",
+      "description": "핵심 실적 카드",
+      "properties": {
+        "component": {
+          "const": "RevenueMetrics"
+        },
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/metrics"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "metrics"
+      ]
+    },
+    "RevenueComparison": {
+      "type": "object",
+      "description": "전년 비교와 확인 상태",
+      "properties": {
+        "component": {
+          "const": "RevenueComparison"
+        },
+        "comparison": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/comparison"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "comparison"
+      ]
+    },
+    "RevenueChart": {
+      "type": "object",
+      "description": "원 단위 막대그래프, 수치 및 추정 표시",
+      "properties": {
+        "component": {
+          "const": "RevenueChart"
+        },
+        "period": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "period"
+      ]
+    },
+    "RevenueTable": {
+      "type": "object",
+      "description": "정확한 수치와 단위 표",
+      "properties": {
+        "component": {
+          "const": "RevenueTable"
+        },
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/metrics"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "metrics"
+      ]
+    },
+    "SourceLinks": {
+      "type": "object",
+      "description": "HTTPS 원본 링크 또는 일반 참조",
+      "properties": {
+        "component": {
+          "const": "SourceLinks"
+        },
+        "links": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/sources"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "links"
+      ]
+    },
+    "Notes": {
+      "type": "object",
+      "description": "해당 기간의 계산 기준과 자료 한계",
+      "properties": {
+        "component": {
+          "const": "Notes"
+        },
+        "notes": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/notes"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "notes"
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Row"
+        },
+        {
+          "$ref": "#/components/Card"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/Button"
+        },
+        {
+          "$ref": "#/components/RevenueMetrics"
+        },
+        {
+          "$ref": "#/components/RevenueComparison"
+        },
+        {
+          "$ref": "#/components/RevenueChart"
+        },
+        {
+          "$ref": "#/components/RevenueTable"
+        },
+        {
+          "$ref": "#/components/SourceLinks"
+        },
+        {
+          "$ref": "#/components/Notes"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "ComponentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"
+    },
+    "DataBinding": {
+      "type": "object",
+      "properties": {
+        "@path": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "required": [
+        "@path"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

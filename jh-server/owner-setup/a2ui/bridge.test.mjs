@@ -1,0 +1,155 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {CallToolResultSchema} from '@modelcontextprotocol/sdk/types.js';
+import {z} from 'zod';
+import {registerA2uiTools, createRevenueToolHandler, a2uiPilotEnabled, getRevenueWidgetHtml,
+  TOOL_NAME, RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
+import {revenueFixture, syntheticSession, syntheticMetadata} from './fixtures.mjs';
+import {buildRevenueModel} from './revenue-model.mjs';
+import {composePeer} from '../ordinary-peer/peer-release.mjs';
+
+async function mcpFixture(t, {enabled = true, session = syntheticSession} = {}) {
+  const server = new McpServer({name: 'jh-a2ui-isolated-test', version: '0.1.0'}, {capabilities: {tools: {}}});
+  server.registerTool('existing_read_tool', {inputSchema: {}}, () => ({content: [{type: 'text', text: 'unchanged'}]}));
+  const registered = registerA2uiTools({z, server, session, env: enabled ? {JH_A2UI_REVENUE_PILOT: '1'} : {},
+    register: (name, options, handler) => server.registerTool(name, {...options,
+      _meta: {...options._meta, securitySchemes: [{type: 'oauth2', scopes: ['jh.secure']}]}}
+    , handler)});
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'jh-a2ui-isolated-client', version: '0.1.0'}, {capabilities: {}});
+  t.after(async () => {await client.close(); await server.close();});
+  await server.connect(a); await client.connect(b);
+  const call = (request = revenueFixture(), meta = syntheticMetadata) =>
+    client.callTool({name: TOOL_NAME, arguments: {request}, _meta: meta});
+  return {server, client, call, registered};
+}
+
+test('pilot is off by default and does not register a tool or UI resource', async t => {
+  const {registered, client} = await mcpFixture(t, {enabled: false});
+  assert.equal(registered, false);
+  assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['existing_read_tool']);
+  assert.equal(client.getServerCapabilities().resources, undefined);
+  assert.equal((await client.callTool({name: 'existing_read_tool', arguments: {}})).content[0].text, 'unchanged');
+  assert.equal(a2uiPilotEnabled({JH_A2UI_REVENUE_PILOT: '0'}), false);
+  assert.throws(() => a2uiPilotEnabled({JH_A2UI_REVENUE_PILOT: 'yes'}), /A2UI_PILOT_FLAG_INVALID/);
+});
+
+test('real MCP catalog carries standard UI metadata, OAuth and truthful annotations', async t => {
+  const {client} = await mcpFixture(t);
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.map(t => t.name), ['existing_read_tool', TOOL_NAME]);
+  const tool = tools[1];
+  assert.equal(tool._meta.ui.resourceUri, RESOURCE_URI);
+  assert.deepEqual(tool._meta.ui.visibility, ['model']);
+  assert.deepEqual(tool._meta.securitySchemes, [{type: 'oauth2', scopes: ['jh.secure']}]);
+  assert.deepEqual(tool.annotations, {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true});
+  assert.equal((await client.listResources()).resources[0].mimeType, RESOURCE_MIME);
+  assert.ok(client.getServerCapabilities().resources);
+});
+
+test('real MCP resource is self contained, has no financial input and forbids external domains', async t => {
+  const {client} = await mcpFixture(t);
+  const {contents} = await client.readResource({uri: RESOURCE_URI});
+  assert.equal(contents[0].uri, RESOURCE_URI);
+  assert.equal(contents[0].mimeType, RESOURCE_MIME);
+  assert.match(contents[0].text, /<html[^>]+lang="ko"/i);
+  assert.match(contents[0].text, /<script type="module">/);
+  assert.doesNotMatch(contents[0].text, /<!-- JH_A2UI_(?:STYLE|SCRIPT) -->/);
+  assert.doesNotMatch(contents[0].text, /synthetic-a2ui-pilot|12000000|api[_-]?key/i);
+  assert.deepEqual(contents[0]._meta.ui.csp, {connectDomains: [], resourceDomains: []});
+  assert.equal(contents[0].text, getRevenueWidgetHtml());
+});
+
+test('real MCP call uses legacy results and returns same-source A2UI plus text fallback', async t => {
+  const {call} = await mcpFixture(t);
+  const request = revenueFixture(), before = structuredClone(request);
+  const result = await call(request);
+  assert.equal(CallToolResultSchema.safeParse(result).success, true);
+  assert.notEqual(result.isError, true);
+  assert.deepEqual(result.structuredContent.model, buildRevenueModel(request));
+  assert.equal(result.structuredContent.a2ui[0].version, '1.0');
+  assert.ok(result.structuredContent.a2ui[0].createSurface);
+  assert.match(result.content[0].text, /44,000,000원 \(추정\)/);
+  assert.match(result.content[0].text, /1\. 2026년 12월 \(현재 선택\)/);
+  assert.equal(result.structuredContent.writesState, false);
+  assert.equal(result.structuredContent.dispatchesTools, false);
+  assert.deepEqual(request, before);
+});
+
+test('a selected previous month remains selected in text and never masquerades as a forecast', async t => {
+  const {call} = await mcpFixture(t);
+  const request = revenueFixture(); request.selectedPeriod = '2026-11';
+  const result = await call(request);
+  assert.equal(result.structuredContent.model.selectedPeriod, '2026-11');
+  assert.match(result.content[0].text, /42,000,000원/);
+  assert.match(result.content[0].text, /2\. 2026년 11월 \(현재 선택\)/);
+  assert.doesNotMatch(result.content[0].text, /44,000,000|\(추정\)/);
+  assert.match(result.content[0].text, /전년 자료 없음/);
+});
+
+test('repeated calls have no side effects and scopes never share the same binding', async t => {
+  const {call} = await mcpFixture(t);
+  const first = await call(), duplicate = await call();
+  assert.deepEqual(first.structuredContent.model, duplicate.structuredContent.model);
+  assert.equal(first.structuredContent.contextBinding, duplicate.structuredContent.contextBinding);
+  assert.deepEqual(first.content, duplicate.content);
+  // Every new A2UI surface has a lifetime-unique id; repeated read results stay identical.
+  assert.notEqual(first.structuredContent.a2ui[0].createSurface.surfaceId,
+    duplicate.structuredContent.a2ui[0].createSurface.surfaceId);
+  const another = await call(revenueFixture(), {...syntheticMetadata, 'openai/session': 'different-chat'});
+  assert.notEqual(first.structuredContent.contextBinding, another.structuredContent.contextBinding);
+  for (const identity of [syntheticSession().owner, syntheticSession().notebookGrant, syntheticMetadata['openai/session']])
+    assert.ok(!JSON.stringify(first).includes(identity));
+});
+
+test('missing owner claims and absent real host session fail before calculating private data', async t => {
+  const unauthorized = await mcpFixture(t, {session: () => null});
+  const a = await unauthorized.call();
+  assert.equal(a.isError, true);
+  assert.equal(a.structuredContent.status, 'owner_authorization_required');
+  assert.equal(a.structuredContent.model, undefined);
+  const authorized = await mcpFixture(t);
+  const b = await authorized.call(revenueFixture(), {});
+  assert.equal(b.isError, true);
+  assert.equal(b.structuredContent.status, 'chat_session_required');
+  const request = {...revenueFixture(), sessionId: 'caller-asserted-session'};
+  assert.equal((await authorized.call(request, {})).isError, true);
+});
+
+test('invalid inputs return a bounded explanation without echoing input or performing work', async t => {
+  const {call} = await mcpFixture(t);
+  const request = revenueFixture(); request.periods[0].calendar.through = '2026-12-09';
+  const result = await call(request);
+  assert.equal(result.isError, true);
+  assert.equal(result.structuredContent.status, 'A2UI_REVENUE_CUTOFF_MISMATCH');
+  assert.equal(result.structuredContent.model, undefined);
+  const direct = createRevenueToolHandler({session: syntheticSession});
+  const huge = revenueFixture(); huge.periods[0].label = 'x'.repeat(100000);
+  assert.equal(direct({request: huge}, {_meta: syntheticMetadata}).structuredContent.status, 'invalid_revenue_request');
+});
+
+test('the existing runtime composition connects A2UI to owner session and preserves prior registrations', () => {
+  // The exact composition function used by the published host is exercised; no live listener or owner setup is started.
+  const base = [
+    'function createMcp(){', '  jhAudioHost56.register({z,registerOAuthTool});', '}',
+    'const server=createMcp();', '  const url=new URL(req.url||"/","http://localhost");',
+    '    const html=\'<!doctype html><meta charset="utf-8">\';',
+    '    const code="ac56_"+token56(24);', 'oauthCodes56.set(code,{clientId:p.client_id,more:true});',
+    'function oauthTokenResponse56(){',
+    'oauthAccess56.set(sha56("oauth-access|"+access),{expiresAt:now+1});',
+    'oauthRefresh56.set(sha56("oauth-refresh|"+refresh),{expiresAt:now+1});', '}',
+    '    res.writeHead(302,{"location":dest.toString(),"cache-control":"no-store"}).end();return;',
+    'oauthCodes56.delete(String(p.code));\n      res.writeHead(200).end(JSON.stringify(oauthTokenResponse56()));return;',
+    'oauthRefresh56.delete(key);\n      res.writeHead(200).end(JSON.stringify(oauthTokenResponse56()));return;'
+  ].join('\n');
+  const source = composePeer(base);
+  assert.equal(source.split('registerA2uiTools({z,register,server,').length - 1, 1);
+  assert.ok(source.includes('session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)'));
+  assert.ok(source.includes('registerNotebookTools({z,register,'));
+  assert.ok(source.includes('registerStationTools({z,register,'));
+  assert.ok(source.includes('securitySchemes:oauthSchemes56'));
+  assert.ok(source.includes('createMcp(req)'));
+});
