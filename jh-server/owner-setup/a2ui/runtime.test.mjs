@@ -28,8 +28,9 @@ const ENVIRONMENT = {
   JH_PEER_PREPARATION_NOTICE_JSON: '{"event":"Synthetic A2UI event","pickup":"Synthetic A2UI counter"}'
 };
 
-for (const enabled of [false, true]) {
-  test('A2UI actual generated owner HTTP: pilot ' + (enabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
+for (const [enabled, tropicalEnabled] of [[false, false], [true, false], [false, true], [true, true]]) {
+  test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
+    ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'jh-a2ui-runtime-'));
     try {
       const host = path.join(directory, 'jh-server');
@@ -60,13 +61,15 @@ for (const enabled of [false, true]) {
       writeFileSync(fixture, JSON.stringify({input, observations, keys: path.join(directory, 'keys')}), {mode: 0o600});
       const run = spawnSync(process.execPath, [path.join(root, 'a2ui/runtime-fixtures/owner-http-probe.mjs'), root, fixture], {
         cwd: host, encoding: 'utf8', timeout: 65000, maxBuffer: 4 * 1024 * 1024,
-        env: {PATH: process.env.PATH, ...ENVIRONMENT, ...(enabled ? {JH_A2UI_REVENUE_PILOT: '1'} : {})}
+        env: {PATH: process.env.PATH, ...ENVIRONMENT, ...(enabled ? {JH_A2UI_REVENUE_PILOT: '1'} : {}),
+          ...(tropicalEnabled ? {JH_A2UI_TROPICAL_PILOT: '1'} : {})}
       });
       assert.equal(run.status, 0, String(run.error || '') + '\n' + run.stderr + '\n' + run.stdout);
       const line = run.stdout.split('\n').find(value => value.startsWith(LABEL));
       assert(line, 'Generated runtime probe did not produce a receipt');
       const receipt = JSON.parse(line.slice(LABEL.length));
       assert.equal(receipt.pilotEnabled, enabled);
+      assert.equal(receipt.tropicalEnabled, tropicalEnabled);
       assert.equal(receipt.generatedRuntime, true);
       assert.equal(receipt.noAuth, 401);
       assert.equal(receipt.wrongBearer, 401);
@@ -80,6 +83,8 @@ for (const enabled of [false, true]) {
       assert.equal(receipt.outputSchemaCatalogues, enabled ? 2 : 0);
       assert.equal(receipt.ownerOutputValidation, enabled);
       assert.equal(receipt.structuredErrorResult, enabled);
+      assert.equal(receipt.tropicalCatalogues, tropicalEnabled ? 2 : 0);
+      assert.equal(receipt.tropicalOwnerResult, tropicalEnabled);
       assert.equal(receipt.externalFetchAttempts, 0);
       assert.equal(receipt.phoneJobs, 0);
       assert.equal(receipt.production, false);

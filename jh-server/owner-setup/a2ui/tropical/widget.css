@@ -1,0 +1,111 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 18px;
+  /* Parchment surfaces, ocean ink, straw estimates and a restrained red choice. */
+  --jh-bg: #f7f2e8;
+  --jh-surface: #fffcf5;
+  --jh-soft: #f0e8da;
+  --jh-ink: #17384a;
+  --jh-muted: #5a6269;
+  --jh-line: #d8ccb7;
+  --jh-control-line: #8d806a;
+  --jh-selected: #a83c31;
+  --jh-selected-line: #a83c31;
+  --jh-on-selected: #fff8ec;
+  --jh-link: #22596f;
+  --jh-focus: #855b1b;
+  --jh-actual: #255c73;
+  --jh-actual-soft: #dee8e6;
+  --jh-estimate: #705014;
+  --jh-estimate-soft: #f2deb4;
+  --jh-estimate-bar: #a37224;
+  --jh-estimate-line: #38260d;
+  --jh-comparison-bg: #efe3c9;
+  --jh-comparison-line: #9a6d20;
+  --jh-track: #e7ddcb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--jh-bg); color: var(--jh-ink); line-height: 1.55; }
+main { width: 100%; max-width: 980px; margin: 0 auto; padding: 20px; overflow-wrap: anywhere; }
+h1, h2, h3, p, figure { margin: 0; }
+h1 { font-size: 1.8rem; letter-spacing: -0.04em; }
+h2 { font-size: 1.2rem; }
+h3 { font-size: 1rem; }
+.jh-column { display: flex; flex-direction: column; gap: 16px; }
+.jh-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.jh-card { padding: 16px; background: var(--jh-soft); border: 1px solid var(--jh-line); border-radius: 14px; }
+.jh-caption { color: var(--jh-muted); font-size: 1rem; }
+button { min-height: 48px; min-width: 48px; padding: 11px 16px; border: 1px solid var(--jh-control-line); border-radius: 12px; background: var(--jh-surface); color: var(--jh-ink); font: inherit; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--jh-selected); border-color: var(--jh-selected-line); color: var(--jh-on-selected); }
+button:focus-visible, a:focus-visible { outline: 3px solid var(--jh-focus); outline-offset: 3px; }
+.jh-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; }
+.jh-metric-label { color: var(--jh-muted); font-size: 1rem; }
+.jh-metric-value { font-size: 1.4rem; font-weight: 720; font-variant-numeric: tabular-nums; }
+.jh-badge { display: inline-block; margin-top: 7px; padding: 2px 9px; border-radius: 6px; background: var(--jh-actual-soft); color: var(--jh-actual); font-size: .9rem; }
+.jh-badge-estimate { background: var(--jh-estimate-soft); color: var(--jh-estimate); }
+.jh-badge-unavailable { color: var(--jh-muted); background: transparent; padding-left: 0; }
+.jh-comparison { padding: 14px 16px; border-left: 4px solid var(--jh-comparison-line); background: var(--jh-comparison-bg); }
+.jh-chart { width: 100%; height: auto; display: block; }
+.jh-chart-row { display: flex; flex-direction: column; gap: 7px; }
+.jh-chart-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; }
+.jh-chart text { fill: var(--jh-ink); font-family: inherit; font-size: 18px; }
+.jh-bar-actual { fill: var(--jh-actual); }
+.jh-bar-estimate { fill: var(--jh-estimate-bar); stroke: var(--jh-estimate-line); stroke-width: 2; stroke-dasharray: 6 4; }
+.jh-bar-track { fill: var(--jh-track); }
+.jh-figure { display: flex; flex-direction: column; gap: 8px; }
+.jh-table-wrap { width: 100%; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 1rem; }
+th, td { border-bottom: 1px solid var(--jh-line); text-align: left; padding: 12px 8px; vertical-align: top; }
+th { font-weight: 650; }
+td:nth-child(2), th:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+td:nth-child(2) { white-space: nowrap; overflow-wrap: normal; }
+a { color: var(--jh-link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+ul { margin: 6px 0; padding-left: 1.25rem; }
+.jh-notes { color: var(--jh-muted); }
+.jh-live { margin-top: 16px; color: var(--jh-muted); font-size: 1rem; }
+.jh-fallback { padding: 14px; border: 1px solid var(--jh-line); border-radius: 12px; background: var(--jh-surface); white-space: pre-line; }
+@media (max-width: 480px) {
+  main { padding: 14px; }
+  .jh-row > button { flex: 1 1 130px; }
+  .jh-metrics { grid-template-columns: minmax(0, 1fr); }
+  .jh-metric-value { font-size: 1.55rem; }
+  th, td { padding: 10px 5px; }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --jh-bg: #102430;
+    --jh-surface: #172f3d;
+    --jh-soft: #1d3644;
+    --jh-ink: #f5edde;
+    --jh-muted: #b8c7cc;
+    --jh-line: #3b5662;
+    --jh-control-line: #77909a;
+    --jh-selected: #a84438;
+    --jh-selected-line: #e08b76;
+    --jh-on-selected: #fff4e3;
+    --jh-link: #91cade;
+    --jh-focus: #ebc77a;
+    --jh-actual: #80b8cb;
+    --jh-actual-soft: #28434f;
+    --jh-estimate: #f0d290;
+    --jh-estimate-soft: #4a3b22;
+    --jh-estimate-bar: #caa150;
+    --jh-estimate-line: #2b2314;
+    --jh-comparison-bg: #38352c;
+    --jh-comparison-line: #cfab60;
+    --jh-track: #2b4653;
+  }
+}
+
+/* The existing sea-1 theme is unchanged. Only required signal semantics and
+   the supplied time-series geometry are added for the tropical view. */
+.jh-signal-aligned { color: #fff; background: #2563EB; }
+.jh-signal-take-profit { color: #fff; background: #DC2626; }
+.jh-signal-neutral { color: var(--jh-ink); background: var(--jh-soft); }
+.jh-tropical-signals { display: grid; gap: 12px; }
+.jh-tropical-table td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
+.jh-tropical-table .jh-quote-number { white-space: nowrap; overflow-wrap: normal; }
+.jh-series-line { fill: none; stroke: var(--jh-actual); stroke-width: 3; }
+.jh-series-point { fill: var(--jh-actual); }
+.jh-series-values { margin: 0; padding-left: 1.25rem; }

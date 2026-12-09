@@ -1,4 +1,4 @@
-name: JH A2UI Revenue Pilot
+name: JH A2UI Read-only Pilots
 
 on:
   pull_request:
@@ -26,8 +26,8 @@ jobs:
         run: |
           npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
           npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
-      - name: Verify aggregate calculations, MCP resource and fallback
-        run: node --test jh-server/owner-setup/a2ui/*.test.mjs
+      - name: Verify revenue and tropical contracts, independent flags and fallback
+        run: node --test jh-server/owner-setup/a2ui/*.test.mjs jh-server/owner-setup/a2ui/tropical/*.test.mjs
 
   browser-contract:
     runs-on: ubuntu-24.04
@@ -45,6 +45,8 @@ jobs:
         run: npx --no-install playwright install --with-deps chromium
       - name: Verify synthetic HTTP host and iframe interaction
         run: node jh-server/owner-setup/a2ui/browser-check/run.mjs --output artifacts/jh-a2ui-browser
+      - name: Verify instrument selection and signal semantics without image export
+        run: node jh-server/owner-setup/a2ui/browser-check/tropical-run.mjs --output artifacts/jh-a2ui-browser/tropical
       - name: Preserve synthetic screenshots and verification receipt
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

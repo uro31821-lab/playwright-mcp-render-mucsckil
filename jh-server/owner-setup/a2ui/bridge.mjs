@@ -66,7 +66,7 @@ export function revenueText(model) {
   return lines.filter(value => value !== '').join('\n');
 }
 
-function binding(claims, meta) {
+export function ownerSessionBinding(claims, meta) {
   if (!claims || !/^[a-f0-9]{64}$/.test(claims.owner ?? '') || !line(claims.aud) ||
       !line(claims.client) || !line(claims.notebookGrant, 128) ||
       ![claims.aud, claims.aud + '/mcp', claims.aud + '/mcp?catalog=103'].includes(claims.resource))
@@ -83,7 +83,7 @@ const failure = (code, message) => ({isError: true,
 
 export function createRevenueToolHandler({session, validateReady}) {
   return (args, extra = {}) => {
-    const owner = binding(session(), extra._meta);
+    const owner = ownerSessionBinding(session(), extra._meta);
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required' ?
       '현재 대화 연결을 확인한 뒤 같은 매출 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
     try {

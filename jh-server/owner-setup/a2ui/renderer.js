@@ -165,7 +165,13 @@ export function textFallback(state, reason = '', { includeSources = true } = {})
 }
 
 /** Minimal host bridge. Selection never calls a server tool or executes an external action. */
-export function createHostBridge(win, handlers = {}) {
+export function createHostBridge(win, handlers = {}, options = {}) {
+  // Per-widget identity and compact selection only. Transport, origin checks
+  // and host capability handling stay identical for the revenue pilot.
+  const appInfo = options.appInfo || { name: 'jh-a2ui-revenue', version: RENDERER_VERSION };
+  const compactSelection = options.selectionProject || (snapshot => ({ taskId: snapshot.taskId, sourceRevision: snapshot.sourceRevision, selectedPeriod: snapshot.selectedPeriod }));
+  const contextKey = options.contextKey || 'jhRevenueSelection';
+  const cancelledMessage = options.cancelledMessage || '조회가 취소되었습니다. 대화의 기간과 수치를 확인해 주세요.';
   const pending = new Map();
   const prefix = `jh_revenue_${Math.random().toString(36).slice(2)}_`;
   let counter = 0;
@@ -227,7 +233,7 @@ export function createHostBridge(win, handlers = {}) {
     if (has(message, 'id') && message.method !== 'ui/resource-teardown') return;
     if (message.method === 'ui/notifications/tool-result' && isObject(message.params)) emit('onResult', message.params);
     else if (message.method === 'ui/notifications/host-context-changed' && isObject(message.params)) emit('onContext', message.params);
-    else if (message.method === 'ui/notifications/tool-cancelled') emit('onError', '조회가 취소되었습니다. 대화의 기간과 수치를 확인해 주세요.');
+    else if (message.method === 'ui/notifications/tool-cancelled') emit('onError', cancelledMessage);
     else if (message.method === 'ui/resource-teardown' && has(message, 'id')) { post({ jsonrpc: '2.0', id: message.id, result: {} }); dispose(); }
   };
   const onOpenAiGlobals = event => {
@@ -263,7 +269,7 @@ export function createHostBridge(win, handlers = {}) {
     fallbackActive = false;
     connecting = (async () => {
       try {
-        await request('ui/initialize', { appInfo: { name: 'jh-a2ui-revenue', version: RENDERER_VERSION }, appCapabilities: { availableDisplayModes: ['inline'] }, protocolVersion: MCP_APPS_PROTOCOL_VERSION });
+        await request('ui/initialize', { appInfo, appCapabilities: { availableDisplayModes: ['inline'] }, protocolVersion: MCP_APPS_PROTOCOL_VERSION });
         return ready && !stopped;
       } catch {
         if (!stopped) activateFallback();
@@ -272,7 +278,6 @@ export function createHostBridge(win, handlers = {}) {
     })();
     return connecting;
   };
-  const compactSelection = snapshot => ({ taskId: snapshot.taskId, sourceRevision: snapshot.sourceRevision, selectedPeriod: snapshot.selectedPeriod });
   const saveWidgetState = snapshot => {
     if (stopped || typeof win.openai?.setWidgetState !== 'function') return false;
     const compact = compactSelection(snapshot);
@@ -287,7 +292,7 @@ export function createHostBridge(win, handlers = {}) {
   const updateModelContext = async snapshot => {
     if (!ready || stopped || !isObject(hostCapabilities.updateModelContext?.structuredContent)) return false;
     try {
-      const result = await request('ui/update-model-context', { structuredContent: { jhRevenueSelection: compactSelection(snapshot) } });
+      const result = await request('ui/update-model-context', { structuredContent: { [contextKey]: compactSelection(snapshot) } });
       return isObject(result) && result.isError !== true;
     } catch { return false; }
   };

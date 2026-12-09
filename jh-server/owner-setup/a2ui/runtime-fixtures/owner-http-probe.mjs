@@ -8,9 +8,12 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {revenueFixture, syntheticMetadata} from '../fixtures.mjs';
 import {RESOURCE_URI, LEGACY_RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../bridge.mjs';
+import {TOOL_NAME as TROPICAL_TOOL_NAME} from '../tropical/bridge.mjs';
+import {checkTropicalCatalog, checkTropicalOwner} from './tropical-http-checks.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
+const tropicalEnabled = process.env.JH_A2UI_TROPICAL_PILOT === '1';
 const imp = relative => import(pathToFileURL(ROOT + '/' + relative).href);
 const originalFetch = globalThis.fetch;
 let externalFetchAttempts = 0;
@@ -35,6 +38,7 @@ assert.equal(built.productionEnabled, false);
 assert.equal(built.listenerStarted, false);
 const generated = readFileSync(built.runtimeFile, 'utf8');
 assert(generated.includes('registerA2uiTools({z,register,server,'));
+assert(generated.includes('registerTropicalA2uiTools({z,register,server,'));
 assert(generated.includes('function createMcp(peerRequest)'));
 const {validateOwnerConfiguration, loadOwnerKey} = await imp('deployment/owner-config.mjs');
 const {takeStorageSecrets, materializeStorageKeys} = await imp('deployment/storage-secret-bridge.mjs');
@@ -100,11 +104,14 @@ try {
   assert.equal(noAuth.status, 401); assert.equal(wrongBearer.status, 401);
   await noAuth.body?.cancel(); await wrongBearer.body?.cancel();
   const contract = JSON.parse(readFileSync(ROOT + '/catalog-diagnostics/catalog-contract.fixture.json', 'utf8'));
-  let a2uiTools = 0, outputSchemaCatalogues = 0;
+  let a2uiTools = 0, outputSchemaCatalogues = 0, tropicalCatalogues = 0;
   for (const suffix of ['', '?catalog=103']) {
     const client = await connect(base, suffix, process.env.LIFE_HUB_TOKEN);
     const {tools} = await client.listTools();
-    assert.deepEqual(tools.filter(tool => tool.name !== TOOL_NAME).map(tool => tool.name).sort(), contract.fullPeerToolNames);
+    assert.deepEqual(tools.filter(tool => ![TOOL_NAME, TROPICAL_TOOL_NAME].includes(tool.name))
+      .map(tool => tool.name).sort(), contract.fullPeerToolNames);
+    tropicalCatalogues += await checkTropicalCatalog({client, tools, enabled: tropicalEnabled,
+      base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
     const selected = tools.filter(tool => tool.name === TOOL_NAME);
     assert.equal(selected.length, enabled ? 1 : 0);
     a2uiTools = selected.length;
@@ -162,71 +169,78 @@ try {
       readOnly: true, writesState: false, dispatchesTools: false});
   }
   let calendarSourceResult = false, ownerOutputValidation = false, structuredErrorResult = false;
-  if (enabled) {
+  let tropicalOwnerResult = false;
+  if (enabled || tropicalEnabled) {
     const token = await ownerToken(base);
     const owner = await connect(base, '?catalog=103', token);
     // tools/list installs the SDK's output validator; without it the following
     // success/error calls would not exercise the advertised output contract.
-    const ownerTool = (await owner.listTools()).tools.find(tool => tool.name === TOOL_NAME);
-    assert.equal(ownerTool.outputSchema?.type, 'object');
-    assert.equal(typeof owner.getToolOutputValidator(TOOL_NAME), 'function');
-    ownerOutputValidation = true;
-    const request = revenueFixture();
-    const missing = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: {}});
-    assert.equal(missing.isError, true);
-    assert.deepEqual(missing.structuredContent, {status: 'chat_session_required',
-      readOnly: true, writesState: false, dispatchesTools: false});
-    const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
-    assert.notEqual(result.isError, true, JSON.stringify(result));
-    assert.equal(result.structuredContent.status, 'ready');
-    assert.equal(result.structuredContent.readOnly, true);
-    assert.equal(result.structuredContent.writesState, false);
-    assert.equal(result.structuredContent.dispatchesTools, false);
-    assert.equal(result.structuredContent.model.selectedPeriod, request.selectedPeriod);
-    assert.equal(result.structuredContent.a2ui.length, 1);
-    assert.match(result.content[0].text, /기간 선택:/);
-    assert.match(result.content[0].text, /추정/);
-    assert.match(result.structuredContent.contextBinding, /^[a-f0-9]{64}$/);
-    for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
-      assert.equal(JSON.stringify(result).includes(secret), false, 'Identity and metadata remain server-side');
-    // Exercise the new caller-facing input through the generated runtime and
-    // real HTTP transport; the request deliberately carries no task/source IDs.
-    const calendarRequest = {kind: 'calendar_source', calendar: request.periods[0].calendar};
-    const calendar = await owner.callTool({name: TOOL_NAME, arguments: {request: calendarRequest}, _meta: syntheticMetadata});
-    assert.notEqual(calendar.isError, true, JSON.stringify(calendar));
-    assert.equal(calendar.structuredContent.status, 'ready');
-    assert.equal(calendar.structuredContent.model.periods.length, 1);
-    assert.deepEqual(calendar.structuredContent.model.periods[0], result.structuredContent.model.periods[0]);
-    assert.equal(calendar.structuredContent.model.selectedPeriod, request.selectedPeriod);
-    assert.ok(calendar.structuredContent.model.taskId);
-    assert.ok(calendar.structuredContent.model.sourceRevision);
-    assert.equal(calendar.structuredContent.a2ui.length, 1);
-    assert.equal(calendar.structuredContent.readOnly, true);
-    assert.equal(calendar.structuredContent.writesState, false);
-    assert.equal(calendar.structuredContent.dispatchesTools, false);
-    assert.match(calendar.content[0].text, /44,000,000원 \(추정\)/);
-    for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
-      assert.equal(JSON.stringify(calendar).includes(secret), false, 'Calendar source must not expose private session binding');
-    calendarSourceResult = true;
-    const badRequest = structuredClone(request); badRequest.periods[0].calendar.through = request.asOf;
-    const invalid = await owner.callTool({name: TOOL_NAME, arguments: {request: badRequest}, _meta: syntheticMetadata});
-    assert.equal(invalid.isError, true);
-    assert.deepEqual(invalid.structuredContent, {status: 'A2UI_REVENUE_CUTOFF_MISMATCH',
-      readOnly: true, writesState: false, dispatchesTools: false});
-    structuredErrorResult = true;
-    const changed = await owner.callTool({name: TOOL_NAME, arguments: {request},
-      _meta: {...syntheticMetadata, 'openai/session': 'synthetic-different-chat'}});
-    assert.equal(changed.structuredContent.status, 'ready');
-    assert.notEqual(changed.structuredContent.contextBinding, result.structuredContent.contextBinding);
+    const ownerTools = (await owner.listTools()).tools;
+    if (tropicalEnabled) tropicalOwnerResult = await checkTropicalOwner({owner, tools: ownerTools,
+      token, ownerSubject: config.ownerSubject});
+    if (enabled) {
+      const ownerTool = ownerTools.find(tool => tool.name === TOOL_NAME);
+      assert.equal(ownerTool.outputSchema?.type, 'object');
+      assert.equal(typeof owner.getToolOutputValidator(TOOL_NAME), 'function');
+      ownerOutputValidation = true;
+      const request = revenueFixture();
+      const missing = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: {}});
+      assert.equal(missing.isError, true);
+      assert.deepEqual(missing.structuredContent, {status: 'chat_session_required',
+        readOnly: true, writesState: false, dispatchesTools: false});
+      const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      assert.equal(result.structuredContent.status, 'ready');
+      assert.equal(result.structuredContent.readOnly, true);
+      assert.equal(result.structuredContent.writesState, false);
+      assert.equal(result.structuredContent.dispatchesTools, false);
+      assert.equal(result.structuredContent.model.selectedPeriod, request.selectedPeriod);
+      assert.equal(result.structuredContent.a2ui.length, 1);
+      assert.match(result.content[0].text, /기간 선택:/);
+      assert.match(result.content[0].text, /추정/);
+      assert.match(result.structuredContent.contextBinding, /^[a-f0-9]{64}$/);
+      for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
+        assert.equal(JSON.stringify(result).includes(secret), false, 'Identity and metadata remain server-side');
+      // Exercise the new caller-facing input through the generated runtime and
+      // real HTTP transport; the request deliberately carries no task/source IDs.
+      const calendarRequest = {kind: 'calendar_source', calendar: request.periods[0].calendar};
+      const calendar = await owner.callTool({name: TOOL_NAME, arguments: {request: calendarRequest}, _meta: syntheticMetadata});
+      assert.notEqual(calendar.isError, true, JSON.stringify(calendar));
+      assert.equal(calendar.structuredContent.status, 'ready');
+      assert.equal(calendar.structuredContent.model.periods.length, 1);
+      assert.deepEqual(calendar.structuredContent.model.periods[0], result.structuredContent.model.periods[0]);
+      assert.equal(calendar.structuredContent.model.selectedPeriod, request.selectedPeriod);
+      assert.ok(calendar.structuredContent.model.taskId);
+      assert.ok(calendar.structuredContent.model.sourceRevision);
+      assert.equal(calendar.structuredContent.a2ui.length, 1);
+      assert.equal(calendar.structuredContent.readOnly, true);
+      assert.equal(calendar.structuredContent.writesState, false);
+      assert.equal(calendar.structuredContent.dispatchesTools, false);
+      assert.match(calendar.content[0].text, /44,000,000원 \(추정\)/);
+      for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
+        assert.equal(JSON.stringify(calendar).includes(secret), false, 'Calendar source must not expose private session binding');
+      calendarSourceResult = true;
+      const badRequest = structuredClone(request); badRequest.periods[0].calendar.through = request.asOf;
+      const invalid = await owner.callTool({name: TOOL_NAME, arguments: {request: badRequest}, _meta: syntheticMetadata});
+      assert.equal(invalid.isError, true);
+      assert.deepEqual(invalid.structuredContent, {status: 'A2UI_REVENUE_CUTOFF_MISMATCH',
+        readOnly: true, writesState: false, dispatchesTools: false});
+      structuredErrorResult = true;
+      const changed = await owner.callTool({name: TOOL_NAME, arguments: {request},
+        _meta: {...syntheticMetadata, 'openai/session': 'synthetic-different-chat'}});
+      assert.equal(changed.structuredContent.status, 'ready');
+      assert.notEqual(changed.structuredContent.contextBinding, result.structuredContent.contextBinding);
+    }
   }
   assert.equal(externalFetchAttempts, 0);
   assert.equal(running.trustCreated, false);
   assert.equal(running.sessionCreated, false);
-  console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, generatedRuntime: true,
+  console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, tropicalEnabled, generatedRuntime: true,
     runtimeSha256: built.candidateSha256, noAuth: noAuth.status, wrongBearer: wrongBearer.status,
     cataloguesChecked: 2, a2uiTools, resourceRead: enabled, ownerAuthorizationChecked: enabled,
     chatMetadataChecked: enabled, structuredResult: enabled, calendarSourceResult,
-    outputSchemaCatalogues, ownerOutputValidation, structuredErrorResult, originalCatalogPreserved: true,
+    outputSchemaCatalogues, ownerOutputValidation, structuredErrorResult, tropicalCatalogues, tropicalOwnerResult,
+    originalCatalogPreserved: true,
     externalFetchAttempts, phoneJobs: 0, production: false}));
 } finally {
   for (const client of clients) {try {await client.close();} catch {}}

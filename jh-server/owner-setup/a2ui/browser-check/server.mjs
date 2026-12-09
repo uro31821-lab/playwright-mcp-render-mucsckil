@@ -5,12 +5,21 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {createRevenueToolHandler, getRevenueWidgetHtml} from '../bridge.mjs';
 import {revenueFixture, syntheticMetadata, syntheticSession} from '../fixtures.mjs';
+import {createTropicalToolHandler, getTropicalWidgetHtml} from '../tropical/bridge.mjs';
+import {tropicalFixture} from '../tropical/fixtures.mjs';
 
 const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
 const jsonForScript = value => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 
-export function syntheticFixture({invalidCatalog = false} = {}) {
+export function syntheticFixture({invalidCatalog = false, view = 'revenue'} = {}) {
+  if (view === 'tropical') {
+    const request = tropicalFixture();
+    const result = createTropicalToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
+    if (result.isError || result.structuredContent?.status !== 'ready') throw Error('SYNTHETIC_TROPICAL_RESULT_UNAVAILABLE');
+    if (invalidCatalog) result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:jh:a2ui:synthetic-unsupported-catalog';
+    return {toolInput: {arguments: {request}}, result};
+  }
   const request = revenueFixture();
   request.periods[0].calendar.sourceRef = SOURCE_ORIGIN + '/2026-12';
   request.periods[0].calendar.ownerDays.sourceRef = SOURCE_ORIGIN + '/workdays';
@@ -46,8 +55,8 @@ function hostPage(fixture) {
     '<script src="/host.js"></script></body></html>';
 }
 
-function widgetPage(mode) {
-  const html = getRevenueWidgetHtml();
+function widgetPage(mode, view) {
+  const html = view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
   if (mode !== 'openai') return html;
   // This deliberately emulates only the documented compatibility API. Pure MCP
   // mode receives no window.openai object and no invented state-recovery field.
@@ -72,12 +81,15 @@ export async function startHarness() {
     requests.push({method: request.method, pathname: url.pathname});
     if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
     try {
-      if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
+      const view = url.searchParams.get('view') || 'revenue';
+      if (!['revenue', 'tropical'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({view,
+        invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
       if (url.pathname === '/host.js') return send(response, 200, 'text/javascript', readFileSync(path.join(DIRECTORY, 'host.js'), 'utf8'));
       if (url.pathname === '/widget') {
         const mode = url.searchParams.get('mode') || 'mcp';
         if (!['mcp', 'openai', 'unsupported'].includes(mode)) return send(response, 400, 'text/plain', 'Invalid synthetic mode');
-        return send(response, 200, 'text/html', widgetPage(mode));
+        return send(response, 200, 'text/html', widgetPage(mode, view));
       }
       if (url.pathname === '/favicon.ico') {response.writeHead(204).end(); return;}
       return send(response, 404, 'text/plain', 'Synthetic route not found');
