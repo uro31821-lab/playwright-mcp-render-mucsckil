@@ -1,10 +1,10 @@
-# JH A2UI — revenue adapter 0.1.2 / renderer 0.1.1
+# JH A2UI — revenue adapter 0.1.3 / renderer 0.1.1
 
 Implements the first development unit of integrated plan edition 25 §12.8: a read-only revenue screen with period selection, exact figures, an estimate label, prior-year comparison and a text/number fallback. This is a development candidate. Passing local checks does not establish ChatGPT rendering or Android acceptance.
 
 ## Boundaries
 
-- A2UI wire format: **1.0**. Input adapter: **JH 0.1.2**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
+- A2UI wire format: **1.0**. Input/output adapter: **JH 0.1.3**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
 - Existing MCP SDK **1.25.2** and Zod **3.25.76** remain pinned by the parent lockfile. No new dependency, hosted asset, font service, paid AI call or API key is introduced.
 - The existing 466th-release revenue calculator is copied byte-for-byte; `vendor/source.json` pins its origin and digest. The adapter calls `chatMonthCalendar` and `comparePriorYear` instead of reproducing their formulas in the browser.
 - Each supplied period is computed once from its own confirmed aggregates. The browser selects those existing results locally; it never turns a cumulative sum into invented daily records.
@@ -25,6 +25,8 @@ Tool results contain:
 - `structuredContent.model`: all supplied periods and calculated values under `jh.a2ui.revenue.v1`.
 - `structuredContent.a2ui`: the A2UI `createSurface` message.
 - A hashed context binding, implementation versions and explicit no-write/no-dispatch indicators.
+
+`output-schema.mjs` publishes the concrete structured result in the actual MCP `tools/list`. Both ready and error responses retain their existing object shape. The registered schema is a strict root object because SDK 1.25.2 does not publish a root union/effect as an output schema, and its client also validates structured error responses. A separate ready-result validator requires all success fields and checks agreement between the model, surface and provenance before returning the result.
 
 The HTML resource contains code only. `_meta.ui.resourceUri`, `text/html;profile=mcp-app`, the standard MCP Apps bridge and ChatGPT compatibility metadata connect it to a supporting host. CSP has no external resource or connection domains. The iframe has no app-callable server tools.
 
@@ -53,6 +55,8 @@ For an existing multi-month task, retain the canonical form with `taskId`, `sour
 - A closed row has `{id, kind: "closed", month, amount, sourceRef, actualWorkdays?}`. It represents a confirmed final monthly total.
 - Prior-year lookup is optional. Explicit `status: 'not_checked'` means not yet read and remains a normal missing-comparison state. If supplied as `read`, its source rows must carry the same clinic and accounting basis. Missing, denied, failed, conflicting and zero-baseline comparisons have separate visible states.
 
+Both input forms explicitly accept the existing typed `goal` object and prior-year `actualWorkdays` metadata. Neither changes this view's calculation or the source-builder revision. Existing `partial`, `hypothetical` and `corrected` markers are preserved until validation: false is compatible, while true cannot become a confirmed actual. A prior `final_month_total` still requires explicit KRW and a safe whole amount. A nonfinal source figure may be fractional; it leaves comparison unconfirmed instead of preventing the current month's view.
+
 `fixtures.mjs` supplies deliberately synthetic examples for development only. Do not use them as the owner's financial records. Native source identifiers may be shown as text; only safe HTTPS references can become links.
 
 ## Local verification
@@ -68,6 +72,8 @@ node --test jh-server/owner-setup/a2ui/*.test.mjs
 The initial 0.1.0 development run passed 40 tests; renderer 0.1.1 passed 53. Adapter 0.1.2 adds source-builder and schema checks, explicit unread prior-year handling, model-visible nested schema checks and the source-input call through the generated runtime's HTTP transport. The HTTP runtime test generates the existing owner runtime into a separate temporary copy and uses loopback synthetic OAuth. It does not contact production.
 
 The emitted surface also passed the official A2UI 1.0 agent-to-renderer JSON schema with the JH custom catalog. This validates the emitted subset; it does not certify full A2UI support.
+
+Adapter 0.1.3 adds the missing structured output schema and regression checks for known source metadata and nonfinal prior figures. Tests inspect the SDK's actual input/output JSON Schema, exercise success and structured errors through an MCP client, reject malformed successful output, and cover the generated HTTP runtime. These contract checks do not establish why a particular ChatGPT connection has not yet exposed the new tool.
 
 The initial 0.1.0 visual checks were blocked by unavailable local/connected browsers and a cloud-browser local-file URL policy. Version 0.1.1 adds an independent GitHub CI browser job: it starts a synthetic HTTP host on loopback, uses the existing root Playwright lockfile, and writes screenshots plus an explicit receipt. It does not access the user's browser, files, sessions or devices. See `browser-check/README.md` for the exact command and the distinction between synthetic host checks and live acceptance.
 

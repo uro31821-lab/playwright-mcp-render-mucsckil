@@ -6,7 +6,8 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {CallToolResultSchema} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {registerA2uiTools, createRevenueToolHandler, a2uiPilotEnabled, getRevenueWidgetHtml,
-  TOOL_NAME, RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
+  ADAPTER_VERSION, TOOL_NAME, RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
+import {createRevenueOutputContract} from './output-schema.mjs';
 import {revenueFixture, syntheticSession, syntheticMetadata} from './fixtures.mjs';
 import {buildRevenueModel} from './revenue-model.mjs';
 import {chatMonthCalendar} from './vendor/revenue-v466.mjs';
@@ -33,6 +34,11 @@ function objectProperties(schema, root, fields) {
   for (const field of fields) assert.ok(object.properties[field], 'Missing model-visible field: ' + field);
   return object.properties;
 }
+function arrayItems(schema, root) {
+  const array = schemaVariants(schema, root).find(option => option.type === 'array');
+  assert.ok(array?.items, 'Array items must have a visible schema');
+  return array.items;
+}
 const declares = (schema, root, value) => schemaVariants(schema, root)
   .some(option => option.const === value || option.enum?.includes(value));
 
@@ -47,6 +53,9 @@ async function mcpFixture(t, {enabled = true, session = syntheticSession} = {}) 
   const client = new Client({name: 'jh-a2ui-isolated-client', version: '0.1.0'}, {capabilities: {}});
   t.after(async () => {await client.close(); await server.close();});
   await server.connect(a); await client.connect(b);
+  // The SDK caches output validators on tools/list. Every call below must use
+  // the published output contract, including calls that return isError.
+  await client.listTools();
   const call = (request = revenueFixture(), meta = syntheticMetadata) =>
     client.callTool({name: TOOL_NAME, arguments: {request}, _meta: meta});
   return {server, client, call, registered};
@@ -96,6 +105,29 @@ test('real MCP catalog carries standard UI metadata, OAuth and truthful annotati
   }
   assert.equal(source.additionalProperties, false);
   for (const key of ['taskId', 'sourceRevision', 'bindingKey', 'sessionId']) assert.equal(source.properties[key], undefined);
+  const output = tool.outputSchema;
+  assert.equal(output?.type, 'object', 'The actual A2UI registration must publish outputSchema');
+  assert.equal(output.additionalProperties, false);
+  assert.deepEqual(new Set(output.required), new Set(['status', 'readOnly', 'writesState', 'dispatchesTools']));
+  const fields = objectProperties(output, output, ['status', 'readOnly', 'writesState', 'dispatchesTools',
+    'model', 'a2ui', 'contextBinding', 'provenance']);
+  const model = objectProperties(fields.model, output, ['schema', 'taskId', 'sourceRevision', 'asOf',
+    'selectedPeriod', 'periods', 'readOnly']);
+  for (const period of schemaVariants(arrayItems(model.periods, output), output)) {
+    const detail = objectProperties(period, output, ['id', 'kind', 'status', 'metrics', 'comparison', 'sources', 'notes']);
+    objectProperties(arrayItems(detail.metrics, output), output, ['id', 'label', 'value', 'unit', 'kind']);
+    objectProperties(detail.comparison, output, ['status', 'month', 'actual', 'changeRate', 'basis']);
+    objectProperties(arrayItems(detail.sources, output), output, ['ref', 'label']);
+  }
+  const envelope = objectProperties(arrayItems(fields.a2ui, output), output, ['version', 'createSurface']);
+  const surface = objectProperties(envelope.createSurface, output, ['surfaceId', 'catalogId', 'sendDataModel', 'components', 'dataModel']);
+  const components = schemaVariants(arrayItems(surface.components, output), output);
+  for (const name of ['Text', 'Button', 'RevenueMetrics', 'RevenueChart', 'RevenueTable', 'SourceLinks'])
+    assert.ok(components.some(component => declares(component.properties.component, output, name)));
+  objectProperties(surface.dataModel, output, ['taskId', 'sourceRevision', 'selectedPeriod', 'periods', 'selected']);
+  const provenance = objectProperties(fields.provenance, output, ['calculator', 'renderer', 'adapter', 'protocol', 'sourceRevision']);
+  assert.ok(declares(provenance.adapter, output, 'jh-a2ui-revenue-adapter@' + ADAPTER_VERSION));
+  assert.equal(typeof client.getToolOutputValidator(TOOL_NAME), 'function');
   assert.equal((await client.listResources()).resources[0].mimeType, RESOURCE_MIME);
   assert.ok(client.getServerCapabilities().resources);
 });
@@ -192,6 +224,78 @@ test('calendar source IDs are stable for the same source and bound to the valida
   assert.equal(spoofed.structuredContent?.model, undefined);
 });
 
+test('real MCP preserves compatible goal, prior-workday and uncertainty inputs without promoting a forecast', async t => {
+  const {call} = await mcpFixture(t);
+  for (const input of [revenueFixture(), calendarSource()]) {
+    const baseline = await call(input);
+    assert.notEqual(baseline.isError, true, JSON.stringify(baseline));
+    const enriched = structuredClone(input);
+    const calendar = enriched.kind === 'calendar_source' ? enriched.calendar : enriched.periods[0].calendar;
+    calendar.goal = {month: '2026-12', currency: 'KRW', amount: 50000000, status: 'owner_confirmed',
+      clinicRef: calendar.clinicRef, basisRef: calendar.basisRef,
+      targetRef: 'synthetic-goal-v1', sourceRef: 'synthetic-goal-source'};
+    const prior = calendar.priorYearLookup.records[0];
+    prior.actualWorkdays = 20;
+    const unchanged = await call(enriched);
+    assert.notEqual(unchanged.isError, true, JSON.stringify(unchanged));
+    // Goal and prior workday facts do not participate in this screen's amounts
+    // or its projected source revision, for either input route.
+    assert.deepEqual(unchanged.structuredContent.model, baseline.structuredContent.model);
+    for (const row of [calendar, prior, ...(enriched.periods ? [enriched.periods[0]] : [])]) {
+      for (const flag of ['partial', 'hypothetical', 'corrected']) row[flag] = false;
+    }
+    prior.kind = 'forecast'; prior.amount = 100 / 3;
+    const before = structuredClone(enriched), unconfirmed = await call(enriched);
+    assert.notEqual(unconfirmed.isError, true, JSON.stringify(unconfirmed));
+    assert.equal(unconfirmed.structuredContent.status, 'ready');
+    const current = unconfirmed.structuredContent.model.periods[0];
+    assert.equal(current.comparison.status, 'final_total_unconfirmed');
+    assert.equal(current.comparison.actual, null);
+    assert.equal(current.comparison.changeRate, null);
+    assert.equal(current.metrics.find(metric => metric.id === 'monthForecast').value, 44000000);
+    assert.equal(current.metrics.find(metric => metric.id === 'priorYearRevenue').value, null);
+    assert.deepEqual(enriched, before);
+  }
+  for (const flag of ['confirmed', 'complete']) {
+    const input = calendarSource(); input.calendar[flag] = false;
+    const refused = await call(input);
+    assert.equal(refused.isError, true);
+    assert.equal(refused.structuredContent.status, 'A2UI_REVENUE_ACTUAL_REQUIRED');
+    assert.equal(refused.structuredContent.model, undefined);
+  }
+});
+
+test('the ready guard and real SDK output validator reject malformed successful results', async t => {
+  const {server, client, call} = await mcpFixture(t);
+  const valid = await call();
+  assert.notEqual(valid.isError, true, JSON.stringify(valid));
+  const contract = createRevenueOutputContract(z, {adapterVersion: ADAPTER_VERSION});
+  let readyChecks = 0;
+  const guarded = createRevenueToolHandler({session: syntheticSession, validateReady: value => {
+    readyChecks++;
+    const missing = {...value}; delete missing.model;
+    return contract.validateReady(missing);
+  }});
+  server.registerTool('synthetic_a2ui_malformed_output', {
+    inputSchema: {mode: z.enum(['missing_ready_payload', 'invalid_metric_type'])}, outputSchema: contract.schema
+  }, ({mode}) => {
+    if (mode === 'missing_ready_payload') return guarded({request: revenueFixture()}, {_meta: syntheticMetadata});
+    const malformed = structuredClone(valid);
+    malformed.structuredContent.model.periods[0].metrics[0].value = '12000000';
+    return malformed;
+  });
+  await client.listTools();
+  const incomplete = await client.callTool({name: 'synthetic_a2ui_malformed_output', arguments: {mode: 'missing_ready_payload'}});
+  assert.equal(readyChecks, 1);
+  assert.equal(incomplete.isError, true);
+  assert.deepEqual(incomplete.structuredContent, {status: 'invalid_revenue_request',
+    readOnly: true, writesState: false, dispatchesTools: false});
+  const invalid = await client.callTool({name: 'synthetic_a2ui_malformed_output', arguments: {mode: 'invalid_metric_type'}});
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.structuredContent, undefined);
+  assert.match(invalid.content[0].text, /Output validation error/);
+});
+
 test('a selected previous month remains selected in text and never masquerades as a forecast', async t => {
   const {call} = await mcpFixture(t);
   const request = revenueFixture(); request.selectedPeriod = '2026-11';
@@ -224,12 +328,12 @@ test('missing owner claims and absent real host session fail before calculating 
   for (const request of [revenueFixture(), calendarSource()]) {
     const a = await unauthorized.call(request);
     assert.equal(a.isError, true);
-    assert.equal(a.structuredContent.status, 'owner_authorization_required');
-    assert.equal(a.structuredContent.model, undefined);
+    assert.deepEqual(a.structuredContent, {status: 'owner_authorization_required',
+      readOnly: true, writesState: false, dispatchesTools: false});
     const b = await authorized.call(request, {});
     assert.equal(b.isError, true);
-    assert.equal(b.structuredContent.status, 'chat_session_required');
-    assert.equal(b.structuredContent.model, undefined);
+    assert.deepEqual(b.structuredContent, {status: 'chat_session_required',
+      readOnly: true, writesState: false, dispatchesTools: false});
   }
   const request = {...revenueFixture(), sessionId: 'caller-asserted-session'};
   assert.equal((await authorized.call(request, {})).isError, true);
@@ -240,8 +344,8 @@ test('invalid inputs return a bounded explanation without echoing input or perfo
   const request = revenueFixture(); request.periods[0].calendar.through = '2026-12-09';
   const result = await call(request);
   assert.equal(result.isError, true);
-  assert.equal(result.structuredContent.status, 'A2UI_REVENUE_CUTOFF_MISMATCH');
-  assert.equal(result.structuredContent.model, undefined);
+  assert.deepEqual(result.structuredContent, {status: 'A2UI_REVENUE_CUTOFF_MISMATCH',
+    readOnly: true, writesState: false, dispatchesTools: false});
   const direct = createRevenueToolHandler({session: syntheticSession});
   const huge = revenueFixture(); huge.periods[0].label = 'x'.repeat(100000);
   assert.equal(direct({request: huge}, {_meta: syntheticMetadata}).structuredContent.status, 'invalid_revenue_request');

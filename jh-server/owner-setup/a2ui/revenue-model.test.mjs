@@ -189,6 +189,11 @@ test('scope, currency and explicitly provisional aggregates are rejected', () =>
   rejects(d => { d.periods[0].calendar.confirmed = false; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
   rejects(d => { d.periods[0].calendar.complete = false; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
   rejects(d => { d.periods[1].superseded = true; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
+  for (const flag of ['partial', 'hypothetical', 'corrected']) {
+    rejects(d => { d.periods[0].calendar[flag] = true; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
+    rejects(d => { d.periods[0].calendar.priorYearLookup.records[0][flag] = true; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
+    rejects(d => { d.periods[1][flag] = true; }, 'A2UI_REVENUE_ACTUAL_REQUIRED');
+  }
 });
 
 test('fractional, unsafe, missing and overflowing financial values are rejected', () => {

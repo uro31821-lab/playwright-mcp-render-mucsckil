@@ -50,11 +50,13 @@ test('canonical revision ignores object key order, goals and calculated display 
   const calendar = source(), initial = build(calendar);
   const withNonDisplay = {...reverseKeys(calendar), goal: {amount: 99999999, status: 'owner_hypothetical'},
     dailyAverage: 1, monthForecast: 1, workdays: {actualWorkdays: 99}, taskId: 'caller-id', sourceRevision: 'caller-revision'};
+  withNonDisplay.priorYearLookup.records[0].actualWorkdays = 20;
   const changed = build(withNonDisplay);
   assert.deepEqual(changed, initial);
   assert.equal(Object.hasOwn(changed.periods[0].calendar, 'goal'), false);
   assert.equal(Object.hasOwn(changed.periods[0].calendar, 'monthForecast'), false);
   assert.equal(Object.hasOwn(changed.periods[0].calendar, 'workdays'), false);
+  assert.equal(Object.hasOwn(changed.periods[0].calendar.priorYearLookup.records[0], 'actualWorkdays'), false);
 });
 
 test('actual source changes revise content while same month retains its task', () => {

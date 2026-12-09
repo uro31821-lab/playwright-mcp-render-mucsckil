@@ -34,15 +34,37 @@ export function createRevenueRequestSchema(z) {
     complete: z.boolean().optional().describe('집계의 완결 상태. false 또는 누락을 임의로 확정하지 않습니다.'),
     superseded: z.boolean().optional().describe('다른 자료로 대체된 원본이면 true. 대체된 수치를 확정 실적으로 사용하지 않습니다.')
   };
+  const uncertainty = Object.fromEntries(CALENDAR_SOURCE_UNCERTAINTY_FLAGS.map(key => [key,
+    z.boolean().optional().describe('기존 원자료의 미확정·가정·정정 표시. false는 보존하며 true인 실적은 계산기가 거절합니다.')
+  ]));
+  // Match validGoalTerms / the existing monthly-goal source contract. A goal is
+  // not used by this screen; incomplete known fields stay incomplete rather than
+  // being filled in or promoted to an owner-confirmed target.
+  const goal = z.object({
+    month: month.optional(), currency: currency.optional(), amount: won.optional(),
+    status: text(80).optional().describe('기존 목표 상태를 그대로 전달합니다. owner_confirmed 여부와 관계없이 이 화면의 계산에는 사용하지 않습니다.'),
+    clinicRef: clinicRef.optional(), basisRef: basisRef.optional(),
+    targetRef: text(1024).optional(), sourceRef: sourceRef.optional(), superseded: z.boolean().optional()
+  }).strict().describe('기존 매출비서의 선택 목표 원입력. 이 화면의 계산·표시·자료 버전에서는 제외합니다.');
 
-  const priorRecord = z.object({
+  const priorFields = {
     month, clinicRef, basisRef,
-    currency: currency.optional(),
-    kind: text(80).optional().describe('확정 월 마감 실적은 final_month_total. 다른 종류 또는 누락은 확정 실적으로 승격하지 않습니다.'),
-    amount: won.nullable().optional(),
     sourceRef: sourceRef.optional(),
-    ...confirmation
-  }).strict().describe('전년 비교를 위해 읽은 병원 단위 월별 집계. 확정값 채택 조건은 계산기가 추가 검증합니다.');
+    actualWorkdays: workdays.nullable().optional()
+      .describe('기존 월별 원행의 실제 진료일. 이 화면의 전년 금액 비교와 자료 버전에서는 사용하지 않습니다.'),
+    ...confirmation, ...uncertainty
+  };
+  const priorRecord = z.union([
+    z.object({ ...priorFields, kind: z.literal('final_month_total'), currency, amount: won }).strict(),
+    z.object({ ...priorFields,
+      // Keep the exclusion in the advertised JSON Schema as well as Zod. A
+      // malformed final total must never pass through the nonfinal branch.
+      kind: text(80).regex(/^(?!final_month_total$)/).optional()
+        .describe('확정 월 마감액 이외의 원자료 종류. 생략하거나 다른 종류이면 전년 확정 실적으로 채택하지 않습니다.'),
+      currency: currency.optional(), amount: z.number().finite().nullable().optional()
+        .describe('비확정 원자료에 기록된 유한 수치. 소수도 그대로 유지하되 확정 실적으로 계산하지 않습니다.')
+    }).strict()
+  ]).describe('전년 비교 원행. final_month_total만 정수 원화 확정액 조건을 적용하며, 다른 자료는 확정 비교를 보류합니다.');
   const records = z.array(priorRecord).max(240);
   const priorYearLookup = z.union([
     z.object({ status: z.literal('read'), clinicRef, basisRef,
@@ -79,13 +101,14 @@ export function createRevenueRequestSchema(z) {
     closures: z.array(day).max(31).describe('현재 월의 추가 휴진 날짜. 알려진 추가 휴진이 없다는 입력은 빈 배열이며, 누락을 빈 배열로 추정하지 않습니다.'),
     clinicRef, basisRef,
     currency: currency.optional(),
-    ...confirmation,
+    ...confirmation, ...uncertainty,
     holidays: holidays.nullable().optional(),
     ownerDays: ownerDays.nullable().optional(),
-    priorYearLookup: priorYearLookup.nullable().optional()
+    priorYearLookup: priorYearLookup.nullable().optional(),
+    goal: goal.nullable().optional()
   };
   const calendar = z.object(calendarFields).strict();
-  const periodFields = { id: month, label: text(80).optional(), ...optionalScope, ...confirmation };
+  const periodFields = { id: month, label: text(80).optional(), ...optionalScope, ...confirmation, ...uncertainty };
   const current = z.object({ ...periodFields, kind: z.literal('current'), calendar }).strict()
     .describe('asOf가 속한 진행 중인 월. id와 calendar.date의 연월이 같아야 합니다.');
   const closed = z.object({ ...periodFields, kind: z.literal('closed'), month, amount: won,
@@ -103,15 +126,13 @@ export function createRevenueRequestSchema(z) {
       .describe('같은 병원·회계 기준의 중복 없는 월별 집계, 최대 12개.')
   }).strict().describe('이미 작업·원자료 버전이 정해진 기존 A2UI 요청.');
 
-  const rawFlags = Object.fromEntries(CALENDAR_SOURCE_UNCERTAINTY_FLAGS.map(key => [key,
-    z.boolean().optional().describe('기존 원자료의 미확정·가정·정정 표시. true를 제거하거나 false로 바꾸지 않습니다.')
-  ]));
-  // Only this source object discards unrelated goal/output fields. Known
-  // uncertainty flags remain present for the builder's refusal checks. Nested
-  // evidence and the request envelope reject undefined fields instead.
+  // Only this source object discards unrelated output fields. The known goal
+  // and uncertainty fields are explicit in the wire schema and survive parsing;
+  // the builder validates source flags before projecting display inputs.
+  // Nested evidence and the request envelope reject undefined fields instead.
   const calendarSource = z.object({
     kind: z.literal('calendar_source'),
-    calendar: z.object({ ...calendarFields, ...rawFlags }).strip()
+    calendar: z.object(calendarFields).strip()
       .describe('기존 매출비서의 원입력. 화면에 필요한 원자료만 사용하며 목표·계산 결과는 제외합니다.')
   }).strict().describe('내부 작업 ID를 입력하지 않고 기존 월 달력 원자료로 화면을 만듭니다.');
   return z.union([canonicalRequest, calendarSource]);

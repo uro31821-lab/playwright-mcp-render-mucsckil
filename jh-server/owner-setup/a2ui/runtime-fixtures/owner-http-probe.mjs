@@ -100,7 +100,7 @@ try {
   assert.equal(noAuth.status, 401); assert.equal(wrongBearer.status, 401);
   await noAuth.body?.cancel(); await wrongBearer.body?.cancel();
   const contract = JSON.parse(readFileSync(ROOT + '/catalog-diagnostics/catalog-contract.fixture.json', 'utf8'));
-  let a2uiTools = 0;
+  let a2uiTools = 0, outputSchemaCatalogues = 0;
   for (const suffix of ['', '?catalog=103']) {
     const client = await connect(base, suffix, process.env.LIFE_HUB_TOKEN);
     const {tools} = await client.listTools();
@@ -118,6 +118,11 @@ try {
     assert.equal(tool._meta['openai/outputTemplate'], RESOURCE_URI);
     assert.equal(tool._meta.ui.resourceUri, RESOURCE_URI);
     assert.equal(tool._meta['openai/widgetAccessible'], false);
+    assert.equal(tool.outputSchema?.type, 'object');
+    assert.equal(tool.outputSchema.additionalProperties, false);
+    for (const field of ['status', 'readOnly', 'writesState', 'dispatchesTools', 'model', 'a2ui', 'contextBinding', 'provenance'])
+      assert.ok(tool.outputSchema.properties[field], 'Generated runtime must publish output field: ' + field);
+    assert.equal(typeof client.getToolOutputValidator(TOOL_NAME), 'function');
     // The SDK client strips unknown top-level fields. Inspect the actual wire
     // response as well, where ChatGPT requires the mirrored OAuth declaration.
     const rawResponse = await fetch(base + '/mcp' + suffix, {method: 'POST', headers: {
@@ -131,6 +136,8 @@ try {
     assert.deepEqual(wireTool.securitySchemes, tool._meta.securitySchemes);
     assert(wireTool.securitySchemes.some(scheme => scheme.type === 'oauth2'));
     assert.deepEqual(wireTool._meta, tool._meta);
+    assert.deepEqual(wireTool.outputSchema, tool.outputSchema);
+    outputSchemaCatalogues++;
     assert.equal(tool.annotations.readOnlyHint, true);
     const list = await client.listResources();
     assert.equal(list.resources.filter(resource => resource.uri === RESOURCE_URI).length, 1);
@@ -147,16 +154,24 @@ try {
     assert.deepEqual(content._meta['openai/widgetCSP'].connect_domains, []);
     const denied = await client.callTool({name: TOOL_NAME, arguments: {request: revenueFixture()}, _meta: syntheticMetadata});
     assert.equal(denied.isError, true);
-    assert.equal(denied.structuredContent.status, 'owner_authorization_required');
+    assert.deepEqual(denied.structuredContent, {status: 'owner_authorization_required',
+      readOnly: true, writesState: false, dispatchesTools: false});
   }
-  let calendarSourceResult = false;
+  let calendarSourceResult = false, ownerOutputValidation = false, structuredErrorResult = false;
   if (enabled) {
     const token = await ownerToken(base);
     const owner = await connect(base, '?catalog=103', token);
+    // tools/list installs the SDK's output validator; without it the following
+    // success/error calls would not exercise the advertised output contract.
+    const ownerTool = (await owner.listTools()).tools.find(tool => tool.name === TOOL_NAME);
+    assert.equal(ownerTool.outputSchema?.type, 'object');
+    assert.equal(typeof owner.getToolOutputValidator(TOOL_NAME), 'function');
+    ownerOutputValidation = true;
     const request = revenueFixture();
     const missing = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: {}});
     assert.equal(missing.isError, true);
-    assert.equal(missing.structuredContent.status, 'chat_session_required');
+    assert.deepEqual(missing.structuredContent, {status: 'chat_session_required',
+      readOnly: true, writesState: false, dispatchesTools: false});
     const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
     assert.notEqual(result.isError, true, JSON.stringify(result));
     assert.equal(result.structuredContent.status, 'ready');
@@ -189,6 +204,12 @@ try {
     for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
       assert.equal(JSON.stringify(calendar).includes(secret), false, 'Calendar source must not expose private session binding');
     calendarSourceResult = true;
+    const badRequest = structuredClone(request); badRequest.periods[0].calendar.through = request.asOf;
+    const invalid = await owner.callTool({name: TOOL_NAME, arguments: {request: badRequest}, _meta: syntheticMetadata});
+    assert.equal(invalid.isError, true);
+    assert.deepEqual(invalid.structuredContent, {status: 'A2UI_REVENUE_CUTOFF_MISMATCH',
+      readOnly: true, writesState: false, dispatchesTools: false});
+    structuredErrorResult = true;
     const changed = await owner.callTool({name: TOOL_NAME, arguments: {request},
       _meta: {...syntheticMetadata, 'openai/session': 'synthetic-different-chat'}});
     assert.equal(changed.structuredContent.status, 'ready');
@@ -200,7 +221,8 @@ try {
   console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, generatedRuntime: true,
     runtimeSha256: built.candidateSha256, noAuth: noAuth.status, wrongBearer: wrongBearer.status,
     cataloguesChecked: 2, a2uiTools, resourceRead: enabled, ownerAuthorizationChecked: enabled,
-    chatMetadataChecked: enabled, structuredResult: enabled, calendarSourceResult, originalCatalogPreserved: true,
+    chatMetadataChecked: enabled, structuredResult: enabled, calendarSourceResult,
+    outputSchemaCatalogues, ownerOutputValidation, structuredErrorResult, originalCatalogPreserved: true,
     externalFetchAttempts, phoneJobs: 0, production: false}));
 } finally {
   for (const client of clients) {try {await client.close();} catch {}}

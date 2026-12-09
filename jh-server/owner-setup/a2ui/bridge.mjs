@@ -6,12 +6,13 @@ import {buildRevenueSurface} from './surface.mjs';
 import {formatMetric, formatComparison, comparisonBasisLabel} from './presentation.mjs';
 import {createRevenueRequestSchema} from './request-schema.mjs';
 import {buildRevenueRequestFromCalendar} from './request-builder.mjs';
+import {createRevenueOutputContract} from './output-schema.mjs';
 
 export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_revenue';
 export const PILOT_FLAG = 'JH_A2UI_REVENUE_PILOT';
-export const ADAPTER_VERSION = '0.1.2';
+export const ADAPTER_VERSION = '0.1.3';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const line = (value, max = 512) => typeof value === 'string' && value.length > 0 &&
   value.length <= max && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -78,7 +79,7 @@ const failure = (code, message) => ({isError: true,
   content: [{type: 'text', text: message}],
   structuredContent: {status: code, readOnly: true, writesState: false, dispatchesTools: false}});
 
-export function createRevenueToolHandler({session}) {
+export function createRevenueToolHandler({session, validateReady}) {
   return (args, extra = {}) => {
     const owner = binding(session(), extra._meta);
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required' ?
@@ -93,12 +94,16 @@ export function createRevenueToolHandler({session}) {
       const model = buildRevenueModel(request);
       // No raw identity, credential or conversation identifier is returned to the iframe.
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
-      return {content: [{type: 'text', text: revenueText(model)}],
-        structuredContent: {model, a2ui: [buildRevenueSurface(model)], contextBinding,
+      const structuredContent = {model, a2ui: [buildRevenueSurface(model)], contextBinding,
           status: 'ready', readOnly: true, writesState: false, dispatchesTools: false,
           provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.1',
             adapter: 'jh-a2ui-revenue-adapter@' + ADAPTER_VERSION,
-            protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}},
+            protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}};
+      // SDK 1.25.2 needs an object at the output-schema root. Its client also
+      // validates structured error results, so successful payload completeness
+      // is enforced here while the advertised object covers both outcomes.
+      if (validateReady) validateReady(structuredContent);
+      return {content: [{type: 'text', text: revenueText(model)}], structuredContent,
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]{3,80}$/.test(error.code) ?
@@ -111,6 +116,7 @@ export function createRevenueToolHandler({session}) {
 /** Called by the existing owner-authenticated MCP composition, only when explicitly enabled. */
 export function registerA2uiTools({z, register, server, session, env = process.env}) {
   if (!a2uiPilotEnabled(env)) return false;
+  const output = createRevenueOutputContract(z, {adapterVersion: ADAPTER_VERSION});
   server.registerResource('jh-a2ui-revenue', RESOURCE_URI, {
     title: '매출비서 기간 선택 화면', description: '선택한 기간의 확인된 매출과 추정치를 보여주는 읽기 전용 화면',
     mimeType: RESOURCE_MIME
@@ -128,9 +134,10 @@ export function registerA2uiTools({z, register, server, session, env = process.e
       '당월 current와 마감월 closed의 필드 및 진료일·전년 자료는 입력 스키마의 정의를 따릅니다. 아직 조회하지 않은 전년 자료는 not_checked로 표시하고 추측하지 않습니다. ' +
       '환자별 정보는 전달하지 않습니다. 기간 선택은 같은 자료의 표시만 바꾸며 장부·예약·결제·기기 상태를 변경하지 않습니다.',
     inputSchema: {request: createRevenueRequestSchema(z)},
+    outputSchema: output.schema,
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
-  }, createRevenueToolHandler({session}));
+  }, createRevenueToolHandler({session, validateReady: output.validateReady}));
   return true;
 }
