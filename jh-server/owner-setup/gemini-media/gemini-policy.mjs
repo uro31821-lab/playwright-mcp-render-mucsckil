@@ -5,9 +5,11 @@
 // https://aistudio.google.com/docs/models/gemini-3.5-flash-lite
 // https://aistudio.google.com/docs/models/gemini-omni-flash
 
+import {GEMINI_INLINE_IMAGE_MAX_BYTES, GEMINI_INLINE_IMAGE_MAX_BASE64_CHARS} from './gemini-input-limits.mjs';
+
 export const MEDIA_PRICE_VERSION = '2026-11-27';
 export const MEDIA_MODELS = Object.freeze({analysis:'gemini-3.5-flash-lite', generation:'gemini-omni-1.2-flash'});
-const IMAGE_LIMIT = 4 * 1024 * 1024;
+const IMAGE_LIMIT = GEMINI_INLINE_IMAGE_MAX_BYTES;
 const MAX_OUTPUT = 2048;
 const VIDEO_TOKENS = Object.freeze({'360p':1931, '720p':5792, '1080p':8688, '4k':17376});
 const PRICE_SOURCES = Object.freeze([
@@ -131,9 +133,11 @@ function imageInput(value) {
   const mimeType=selected(value.mimeType,undefined,['image/jpeg','image/png','image/webp'],'image.mimeType');
   const assetRef=opaque(value.assetRef,'image.assetRef',256);
   const data=value.data;
+  if (typeof data === 'string' && data.length > GEMINI_INLINE_IMAGE_MAX_BASE64_CHARS) fail('IMAGE_INLINE_LIMIT_EXCEEDED');
   if (typeof data !== 'string' || data.length === 0 || data.length > Math.ceil(IMAGE_LIMIT/3)*4 || data.length%4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(data)) fail('INVALID_IMAGE_INPUT');
   const bytes=Buffer.from(data,'base64');
-  if (!bytes.length || bytes.length > IMAGE_LIMIT || bytes.toString('base64') !== data) fail('INVALID_IMAGE_INPUT');
+  if (bytes.length > IMAGE_LIMIT) fail('IMAGE_INLINE_LIMIT_EXCEEDED');
+  if (!bytes.length || bytes.toString('base64') !== data) fail('INVALID_IMAGE_INPUT');
   const jpeg=bytes.length>=4 && bytes[0]===0xff && bytes[1]===0xd8 && bytes[2]===0xff;
   const png=bytes.length>=8 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
   const webp=bytes.length>=12 && bytes.subarray(0,4).toString('ascii')==='RIFF' && bytes.subarray(8,12).toString('ascii')==='WEBP';

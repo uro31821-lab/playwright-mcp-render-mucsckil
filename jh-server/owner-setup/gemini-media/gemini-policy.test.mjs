@@ -54,7 +54,8 @@ test('image input uses raw base64, retains the asset reference, and enforces typ
   assert.equal(n.image.assetRef,'asset:photo-1');assert.equal(n.image.byteLength,Buffer.from(png,'base64').length);
   assert.deepEqual(n.body.input[0],{type:'image',data:png,mime_type:'image/png'});
   assert.equal(n.body.response_format.aspect_ratio,'9:16');
-  for(const data of ['',`data:image/png;base64,${png}`,'not-base64',png+'\n',Buffer.alloc(4*1024*1024+1).toString('base64')]) rejects(()=>normalizeMediaRequest(generation({image:{mimeType:'image/png',data,assetRef:'asset:x'}})),'INVALID_IMAGE_INPUT');
+  for(const data of ['',`data:image/png;base64,${png}`,'not-base64',png+'\n']) rejects(()=>normalizeMediaRequest(generation({image:{mimeType:'image/png',data,assetRef:'asset:x'}})),'INVALID_IMAGE_INPUT');
+  rejects(()=>normalizeMediaRequest(generation({image:{mimeType:'image/png',data:Buffer.alloc(1024*1024+1).toString('base64'),assetRef:'asset:x'}})),'IMAGE_INLINE_LIMIT_EXCEEDED');
   rejects(()=>normalizeMediaRequest(generation({image:{mimeType:'image/jpeg',data:png,assetRef:'asset:x'}})),'IMAGE_MIME_SIGNATURE_MISMATCH');
   rejects(()=>normalizeMediaRequest(generation({image:{mimeType:'image/png',data:png,assetRef:'https://example.org/photo'}})),'INVALID_MEDIA_REFERENCE');
 });

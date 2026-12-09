@@ -1,6 +1,7 @@
 /** Additive composition AFTER all existing exact-source/security guards.
  * The signed Android catalog, original OAuth registrar and old tools are unchanged.
  */
+import {patchCatalogResponse56, reverseCatalogResponse56} from '../catalog-diagnostics/catalog-composition.mjs';
 const IMPORT_ANCHOR = "import {registerJHEvidenceSearchTool} from '../evidence/perplexity-search.mjs';\n";
 const IMPORT = "import {installGeminiMediaService,registerGeminiMediaTools,geminiMediaRequested} from '../gemini-media/gemini-tools.mjs';\n" +
   "import {installStationStatusHost} from '../station-readonly/host.mjs';\n";
@@ -40,11 +41,12 @@ export function patchGeminiMediaRuntime56(source) {
     throw Error('GEMINI_COMPOSITION_ANCHOR_CHANGED');
   }
   const mcpAnchor = MCP_ANCHORS.find(anchor => source.includes(anchor));
-  const result = source.replace(IMPORT_ANCHOR, IMPORT_ANCHOR + IMPORT)
+  const composed = source.replace(IMPORT_ANCHOR, IMPORT_ANCHOR + IMPORT)
     .replace(HTTP_ANCHOR, HTTP_ANCHOR + STATION_ROUTE)
     .replace(mcpAnchor, SLOT + mcpAnchor)
     .replace(EVIDENCE_ANCHOR, REGISTRATION + EVIDENCE_ANCHOR);
-  if (result.replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
+  const result = patchCatalogResponse56(composed);
+  if (reverseCatalogResponse56(result).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
   return result;
 }
 
@@ -53,7 +55,7 @@ export function reverseGeminiMediaRuntime56(source) {
   if (typeof source !== 'string' || [IMPORT, SLOT, STATION_ROUTE, REGISTRATION].some(part => count(source, part) !== 1)) {
     throw Error('GEMINI_COMPOSITION_REVERSE_ANCHOR_CHANGED');
   }
-  const original = source.replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
+  const original = reverseCatalogResponse56(source).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
   if (patchGeminiMediaRuntime56(original) !== source) throw Error('GEMINI_COMPOSITION_REVERSE_SCOPE_CHANGED');
   return original;
 }
