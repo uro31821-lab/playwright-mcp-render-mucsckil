@@ -1,5 +1,6 @@
 /** Existing OAuth MCP registrar only. No new login, phone command or public media URL. */
 import {readGeminiConfiguration, createGeminiMediaService} from './gemini-service.mjs';
+import {GEMINI_INLINE_IMAGE_MAX_BASE64_CHARS} from './gemini-input-limits.mjs';
 
 export function geminiMediaRequested(env = process.env) {
   return env.JH_GEMINI_ANALYSIS_ENABLED === '1' || env.JH_GEMINI_GENERATION_ENABLED === '1';
@@ -25,10 +26,11 @@ export function registerGeminiMediaTools({registerOAuthTool, z, textResult, getS
     endSeconds: z.number().int().min(1).optional(), resolution: z.enum(['low', 'high', '360p', '720p', '1080p', '4k']).optional(),
     durationSeconds: z.number().int().min(3).max(15).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional(),
     image: z.object({mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
-      data: z.string().max(5_592_408), assetRef: z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)}).strict().optional()
+      data: z.string().max(GEMINI_INLINE_IMAGE_MAX_BASE64_CHARS), assetRef: z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/)}).strict().optional()
   }).strict();
   const annotations = {readOnlyHint: false, destructiveHint: false, openWorldHint: false};
   const common = 'Use the existing JH taskRef across chat rooms. Never invent a new task/request to replay a pending, unknown or stopped job. No Instagram, phone control, purchases, automatic regeneration, model fallback or scheduled execution. The tool does not prove that Pro Cloud credits were applied by Google.';
+  const imageLimit = ' Inline images must decode to at most 1 MiB (1,048,576 bytes); data is canonical base64, at most 1,398,104 characters. Preserve the selected original; do not truncate or silently resize. The complete serialized MCP request must fit 2,097,152 JavaScript UTF-16 code units.';
   const invoke = async (fn, raw = false) => {
     try {
       const service = getService();
@@ -42,12 +44,12 @@ export function registerGeminiMediaTools({registerOAuthTool, z, textResult, getS
   };
   registerOAuthTool('jh_gemini_media_preview', {
     title: '영비서·편비서: 영상 분석·제작 조건과 비용 확인',
-    description: 'Save a local plan and cost quote; renew an expired quote for the same unsubmitted plan. Sends no request or media to Gemini. For analysis use a public YouTube URL and explicitly report the requested time segment, not the full video. For generation pass the current explicit video-making user request and only the photo that user supplied for this purpose. Present the quoted model, duration/segment, resolution, one output and estimated API dollars before submit. ' + common,
+    description: 'Save a local plan and cost quote; renew an expired quote for the same unsubmitted plan. Sends no request or media to Gemini. For analysis use a public YouTube URL and explicitly report the requested time segment, not the full video. For generation pass the current explicit video-making user request and only the photo that user supplied for this purpose. Present the quoted model, duration/segment, resolution, one output and estimated API dollars before submit. ' + common + imageLimit,
     inputSchema: {request}, annotations: {...annotations, idempotentHint: false}
   }, ({request: input}) => invoke(s => s.preview(input)));
   registerOAuthTool('jh_gemini_media_submit', {
     title: '영비서·편비서: 확인한 영상 요청 1회 실행',
-    description: 'PAID API boundary. Call only for the current user-authorized media analysis or explicit video-generation request, after presenting the exact preview and within the configured verified credit allowance. A request to develop this feature is NOT permission to generate a sample. Reuse the preview quoteId and identical input. Returns QUEUED, never claim completion until result is available. ' + common,
+    description: 'PAID API boundary. Call only for the current user-authorized media analysis or explicit video-generation request, after presenting the exact preview and within the configured verified credit allowance. A request to develop this feature is NOT permission to generate a sample. Reuse the preview quoteId and identical input. Returns QUEUED, never claim completion until result is available. ' + common + imageLimit,
     inputSchema: {request, quoteId: z.string().uuid()},
     annotations: {...annotations, openWorldHint: true, idempotentHint: true}
   }, ({request: input, quoteId}) => invoke(s => s.submit(input, quoteId)));

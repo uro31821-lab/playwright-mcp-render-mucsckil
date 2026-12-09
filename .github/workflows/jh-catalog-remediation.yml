@@ -1,0 +1,107 @@
+name: JH Catalog Remediation
+
+on:
+  pull_request:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'jh-server/**'
+      - '.github/workflows/jh-catalog-remediation.yml'
+  push:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'jh-server/**'
+      - '.github/workflows/jh-catalog-remediation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jh-catalog-remediation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  catalog-runtime:
+    name: Node 26.14.0 / ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: declared-layout
+            sdk: declared
+            expected_owner_sdk: '1.25.2'
+          - profile: controlled-sdk-1.25.2
+            sdk: '1.25.2'
+            expected_owner_sdk: '1.25.2'
+          - profile: controlled-sdk-1.32.2
+            sdk: '1.32.2'
+            expected_owner_sdk: '1.32.2'
+    env:
+      CI: 'true'
+      JH_GEMINI_ANALYSIS_ENABLED: '0'
+      JH_GEMINI_GENERATION_ENABLED: '0'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Check out the candidate without persisted credentials
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Use the Node version observed in the current Render build
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26.14.0'
+      - name: Record source dependency manifests and install the declared layout
+        run: |
+          sha256sum package.json package-lock.json jh-server/package.json jh-server/owner-setup/package.json jh-server/owner-setup/package-lock.json jh-server/owner-setup/owner-enrollment/package.json jh-server/owner-setup/owner-enrollment/package-lock.json > "$RUNNER_TEMP/jh-catalog-source-manifests.sha256"
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          npm install --prefix jh-server --ignore-scripts --no-audit --no-fund --package-lock=false
+          npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
+          npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
+      - name: Apply a controlled dependency override in this CI checkout only
+        if: matrix.sdk != 'declared'
+        env:
+          JH_TEST_SDK: ${{ matrix.sdk }}
+        run: |
+          npm install --prefix jh-server --no-save --ignore-scripts --no-audit --no-fund --package-lock=false "@modelcontextprotocol/sdk@$JH_TEST_SDK" zod@3.25.76
+          npm install --prefix jh-server/owner-setup --no-save --ignore-scripts --no-audit --no-fund --package-lock=false "@modelcontextprotocol/sdk@$JH_TEST_SDK" zod@3.25.76
+      - name: Verify Node and the dependency actually resolved from the generated runtime location
+        env:
+          JH_EXPECTED_OWNER_SDK: ${{ matrix.expected_owner_sdk }}
+        run: |
+          node jh-server/owner-setup/catalog-diagnostics/runtime-fingerprint.mjs --graph > "$RUNNER_TEMP/jh-runtime-fingerprint-before.json"
+          node --input-type=module - <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import path from 'node:path';
+          const report=JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP,'jh-runtime-fingerprint-before.json')));
+          assert.equal(report.node,'v26.14.0');
+          const generated=report.locations.find(x=>x.label==='owner_generated_audio');
+          assert.equal(generated.sdk.version,process.env.JH_EXPECTED_OWNER_SDK);
+          assert.equal(generated.zod.version,'3.25.76');
+          assert.equal(report.ownerScopeEsm.comparedProjectRoot,true);
+          assert.equal(report.ownerScopeEsm.packages.sdk.version,process.env.JH_EXPECTED_OWNER_SDK);
+          assert.equal(report.ownerScopeEsm.packages.zod.version,'3.25.76');
+          console.log(JSON.stringify(report,null,2));
+          JS
+      - name: Verify catalog transport, full generated owner hosts and media input boundaries
+        run: |
+          node --test --test-concurrency=1 jh-server/owner-setup/catalog-diagnostics/*.test.mjs jh-server/owner-setup/gemini-media/gemini-*.test.mjs
+      - name: Verify tracked source manifests were not rewritten
+        if: always()
+        run: |
+          sha256sum -c "$RUNNER_TEMP/jh-catalog-source-manifests.sha256"
+          git diff --exit-code -- package.json package-lock.json jh-server/package.json jh-server/owner-setup/package.json jh-server/owner-setup/package-lock.json jh-server/owner-setup/owner-enrollment/package.json jh-server/owner-setup/owner-enrollment/package-lock.json
+      - name: Capture final sanitized import resolution and dependency graph
+        if: always()
+        run: node jh-server/owner-setup/catalog-diagnostics/runtime-fingerprint.mjs --graph > "$RUNNER_TEMP/jh-runtime-fingerprint-after.json"
+      - name: Preserve the sanitized CI fingerprints
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jh-runtime-fingerprint-${{ matrix.profile }}
+          path: ${{ runner.temp }}/jh-runtime-fingerprint-*.json
+          if-no-files-found: warn
+          retention-days: 7

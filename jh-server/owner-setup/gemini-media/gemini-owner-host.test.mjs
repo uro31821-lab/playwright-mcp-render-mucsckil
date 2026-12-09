@@ -289,8 +289,50 @@ try {
   assert(names.includes('life_status'), 'existing owner tool must remain registered');
   assert(names.includes('life_guide13_catalog'), 'existing guide catalog must remain registered');
 
-  // Match the exact MCP URL bundled in the installed JH plugin: /mcp?catalog=103.
-  // A passing plain /mcp test alone must not certify ChatGPT catalog discovery.
+  // Inspect the raw response, since a client schema can discard unknown fields.
+  // The active App uses /mcp; retain the older bundled query variant as a regression.
+  let rawCatalogCount = null, fullPeerContractVerified = false;
+  if (analysis || generation || stationEnabled) {
+    const withoutTopLevelSchemes = tools => tools.map(({securitySchemes, ...tool}) => tool);
+    for (const suffix of ['', '?catalog=103']) {
+      const rawResponse = await fetch(base + '/mcp' + suffix, {method: 'POST', headers: {
+        Authorization: 'Bearer ' + process.env.LIFE_HUB_TOKEN,
+        'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': '2024-11-05'
+      }, body: JSON.stringify({jsonrpc: '2.0', id: 'raw-catalog-fixture', method: 'tools/list', params: {}})});
+      assert.equal(rawResponse.status, 200);
+      const raw = await rawResponse.json();
+      const tools = raw.result.tools;
+      assert.deepEqual(withoutTopLevelSchemes(tools), withoutTopLevelSchemes(list.tools),
+        'raw output and parsed client must preserve all existing catalog fields');
+      for (const tool of tools) {
+        assert.deepEqual(tool.securitySchemes, tool._meta.securitySchemes,
+          tool.name + ': final JSON must advertise the same OAuth schemes at both locations');
+      }
+      rawCatalogCount = tools.length;
+      if (process.env.JH_PEER_PREPARATION_NOTICE_JSON) {
+        const contract = JSON.parse(readFileSync(ROOT + '/catalog-diagnostics/catalog-contract.fixture.json', 'utf8'));
+        assert.deepEqual(tools.map(tool => tool.name).sort(), contract.fullPeerToolNames);
+        assert(contract.preservedToolNames.every(name => tools.some(tool => tool.name === name)),
+          'every original 93 tool name must remain registered');
+        for (const [name, expectedHash] of Object.entries(contract.changedDescriptionSha256)) {
+          const description = tools.find(tool => tool.name === name).description;
+          assert.equal(createHash('sha256').update(description).digest('hex'), expectedHash,
+            name + ': current description must survive final catalog processing');
+        }
+        const workInput = tools.find(tool => tool.name === 'jh_ask_peer').inputSchema.properties.workInput;
+        const branches = workInput.anyOf || workInput.oneOf;
+        assert.equal(branches.length, 20, 'current workInput contract has 20 branches');
+        assert.deepEqual(branches.map(branch => [...(branch.required || [])].sort()).sort(), contract.workInputRequiredFields);
+        const reservation = tools.find(tool => tool.name === 'life_reservation_link_assistant');
+        assert(reservation.inputSchema.properties.links.items.properties.source_kind.enum.includes(contract.reservationRequiredSource));
+        fullPeerContractVerified = true;
+      }
+    }
+  }
+
+  // Also exercise the query URL found in the bundled connection file. Neither
+  // local endpoint test alone certifies ChatGPT's collection or storage result.
   const catalogClient = new Client({name: 'jh-gemini-catalog-103-probe', version: '0.0.1'}, {capabilities: {}});
   try {
     await catalogClient.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp?catalog=103'), {
@@ -377,6 +419,7 @@ try {
   assert.equal(externalFetchAttempts, 0);
   console.log('JH_GEMINI_OWNER_HTTP ' + JSON.stringify({health: health.status, noAuth: unauth.status,
     wrongBearer: wrongBearer.status, mediaTools: mediaNames.length, analysis, generation, outcomes,
+    rawCatalogCount, fullPeerContractVerified,
     stationOutcome, externalFetchAttempts, legacyToolsPreserved: true, durable: running.durableCircuitInstalled,
     lifeRuntime: running.lifeRuntimeInstalled, synthetic: true, phone: false, render: false}));
 } finally {
@@ -415,6 +458,10 @@ const cases = [
   {name: 'generation ON, analysis OFF; pending approval parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '0', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'pending-approval'}, analysis: false, generation: true},
   {name: 'both ON; followup parent', env: {JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'followup'}, analysis: true, generation: true},
   {name: 'both ON; complete audio-camera-peer parent', env: {
+    JH_CATALOG_DIAGNOSTICS: '1',
+    // Catalog registration only; the probe refuses every external fetch.
+    JH_EVIDENCE_SEARCH_ENABLED: '1', PERPLEXITY_API_KEY: 'SYNTHETIC_CATALOG_ONLY_NO_PROVIDER_KEY',
+    JH_NEWS_FULLTEXT_REVIEW_ENABLED: '1', JH_NEWS_FULLTEXT_CATALOG_SCOPE: 'CI_SYNTHETIC_LOCAL_ONLY',
     JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1', JH_GEMINI_TEST_BASE_MODE: 'audio',
     JH_EBISEO_AUDIO_ENABLE: 'EXPLICIT_EBISEO_AUDIO_V05',
     JH_MOBILE_WEB_13_MODE: 'EXPLICIT_SIGNED_ANDROID_RIGHT_13_V1',
@@ -472,6 +519,24 @@ for (const c of cases) test('real generated owner HTTP: ' + c.name, {timeout: 60
     assert.equal(receipt.externalFetchAttempts, 0);
     assert.equal(receipt.stationOutcome, c.station ? 'owner_consent_and_scoped_status_received' : 'disabled');
     assert.equal(receipt.legacyToolsPreserved, true);
+    assert.equal(receipt.fullPeerContractVerified, !!c.env.JH_PEER_PREPARATION_NOTICE_JSON);
+    const diagnostics = run.stdout.split('\n').filter(line => line.startsWith('JH_CATALOG_DIAGNOSTIC '))
+      .map(line => JSON.parse(line.slice('JH_CATALOG_DIAGNOSTIC '.length)));
+    if (c.env.JH_CATALOG_DIAGNOSTICS === '1') {
+      assert(diagnostics.length >= 2, 'both actual App and bundled query catalogs must produce local receipts');
+      for (const record of diagnostics) {
+        assert.equal(record.event, 'local_http_finish'); assert.equal(record.captureState, 'complete_catalog_json');
+        assert.equal(record.catalog.toolCount, receipt.rawCatalogCount);
+        assert.equal(record.catalog.mirroredSchemeCount, receipt.rawCatalogCount);
+        assert.equal(record.catalog.conflictingSchemeCount, 0);
+        assert.equal(record.peerReceiptVerified, false); assert.equal(record.hostCatalogStorageVerified, false);
+        assert.match(record.runtimeSha256, /^[a-f0-9]{64}$/);
+        assert.match(record.ownerSetupLockSha256, /^[a-f0-9]{64}$/);
+      }
+      const serialized = JSON.stringify(diagnostics);
+      for (const secret of ['GEMINI_SYNTHETIC_LOOPBACK_TOKEN_ONLY_20261127', 'Synthetic test counter',
+        'private-test-fixture', 'WRONG_SYNTHETIC_TOKEN', 'raw-catalog-fixture']) assert(!serialized.includes(secret));
+    } else assert.equal(diagnostics.length, 0, 'diagnostics must remain silent unless explicitly enabled');
     assert.equal(receipt.durable, true); assert.equal(receipt.lifeRuntime, true);
     assert.equal(receipt.synthetic, true); assert.equal(receipt.phone, false); assert.equal(receipt.render, false);
     if (c.analysis || c.generation) {

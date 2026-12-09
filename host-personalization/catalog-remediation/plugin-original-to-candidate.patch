@@ -1,0 +1,461 @@
+--- a/skills/jh-assistant-hub/references/ordinary-response.md
++++ b/skills/jh-assistant-hub/references/ordinary-response.md
+@@ -144,6 +144,26 @@
+ - 동료가 회신하면 호스트가 원 SDK 패킷을 당시 바인딩·발신·수신과 함께 `host.peerObservations`에 보관한다. 역할 판독 반환에는 최초 요청의 `expectedRequestRef`를, 별도 읽기가 필요하면 실제로 관찰한 `observedPeerRead`도 넣는다. 후보 답이나 사용자 메시지의 번호를 호스트 원본으로 사용하지 않는다. 업무에서 사용할 특정 값이나 구절을 호스트가 확인했다면 같은 기록의 `observedFact`에 그 원문을 담는다.
+ - `ordinary.reply`의 `response.selfCheckResult`에는 `action, statement, facts`를 넣는다. 각 `facts` 항목의 `actor, replyRef, excerpt`는 동료의 실제 회신 및 주담당 문단에 함께 나타나는 사실을 가리킨다. `verify`·`hold`일 때는 `metacognitiveNotice(plan, decision)`이 돌려준 미확정·보류 문구와 확인된 사실만 주담당 본문에 쓴다. 사용자 중지나 근거 정정 뒤에는 이전 판단을 다시 붙이지 않는다. `ordinary.readback`은 같은 요청에 대해 실제로 읽은 화면을 비교한다.
+ - 전후 판단과 사용한 회신번호는 `preSend.trace.before/after/usedReplyRefs`에 있다. 접근이 허용된 기존 업무 원장에 기록할 때는 `observeMetacognition` 또는 기존 학습 CLI의 `observe`를 사용한다. 최초 판단에 작업 ID가 아직 없으면 기존 START를 저장한 뒤 같은 소유자의 업무 원장을 다시 읽는다. `observe`에 `startBinding:{taskStore,event}`를 함께 전달하면 START의 지문·대화·원본·담당·조건판이 일치할 때 최초 판단도 같은 작업으로 연결된다. START 확인 전에는 업무를 새로 만들지 않는다. 합성·운영·미관찰 범위와 정정 이력을 구분하고, 호출 수·비용·지연은 실측이 있을 때만 기록한다. 표시 확인이나 시험 통과만으로 실제 개선 효과를 기록하지 않는다.
++
++## 동료 입력 사전 판정
++
++`workInput`을 보내는 호스트는 이번 대화에서 실제 제공된 `jh_ask_peer` 정의를 `openPeerTurn({threadId,turnId,askPeer,activePeerTool})`의 `activePeerTool`로 전달한다. 서버의 최신 `tools/list`, 이 패키지의 계약 파일, 시험 fixture를 현재 대화의 도구 정의 대신 사용하지 않는다. `peer-capabilities.mjs`는 실제 정의의 수신자·자료 분기·전체 전송 인수를 검사한다. 현재 구현한 Draft-07 부분집합 밖의 조건, 해소되지 않는 참조, 불완전한 정의는 지원 여부 미확인으로 둔다.
++
++이 문서의 모든 구형 질문 마커는 확인된 구형 입력 세대에 기존 구현 경로가 있고, **질문·회신번호 요청·개행·마커·이스케이프된 JSON을 전부 합친 question이 2,200 Unicode codepoint 이하**일 때만 사용한다. 한글과 이모지를 같은 codepoint 기준으로 센다. 일부 자료의 누락·요약·자동 분할로 제한을 맞추지 않는다. 구조화된 자료를 받을 수 있으면 전체 `workInput`을 유지한다. 구형 경로도 기존의 정확한 역할별 마커만 사용하며 다른 업무를 운반하는 범용 명령은 추가하지 않는다.
++
++| 사전 판정 | 처리 |
++| --- | --- |
++| `supported_typed` | 현재 도구 규격으로 전체 `workInput`과 실제 인수 전체를 검증한 뒤 전송 |
++| `supported_legacy` | 확인된 구형 세대에서 해당 역할의 기존 마커에 전체 입력을 넣고 총 길이와 실제 인수를 검증한 뒤 전송 |
++| `blocked_schema_stale` | 현재 정의에 수신자 또는 사용 가능한 기존 입력 경로가 없음. 전송 보류 |
++| `blocked_schema_inconclusive` | 도구 정의·분기·참조·검증 조건을 확인할 수 없음. 규격을 추측하지 않고 전송 보류 |
++| `blocked_legacy_payload_limit` | 전체 구형 question이 2,200 codepoint를 넘음. 원문을 유지하고 전송 보류 |
++| `blocked_question_limit` | 구조화 경로나 평문 경로에서도 question 자체가 상한을 넘음. 전송 보류 |
++| `blocked_input_invalid` | 확인된 규격에 입력값 또는 실제 전송 인수가 맞지 않음. 다른 경로로 재시도하지 않고 입력 문제 표시 |
++
++차단은 `code='PEER_PREFLIGHT_BLOCKED'` 예외이며 `preflight`에 상태·사유·`inputPreserved:true`·`callDispatched:false`가 있다. 길이 초과의 기존 오류 메시지 `PEER_QUESTION_TOO_LONG`은 유지한다. 원래 전체 요청은 같은 호출자가 읽을 수 있는 비열거·불변 `error.originalRequest`에 보존하며 일반 JSON 오류 기록에 원문을 넣지 않는다. 원문을 새 로그·원장·외부 도구로 자동 저장하지 않는다. 이 예외를 성공 응답·동료 회신번호·M4 실행 완료 기록으로 바꾸지 않는다.
++
++장문 차단은 잘못된 전송과 원문 손실을 막는 오류 처리이며, 장문 계산의 기능 복구나 ChatGPT의 도구 목록 갱신 완료를 뜻하지 않는다. 이번 경로는 새 로컬 계산기를 실행하지 않는다. 호스트가 실제로 갱신한 도구 정의를 받은 이후, 같은 원문과 기존 중복 방지 범위로 명시적으로 다시 처리한다. 통신 실패 뒤 재시도는 첫 실제 인수와 같은 retryKey를 유지한다. 전송 여부가 불명확한 업무를 다른 경로로 자동 재실행하지 않는다. 감사용 요청 식별 계산에는 실제 호출을 가장하지 않는 순수 함수 `peerRequestKey`를 사용한다.
+ 
+ ## 한 대화방에서 동료 업무를 마칠 때
+ 
+@@ -200,7 +220,7 @@
+ 
+ 1. `actor=photo`, 실제 주담당 requester와 목적을 유지한다. workInput은 생략한다. question의 첫 부분에 원래의 자연어 질문을 넣는다. 사용자가 번호를 요청한 경우에만 본문 끝에 “회신번호도 알려 주세요.”를 붙인다.
+ 2. 본문 다음에 실제 줄바꿈 한 번을 넣고 마지막 한 줄을 `JH_PHOTO_OBSERVATIONS_V1=`에 이어 한 줄짜리 JSON 배열로 작성한다. 배열을 observations 객체로 한 번 더 감싸지 않는다. 마커는 행 첫 칸부터 쓰며 그 뒤에는 설명·빈 줄이 없다. 호스트 실행기로 연결하면 현재 호출 목록에서 받은 jh_ask_peer 도구 정의를 `openPeerTurn`의 activePeerTool로 전달한다.
+-3. 이번 대화에서 선택한 비민감 관찰만 최대 16행 전달한다. ref, match, 실제 captureTimeMs 또는 null, 확인된 detail만 쓴다. 본문과 배열을 합쳐 최대 2,200자다. 중요한 행·날짜를 잘라내거나 분할 계산한 결과를 전체 최종 목격으로 확정하지 않는다. 관찰 자료가 빠졌으면 필요한 항목을 알려주고 사용자가 요청한 경우 대화에 이미 있는 자료 범위의 설명을 제공한다. 원본 앨범 열람·기기 확인·촬영·저장으로 보고하지 않는다.
++3. 이번 대화에서 선택한 비민감 관찰만 최대 16행 전달한다. ref, match, 실제 captureTimeMs 또는 null, 확인된 detail만 쓴다. 본문·회신번호 요청·개행·마커·JSON을 합쳐 최대 2,200 Unicode codepoint다. 중요한 행·날짜를 잘라내거나 분할 계산한 결과를 전체 최종 목격으로 확정하지 않는다. 관찰 자료가 빠졌으면 필요한 항목을 알려주고 사용자가 요청한 경우 대화에 이미 있는 자료 범위의 설명을 제공한다. 원본 앨범 열람·기기 확인·촬영·저장으로 보고하지 않는다.
+ 4. 기간·장소와 판정은 현재 기록에 근거한다. 도구가 반환한 native 결과·동료·연산명을 대조해 첫 답에 반영한다. 번호 요청이나 실패 확인을 이유로 두 가지 입력 방식을 같은 질문에서 연이어 실행하지 않는다. 사용자가 JSON을 만들거나 새 방을 열 필요가 없다.
+ 
+ ## 일반 링크와 열기 요청
+@@ -227,7 +247,7 @@
+ 
+ - 공문비서에게 제공된 안내와 정정본을 대조시킬 때는 `actor=official_document`와 `workInput={noticeId,documents:[{ref,noticeId,text}, ...]}`를 쓴다. text에는 «대상: …», «제출기한: …», «제출처: …»가 적힌 줄과 적용 조건을 원문 그대로 담는다. 임의로 붙인 필드 라벨, 요약으로 바꿔 쓴 원문, 적용 예외를 생략한 발췌문을 확인 근거로 쓰지 않는다. 정정본에는 원문이 가리키는 직전 문서 번호 `corrects`와 범위 `mode`(부분 정정 `amend`, 전체 대체 `replace`)를 넣는다. 접수 여부, 법적 의무, 제재는 이 계산의 결과가 아니다. 정정관계가 불분명하거나 조건이 복잡하면 누락 없이 역할 지침에 따라 원문을 읽고 판단 범위를 알린다.
+ - 역비서에게 주어진 두 서기 연대의 겹침·순서를 확인시킬 때는 `actor=history`와 `workInput={periods:[{label,start,end},{label,start,end}]}`를 쓴다. label은 기록의 이름, 연도는 1~9999의 정수이며 모르는 경계는 null로 둔다. 두 끝 연도를 모두 포함한다. 실제 역사 사실이나 다른 역법의 연대는 주어진 표만으로 확인되지 않는다.
+-- 현재 입력 목록에 해당 형식이 없으면 workInput을 생략하고 질문의 마지막에 줄바꿈 한 번 후 공문은 `JH_NOTICE_V1=` 뒤에 같은 안내 객체, 역사는 `JH_HISTORY_PERIODS_V1=` 뒤에 두 행의 배열을 한 줄 JSON으로 넣는다. 번호를 요청했다면 일반 질문 문장에 «회신번호도 알려 주세요.»를 먼저 적는다. 두 형식을 함께 보내지 않는다. 자료가 길면 임의로 자르지 말고 현재 가능한 원문 읽기 경로를 사용한다.
++- 동료 입력 사전 판정에서 기존 구형 경로가 허용되면 workInput을 생략하고 질문의 마지막에 줄바꿈 한 번 후 공문은 `JH_NOTICE_V1=` 뒤에 같은 안내 객체, 역사는 `JH_HISTORY_PERIODS_V1=` 뒤에 두 행의 배열을 한 줄 JSON으로 넣는다. 번호를 요청했다면 일반 질문 문장에 «회신번호도 알려 주세요.»를 먼저 적는다. 두 형식을 함께 보내지 않는다. 자료가 길면 임의로 자르지 말고 현재 가능한 원문 읽기 경로를 사용한다.
+ - 운영 응답의 `notice_current_terms` 또는 `compare_supplied_year_ranges`와 상태를 확인한다. 불명확한 결과는 실제 제출처·날짜·겹침이 확인됐다고 쓰지 않는다. 동료가 같은 대화에서 글을 작성한 경우에는 그 경로로 기록하고, 원본을 더 보려면 현재 허용된 실제 조회의 결과를 쓴다.
+ 
+ ## 요구서류와 회상 기록
+@@ -236,20 +256,20 @@
+ 
+ - 관비서 입력은 `{requirements:[{id,document_type,subject_ref,source_ref,confirmed}],documents:[{ref,document_type,subject_ref,read_status}]}`이다. 원문 식별자와 서류의 대상을 보존한다. 사용자가 제공한 요구 목록이 전부라고 밝힌 경우만 requirements_complete, 보유 목록이 전부라고 밝힌 경우만 inventory_complete를 true로 둔다. 철저히 확인된 제공 자료에는 read_status=verified를 넣는다. 제출조건·발급일·대상기간·형식·대상자·기준일을 임의로 만들지 않는다. 대조 기준일 as_of는 YYYY-MM-DD다. 출력은 목록 대조이며 실제 접수·발급이나 기관의 판단을 증명하지 않는다.
+ - 응비서 입력은 `{birthYear,records:[{label,year}]}`다. 출생연도는 사용자가 제공했거나 이미 명확히 확인한 값, 각 기록의 label은 첫 방영·재방문·실제 관람 등 원문에서 확인되는 사건, year는 그 시점의 서기 연도다. 같은 작품의 방영연도와 본 해를 혼동하지 않는다. 모르면 null로 둔다. 세는나이는 해당 연도에서 출생연도를 빼고 1을 더한다. 출생연도와 같은 해는 날짜의 선후를 단정하지 않는다.
+-- 현재 도구의 workInput 목록에 요구서류형(requirements) 또는 회상형(birthYear와 records)이 보이면 해당 형식을 쓴다. 이전 대화에서 그 형식이 보이지 않으면 workInput을 생략하고, 동료에게 보내는 질문의 마지막 별도 줄에 각각 `JH_DOCUMENT_LIST_V1=` 또는 `JH_NOSTALGIA_AGES_V1=` 뒤에 전체 객체를 한 줄 JSON으로 넣는다. 회신번호 요청은 그 앞에 쓴다. 요청 자료의 일부를 누락해 길이 제한을 맞추지 않는다. 사용자는 그대로 자연어로 물으면 된다.
++- 현재 도구의 workInput 목록에 요구서류형(requirements) 또는 회상형(birthYear와 records)이 보이면 해당 형식을 쓴다. 사전 판정에서 확인된 구형 세대의 경로가 허용되면 workInput을 생략하고, 동료에게 보내는 질문의 마지막 별도 줄에 각각 `JH_DOCUMENT_LIST_V1=` 또는 `JH_NOSTALGIA_AGES_V1=` 뒤에 전체 객체를 한 줄 JSON으로 넣는다. 회신번호 요청은 그 앞에 쓴다. 요청 자료의 일부를 누락해 길이 제한을 맞추지 않는다. 사용자는 그대로 자연어로 물으면 된다.
+ - 새 자료 또는 정정으로 결론이 달라질 수 있으면 그 시점의 자료로 대조한다. 서버 회신의 작업명은 각각 compare_supplied_documents와 korean_counting_age_at_record다. 정보가 부족하면 미확인 이유를 알리고 실제 준비·제출 완료나 개인의 당시 경험을 추정하지 않는다.
+ 
+ ## 두 견적이나 협업 기록을 비교할 때
+ 
+ - 수리비서(repair)에게 원문 두 개를 보내 작업별 포함·제외·별도 비용·미기재를 비교한다. 입력은 `{scopeItems:[항목명],quotes:[{ref,entries:[{item,status,note?}]}]}`이며 두 견적 각각의 ref를 원문에서 보존한다. status는 included, excluded, extra 또는 unclear다. 작업이 적혀 있지 않으면 해당 견적의 entries에 억지로 넣지 않는다. 조건·수량·단서가 있으면 note에 원문을 담는다. 표기되지 않은 작업의 무료 제공·작업 발주·총액을 추정하지 않는다.
+ - 제안비서(suggestion)는 `{route:{from,to,context},workRecords:[{task,from,to,context,source,returned,room?,outcome?,outcomeRef?,outcomeNote?}]}`를 받아 지정한 방향과 상황의 실제 업무·중복·이득을 검토한다. from/to는 비서 ID, task는 업무 식별자, context는 원문에 주어진 같은 작업 상황이다. 방이 달라져도 같은 업무는 같은 task로 보낸다. 원문에서 확인된 업무는 field, 시험은 trial, 출처 불명은 unknown이다. 회신 도착 여부는 true/false/null이다. outcome과 확인 자료가 있을 때만 원문에 근거해 helpful/unhelpful/unconfirmed와 근거 번호·내용을 보낸다. 모르는 필드를 채워서 결론을 만들지 않는다. 가상 사례라면 그 지문 속 판정으로 설명한다. 기준에 해당하면 아이디어비서·제안비서의 공동 검토 대상이다. 이 조회로 실제 업무 기록, 제안 제출, 주인님 승인, 강화 적용을 만들지 않는다.
+-- 현재 workInput에 scopeItems 또는 workRecords가 있으면 해당 구조를 직접 전달한다. 기존 대화에 그 형식이 없으면 평문 질문 끝의 마지막 별도 줄에 각각 `JH_REPAIR_QUOTES_V1=` 또는 `JH_COOPERATION_REVIEW_V1=` 뒤에 전체 객체를 한 줄 JSON으로 보낸다. 번호를 요청하면 그 앞의 질문에 붙인다. 두 경로 중 하나로 한 번 보낸다. 원문을 임의로 잘라 길이 제한을 맞추지 않는다. 새 정정 사항은 기존 자료에 반영해 다시 대조한다.
++- 현재 workInput에 scopeItems 또는 workRecords가 있으면 해당 구조를 직접 전달한다. 사전 판정에서 해당 구형 경로가 허용되면 평문 질문 끝의 마지막 별도 줄에 각각 `JH_REPAIR_QUOTES_V1=` 또는 `JH_COOPERATION_REVIEW_V1=` 뒤에 전체 객체를 한 줄 JSON으로 보낸다. 번호를 요청하면 그 앞의 질문에 붙인다. 두 경로 중 하나로 한 번 보낸다. 원문을 임의로 잘라 길이 제한을 맞추지 않는다. 새 정정 사항은 기존 자료에 반영해 다시 대조한다.
+ 
+ ## 메뉴 구성과 예약 가능 시간을 대조할 때
+ 
+ - 메뉴 두 개의 같은 항목을 비교할 때 먹비서(food)에 `{menuItems:[항목명],menus:[{ref,entries:[{item,status,quote}]}]}`를 보낸다. 각 메뉴의 ref는 메뉴명 또는 자료명이다. quote는 제공된 정확한 문구이고, status는 included(기본 포함), excluded(제외), optional(선택 가능), extra(추가 비용), conditional(조건부), unclear(원문으로 불분명) 중에서 고른다. 선택이 가능하다는 이유로 무료로 해석하지 않는다. 적혀 있지 않은 항목은 그 메뉴의 entries에서 생략한다. 인용에서 확인할 수 있는 가격·수량·선택 조건은 보존한다. 결과는 제공받은 메뉴 기준이다.
+ - 예약비서(reservation)에 `{window:{day,earliestStart,latestEnd,includeEarliest?,includeLatest?},slots:[{ref,day,start,end}]}`를 보내 고정 회차 전체가 요청 시간 안에 들어오는지 대조한다. day는 YYYY-MM-DD, 시각은 같은 현지 날짜의 HH:mm이다. 원문이 같은 날임을 명시하고 실제 날짜를 주지 않았으면 두 자료에 same_day를 쓴다. 모르는 날짜와 시각은 null로 보낸다. 시간 조건 ‘이상·이하’나 ‘부터·까지’는 양 끝을 포함하고, ‘초과·미만’은 해당 include 값을 false로 보낸다. 장소나 시간대를 추정해 맞추지 않는다. 현재 좌석·실시간 이용 가능 여부·예약 완료를 추론하지 않는다.
+-- 현재 연결의 workInput이 menuItems 또는 slots를 받으면 해당 구조를 쓴다. 기존 도구에 형식이 없으면 첫 동료 질문의 마지막 줄에 각각 `JH_MENU_TERMS_V1=` 또는 `JH_RESERVATION_TIMES_V1=` 뒤에 전체 객체를 JSON 한 줄로 보낸다. 회신번호 요청은 그 앞 평문 질문에 넣는다. 한 질문에서 같은 자료를 중복 전송하지 않는다. 후속에서 메뉴가 정정되거나 시간 조건이 바뀌면 같은 대화에서 해당 동료에게 바뀐 원문으로 새로 확인한다.
++- 현재 연결의 workInput이 menuItems 또는 slots를 받으면 해당 구조를 쓴다. 사전 판정에서 해당 구형 경로가 허용되면 첫 동료 질문의 마지막 줄에 각각 `JH_MENU_TERMS_V1=` 또는 `JH_RESERVATION_TIMES_V1=` 뒤에 전체 객체를 JSON 한 줄로 보낸다. 회신번호 요청은 그 앞 평문 질문에 넣는다. 한 질문에서 같은 자료를 중복 전송하지 않는다. 후속에서 메뉴가 정정되거나 시간 조건이 바뀌면 같은 대화에서 해당 동료에게 바뀐 원문으로 새로 확인한다.
+ 
+ ## 촬영안과 음향 설정 메모를 대조할 때
+ 
+@@ -257,7 +277,7 @@
+ 
+ 제공된 두 음향 설정 메모의 명시된 밴드와 출력값을 비교할 때는 이비서(audio)에게 `{audioItems:[항목명],presets:[{ref,entries:[{item,value,unit}]}]}`를 보낸다. 제공된 숫자와 단위(%, dB, dBFS, 단계)를 보존하고 미상 값이나 단위는 null로 보낸다. 언급되지 않은 항목은 추가하지 않는다. 1 kHz와 1000 Hz처럼 단순 주파수 표기를 대응시킬 수 있지만 다른 단위나 채널을 환산해 비교하지 않는다. 제공 기록이 실제 기기에서 적용됐는지는 이 대조로 확인할 수 없다.
+ 
+-현재 연결의 workInput에 cameraCriteria 또는 audioItems가 있으면 해당 구조를 쓴다. 예전 연결에 그 형식이 없으면 각각 `JH_CAMERA_PLANS_V1=` 또는 `JH_AUDIO_PRESETS_V1=` 뒤에 전체 자료를 한 줄 JSON으로 담아 동료 질문의 마지막 별도 줄로 보낸다. 번호를 요청하면 그 앞의 평문 질문에 요청을 포함한다. 조건이나 메모가 정정되면 같은 방의 해당 동료에게 변경된 자료만 반영해 새로 확인한다. 촬영이나 기기 조작 지시는 이 자료에 넣지 않는다.
++현재 연결의 workInput에 cameraCriteria 또는 audioItems가 있으면 해당 구조를 쓴다. 사전 판정에서 해당 구형 경로가 허용되면 각각 `JH_CAMERA_PLANS_V1=` 또는 `JH_AUDIO_PRESETS_V1=` 뒤에 전체 자료를 한 줄 JSON으로 담아 동료 질문의 마지막 별도 줄로 보낸다. 번호를 요청하면 그 앞의 평문 질문에 요청을 포함한다. 조건이나 메모가 정정되면 같은 방의 해당 동료에게 변경된 자료만 반영해 새로 확인한다. 촬영이나 기기 조작 지시는 이 자료에 넣지 않는다.
+ 
+ ## 제공된 보험 약관과 선호 정정 기록을 확인할 때
+ 
+@@ -265,7 +285,7 @@
+ 
+ 에비서(personal)는 이번 요청으로 제공된 선호 기록에 한해 기본 선호와 해당 회차 적용값을 확인한다. `{preferenceQuery:{context,item,occasion?},preferenceRecords:[{ref,context,item,order,scope,occasion?,action,value?}]}`에 같은 맥락·항목을 식별할 표기를 쓴다. 기본 선호의 scope는 standing, 특정 회차만의 예외는 once이며 그 회차 이름을 occasion에 담는다. 기본만 묻는 경우 query의 occasion을 생략한다. order는 원문에서 확인한 순번이며 순서가 불명확하면 null로 둔다. 명시적으로 설정·정정한 값은 action=set에, 철회는 action=withdraw로 두고 value를 생략하거나 null로 둔다. 순서 또는 적용값을 확인하지 못했다면 그 사실을 그대로 전한다. 지정 회차의 일회 예외를 철회하면 확인된 기본값을 적용한다. 이 확인 요청은 선호 저장이나 계정 변경을 수행하지 않는다.
+ 
+-현재 도구가 해당 역할의 workInput 형식을 제공하면 구조화된 자료를 보낸다. 이전 도구 목록이 표시된 방에서는 마지막 별도 줄에 보험은 `JH_INSURANCE_EXCERPTS_V1=`, 선호는 `JH_PREFERENCE_REVISIONS_V1=` 뒤 전체 입력을 한 줄 JSON으로 붙인다. 회신번호를 요청하면 앞의 질문에 그 요청을 둔다. 정정이나 철회가 추가되면 같은 방에서 관련 원문과 후속 기록을 함께 대조하고, 확인된 동료 회신을 현재 답변에 반영한다.
++현재 도구가 해당 역할의 workInput 형식을 제공하면 구조화된 자료를 보낸다. 사전 판정에서 해당 구형 경로가 허용되면 마지막 별도 줄에 보험은 `JH_INSURANCE_EXCERPTS_V1=`, 선호는 `JH_PREFERENCE_REVISIONS_V1=` 뒤 전체 입력을 한 줄 JSON으로 붙인다. 회신번호를 요청하면 앞의 질문에 그 요청을 둔다. 정정이나 철회가 추가되면 같은 방에서 관련 원문과 후속 기록을 함께 대조하고, 확인된 동료 회신을 현재 답변에 반영한다.
+ 
+ ## 복약 안내문과 매매일지 규칙의 원문을 확인할 때
+ 
+@@ -273,7 +293,7 @@
+ 
+ 열비서(tropical_trading)는 사용자가 이번 업무에 제공한 규칙 원문과 그 규칙을 명시적으로 정정·철회한 자료를 확인한다. 입력은 `{ruleName,ruleRecords:[{rule,ref,action,quote,corrects?}]}`다. 최초 원문은 original, 정정은 revise, 철회는 withdraw를 쓰고 정정 또는 철회의 corrects는 원자료가 지목한 기록 ref로 둔다. 입력 배열의 순서나 최신처럼 보이는 제목만으로 유효한 규칙을 선택하지 않는다. 현재 문구, 명시적 철회, 판단에 필요한 원문 부족을 구분한다. 가상 규정 검토를 실제 보유·거래·규칙 저장에 반영하지 않는다.
+ 
+-현재 도구에 해당 자료 구조가 있으면 workInput을 쓴다. 이전 입력 목록을 사용하는 방에서는 질문 마지막 별도 줄에 약은 JH_MEDICATION_LEAFLETS_V1=, 열은 JH_TRADING_RULE_V1= 뒤에 전체 자료를 한 줄 JSON으로 전달한다. 회신번호를 요청할 때는 그 앞의 평문 질문에 요청을 포함한다. 한 방에서 자료가 정정되면 바뀐 원문과 필요한 앞 기록을 함께 보내 확인한 내용을 주담당의 답에 반영한다.
++현재 도구에 해당 자료 구조가 있으면 workInput을 쓴다. 사전 판정에서 해당 구형 경로가 허용되면 질문 마지막 별도 줄에 약은 JH_MEDICATION_LEAFLETS_V1=, 열은 JH_TRADING_RULE_V1= 뒤에 전체 자료를 한 줄 JSON으로 전달한다. 회신번호를 요청할 때는 그 앞의 평문 질문에 요청을 포함한다. 한 방에서 자료가 정정되면 바뀐 원문과 필요한 앞 기록을 함께 보내 확인한 내용을 주담당의 답에 반영한다.
+ 
+ ## 억제와 공동 제안의 호스트 연결
+ 
+--- a/skills/jh-assistant-hub/references/runtime-source.json
++++ b/skills/jh-assistant-hub/references/runtime-source.json
+@@ -77,7 +77,16 @@
+     "scripts/chat-input.mjs": "e67d50966a54a652a5958b15aff8c447c92cac79839b3ecd01d34f217b67c494",
+     "scripts/interaction-policy.mjs": "34a63d1041bbac13346adbc47520a1079d6f7e9da86dd7ac707485af3512c0e5",
+     "tests/chat-input.test.mjs": "f755ef73fe8ca851fd9477fa2d4e94409aa0cfc320f8c06e3819eba5b0645964",
+-    "references/chat-input-verification.json": "575898dcc8c1b1fed61c508211d76def0565b40bbdf88af2dafa23351e12bb0b"
++    "references/chat-input-verification.json": "575898dcc8c1b1fed61c508211d76def0565b40bbdf88af2dafa23351e12bb0b",
++    "references/ordinary-response.md": "12679fb2d09ed216ce1c8b1059380274254eda3844208e6a3e6436cee26bca70",
++    "references/peer-legacy-inputs.json": "2cccc0b3f54ec716dd3d827eb7f01e148b0e41dabdb0eaf5efbaf6d6256a1499",
++    "scripts/m4-release-audit.mjs": "c0aa5b25eaa44a4f018b114b0d7a8a92d02ec7eae945be95e30852084bcb07ad",
++    "scripts/peer-capabilities.mjs": "0ed1cfc14d2ca32a220ac1030931149169bc67d17fb6aa09b3b70a785075cb26",
++    "scripts/peer-turn.mjs": "ab31c64d6121d830bad8ce0ed21bb049705a14d39dcb4f6822185933c7540842",
++    "tests/fixtures/peer-host-fixtures.mjs": "375b118c99a96b375f984df481a6de356dab8bdede6a6c3e04ba58fac9fc37f7",
++    "tests/fixtures/peer-host-tools.json": "24f18d50d73558edfee5a5951d2b579b9ce6133986112ea644da2765b534e370",
++    "tests/ordinary-mesh.test.mjs": "0c485d6f2f6c8d71aad99f84586d04ce186588925279c447eff6e49110065c0e",
++    "tests/peer-preflight.test.mjs": "cad523396cfdd234e8d563b9330fed8207d6a6ba437c1a1ed4bf4791acf526ab"
+   },
+   "note": "Original repository provenance is retained. This overlay refreshes hashes only for its affected paths; older entries retain their earlier provenance scope. Actual private-plugin publication and saved-source readback require separate receipts.",
+   "additionalPluginOverlays": [
+@@ -1267,5 +1276,43 @@
+     "originalApprovalRequired": true,
+     "executesExternalActions": false,
+     "livePhoneVerified": false
++  },
++  "peerInputPreflight": {
++    "status": "local_candidate",
++    "baseVersion": "1.34.327",
++    "baseReleaseId": "pluginrel_6b18398eeacc8191a605b8a6ef6650c0",
++    "changedPaths": [
++      "references/ordinary-response.md",
++      "references/peer-legacy-inputs.json",
++      "scripts/m4-release-audit.mjs",
++      "scripts/peer-capabilities.mjs",
++      "scripts/peer-turn.mjs",
++      "tests/fixtures/peer-host-fixtures.mjs",
++      "tests/fixtures/peer-host-tools.json",
++      "tests/ordinary-mesh.test.mjs",
++      "tests/peer-preflight.test.mjs"
++    ],
++    "scope": "Actual host definition preflight, complete original input preservation, existing legacy carriers and retry identity",
++    "runtimeDependenciesAdded": false,
++    "hostDefinitionRequiredForWorkInput": true,
++    "hostDefinitionSource": "Actual current conversation jh_ask_peer definition supplied by the host; no server catalog or bundled fixture substitution",
++    "unstructuredPeerPathPreserved": true,
++    "localCalculatorAdded": false,
++    "newMcpToolAdded": false,
++    "verification": {
++      "targetTestsPassed": 114,
++      "targetTestsFailed": 0,
++      "hubTestsPassed": 1189,
++      "hubTestsFailed": 1,
++      "baselineFailure": "routing-contract.test.mjs: a helper name alone cannot opt in to critique, evidence or emotional counsel; expected 3, actual 1; reproduced on unmodified 1.34.327",
++      "T08Scope": "Transport source preservation only; no new local/server calculator equivalence claim",
++      "liveHostCall": "NOT_RUN",
++      "publication": "NOT_PERFORMED"
++    },
++    "limits": [
++      "Names-only or absent schema blocks structured input as inconclusive; text-only path is preserved.",
++      "Long legacy input remains blocked without a new local calculator; error handling is not functional recovery.",
++      "Source publication does not prove ChatGPT metadata refresh or tool visibility."
++    ]
+   }
+ }
+--- a/skills/jh-assistant-hub/scripts/m4-release-audit.mjs
++++ b/skills/jh-assistant-hub/scripts/m4-release-audit.mjs
+@@ -5,7 +5,7 @@
+ import {verifyFieldRelease,verifyFieldHold} from './m4-source-read.mjs';
+ import {describeM4Correction} from './m4-release.mjs';
+ import {planRoute} from './router.mjs';
+-import {openPeerTurn} from './peer-turn.mjs';
++import {peerRequestKey} from './peer-turn.mjs';
+ 
+ const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+ const fields=['ownerScope','taskId','threadId','sourceRef','grantRef'];
+@@ -82,8 +82,7 @@
+     const released=transitions.find(s=>s.disposition==='released');
+     const spec=context.operations.find(o=>o.actor===actor);
+     // Use the same canonical key as the normal sender, including typed work and receipt handling.
+-    const identify=openPeerTurn({threadId:scope.threadId,turnId:scope.sourceRef,askPeer:args=>args.retryKey});
+-    const expectedRequestRef=await identify({requester,...spec});
++    const expectedRequestRef=peerRequestKey({threadId:scope.threadId,turnId:scope.sourceRef,requester,...spec});
+     return {status:'verified',sourceClass:g.sourceClass,workKind:g.workKind,actor,requester,expectedRequestRef,
+       initialPointer:initial.pointer,finalPointer:final.pointer,transitions,releasedAt:released?.sequence??null,
+       callStartsAfterRelease:startsAfter(rows,one,route,initial,released,actor,requester,expectedRequestRef),
+--- a/skills/jh-assistant-hub/scripts/peer-turn.mjs
++++ b/skills/jh-assistant-hub/scripts/peer-turn.mjs
+@@ -1,5 +1,6 @@
+ import {createHash} from 'node:crypto';
+ import {lastSighting} from '../../jh-pyeonbiseo/scripts/last-sighting.mjs';
++import {inspectPeerCapability,checkPeerSchema} from './peer-capabilities.mjs';
+ 
+ const nativeInputs=new Set(['photo','shopping','pricing','revenue','billing','cleanup','history','official_document','government_services','nostalgia','repair','suggestion','food','reservation','camera','audio','insurance','personal','medication','tropical_trading']);
+ const receiptSuffix=/(?:^|\s+)(?:(?:이번|확인한|실제)\s+)?회신\s*번호(?:까지|도|를|는)?\s*(?:(?:함께|같이|마지막\s*줄에|끝에|꼭|그대로)\s*)*(?:알려|적어|붙여|써|포함해|표시해|기재해|남겨|보여)\s*(?:주세요|줘|주시겠어요|달라|줘요)\s*[.!?]?\s*$/u;
+@@ -34,30 +35,6 @@
+   history:{key:'periods',marker:'JH_HISTORY_PERIODS_V1='},
+   official_document:{key:'documents',marker:'JH_NOTICE_V1='}
+ };
+-function usesOlderSchema(tool,actor,key) {
+-  if (tool?.name!=='jh_ask_peer') return false;
+-  const properties=tool.inputSchema?.properties;
+-  const union=properties?.workInput;
+-  const branches=union?.anyOf ?? union?.oneOf;
+-  // Only the known older advertised schema justifies encoding data in the question.
+-  // Schemas with references, unrestricted objects, or other shapes are inconclusive.
+-  if (!Array.isArray(branches) || !properties.actor?.enum?.includes(actor) ||
+-      !branches.every(branch=>branch?.type==='object' && branch.properties && branch.additionalProperties===false)) return false;
+-  const legacy=['offers','dailyUse','cumulativeRevenue','baselineCosts','createdAt'];
+-  const keys=branches.map(branch=>Object.keys(branch.properties));
+-  const observations=[...legacy,'observations'];
+-  const sources=[...observations,'periods','noticeId'];
+-  const documents=[...sources,'requirements','records'];
+-  const reviews=[...documents,'scopeItems','workRecords'];
+-  const terms=[...reviews,'menuItems','slots'];
+-  const media=[...terms,'cameraCriteria','audioItems'];
+-  const generations=[legacy,observations,sources,documents,reviews,terms,media,[...media,'policyItems','preferenceQuery']];
+-  const matches=generations.some(fields=>fields.length===keys.length &&
+-    fields.every(field=>keys.filter(branch=>branch.includes(field)).length===1));
+-  // Several receivers can use 'documents'. Check for noticeId when identifying the notice shape.
+-  const requestedKey=actor==='official_document'?'noticeId':key;
+-  return matches && !keys.some(fields=>fields.includes(requestedKey));
+-}
+ function withPhotoObservations(question,input) {
+   if (!input || Object.keys(input).length!==1 || !Array.isArray(input.observations) ||
+       input.observations.length<1 || input.observations.length>16) throw new Error('INVALID_PHOTO_OBSERVATIONS');
+@@ -73,11 +50,37 @@
+   return question+'\n'+photoMarker+JSON.stringify(input.observations);
+ }
+ 
++function immutable(value) {
++  if(value && typeof value==='object') {Object.values(value).forEach(immutable);Object.freeze(value);}
++  return value;
++}
++const primaryKeys={photo:'observations',pricing:'offers',shopping:'dailyUse',revenue:'cumulativeRevenue',billing:'baselineCosts',cleanup:'createdAt'};
++
++// The release auditor needs the sender's identity without pretending to call a tool.
++export function peerRequestKey({threadId,turnId,requester,actor,question,purpose,workInput}) {
++  if(![threadId,turnId,requester,actor,question,purpose].every(present))throw new Error('INVALID_PEER_REQUEST');
++  const input=workInput===undefined?undefined:canonical(workInput);
++  const detail=input!==undefined&&nativeInputs.has(actor)?['native',input]:['question',question.trim().replace(receiptSuffix,'').trim(),purpose,input];
++  return createHash('sha256').update(JSON.stringify([threadId,turnId,requester,actor,detail])).digest('hex');
++}
++function block(decision,spec,message='PEER_PREFLIGHT_BLOCKED') {
++  const error=new Error(message);
++  error.code='PEER_PREFLIGHT_BLOCKED';
++  error.preflight=Object.freeze({...decision,inputPreserved:true,callDispatched:false});
++  // Keep all original input available to the current caller, without leaking it
++  // through JSON error logging. No server receipt or successful packet is made.
++  Object.defineProperty(error,'originalRequest',{value:immutable(canonical(Object.fromEntries(
++    Object.entries(spec).filter(([,value])=>value!==undefined)))),enumerable:false});
++  throw error;
++}
++
+ /** One instance per actual incoming user message. Results exist only in this instance. */
+ export function openPeerTurn({threadId,turnId,askPeer,activePeerTool}) {
+   if (!present(threadId) || !present(turnId) || typeof askPeer!=='function') throw new Error('CURRENT_PEER_TURN_REQUIRED');
+   const calls=new Map();
+-  return async function consult({requester,actor,question,purpose,workInput,receiptRequested=false}) {
++  const activeTool=activePeerTool===undefined?undefined:immutable(canonical(activePeerTool));
++  return async function consult(spec) {
++    const {requester,actor,question,purpose,workInput,receiptRequested=false}=spec??{};
+     if (![requester,actor,question,purpose].every(present) || requester===actor || purpose.length>240 ||
+         typeof receiptRequested!=='boolean') throw new Error('INVALID_PEER_REQUEST');
+     // Typed receivers expose a single calculation per actor. The same input has the same
+@@ -91,8 +94,16 @@
+     const questionWithReceipt=receiptRequested && !receiptSuffix.test(cleanQuestion) ? cleanQuestion+affirm : cleanQuestion;
+     const input=workInput===undefined ? undefined : canonical(workInput);
+     const record=Object.hasOwn(inlineRecords,actor)?inlineRecords[actor]:null;
+-    const key=actor==='photo'?'observations':record?.key;
+-    const viaQuestion=!!key && input!==undefined && usesOlderSchema(activePeerTool,actor,key);
++    const key=primaryKeys[actor]??record?.key;
++    let capability;
++    if(input!==undefined) {
++      if(!typed||!key)block({status:'blocked_schema_inconclusive',reason:'role_input_unconfirmed'},spec);
++      capability=inspectPeerCapability(activeTool,actor,key,input);
++      if(!capability.status.startsWith('supported_'))block(capability,spec);
++      if(capability.status==='supported_legacy'&&!record&&actor!=='photo')
++        block({status:'blocked_schema_stale',reason:'legacy_carrier_unavailable'},spec);
++    }
++    const viaQuestion=capability?.status==='supported_legacy';
+     let outgoingQuestion=questionWithReceipt;
+     if(viaQuestion){
+       if(actor==='photo')outgoingQuestion=withPhotoObservations(questionWithReceipt,input);
+@@ -102,14 +113,19 @@
+         outgoingQuestion+='\n'+record.marker+JSON.stringify(actor==='history'?input.periods:input);
+       }
+     }
+-    if (Array.from(outgoingQuestion).length>2200) throw new Error('PEER_QUESTION_TOO_LONG');
+-    const detail=typed ? ['native',input] : ['question',cleanQuestion.replace(receiptSuffix,'').trim(),purpose,input];
+-    const retryKey=createHash('sha256').update(JSON.stringify([threadId,turnId,requester,actor,detail])).digest('hex');
++    const questionCodePoints=Array.from(outgoingQuestion).length;
++    if(questionCodePoints>2200)block({status:viaQuestion?'blocked_legacy_payload_limit':'blocked_question_limit',
++      reason:'question_codepoint_limit',questionCodePoints,maxQuestionCodePoints:2200},spec,'PEER_QUESTION_TOO_LONG');
++    const retryKey=peerRequestKey({threadId,turnId,requester,actor,question:cleanQuestion,purpose,workInput:input});
+     let call=calls.get(retryKey);
+     if (!call) {
+       const args={requester,actor,question:outgoingQuestion,purpose,retryKey};
+       if (input!==undefined && !viaQuestion) args.workInput=input;
+-      call={args};
++      if(input!==undefined) {
++        const check=checkPeerSchema(activeTool.inputSchema,args);
++        if(check.state!=='valid')block({status:check.state==='invalid'?'blocked_input_invalid':'blocked_schema_inconclusive',...check},spec);
++      }
++      call={args:immutable(args)};
+       calls.set(retryKey,call);
+     }
+     // Hold the in-flight call as well as its returned SDK packet. An explicit retry
+--- a/skills/jh-assistant-hub/tests/ordinary-mesh.test.mjs
++++ b/skills/jh-assistant-hub/tests/ordinary-mesh.test.mjs
+@@ -2,6 +2,7 @@
+ import assert from 'node:assert/strict';
+ import {dispatch} from '../scripts/cli.mjs';
+ import {catalog} from '../scripts/router.mjs';
++import {hostTools,generationTool} from './fixtures/peer-host-fixtures.mjs';
+ const actors=catalog.entries.filter(x=>!['general','memory'].includes(x.id));
+ const requester='preparation';
+ const text='같은 자료 기준 첫 번째 단가가 180원 낮습니다.';
+@@ -131,7 +132,7 @@
+ 
+ test('each peer sees the first receipt request and keeps its first result within one message',async()=>{
+   const seen=[];
+-  const open=(threadId,turnId)=>({consultPeer:openPeerTurn({threadId,turnId,askPeer:async args=>{
++  const open=(threadId,turnId)=>({consultPeer:openPeerTurn({threadId,turnId,activePeerTool:hostTools.current,askPeer:async args=>{
+     seen.push(args);return {id:seen.length,actor:args.actor};
+   }})});
+   const host=open('room1','turn1');
+@@ -168,8 +169,7 @@
+ });
+ 
+ const oldPhotoBranches=['offers','dailyUse','cumulativeRevenue','baselineCosts','createdAt'];
+-const peerTool=fields=>({name:'jh_ask_peer',inputSchema:{properties:{actor:{enum:['photo','pricing']},
+-  workInput:{anyOf:fields.map(key=>({type:'object',additionalProperties:false,properties:{[key]:{}}}))}}}});
++const peerTool=generationTool;
+ const photoSpec={requester,actor:'photo',question:'현재 관찰에서 마지막 목격은?',purpose:'관찰 시각 확인',
+   workInput:{observations:[{ref:'A',match:'seen',captureTimeMs:1,detail:'표식'}]}};
+ 
+@@ -178,6 +178,10 @@
+     const tool=mode==='old'?peerTool(oldPhotoBranches):mode==='typed'?peerTool([...oldPhotoBranches,'observations']):undefined;
+     const calls=[];
+     const consult=openPeerTurn({threadId:'r',turnId:'u',askPeer:args=>{calls.push(args);return args;},activePeerTool:tool});
++    if(mode==='unknown') {
++      await assert.rejects(consult(photoSpec),error=>error.preflight.status==='blocked_schema_inconclusive');
++      assert.equal(calls.length,0);continue;
++    }
+     const [one,two]=await Promise.all([consult({...photoSpec,receiptRequested:true}),consult({...photoSpec,receiptRequested:true})]);
+     assert.equal(calls.length,1);assert.strictEqual(one,two);
+     assert.equal(Object.hasOwn(one,'workInput'),mode!=='old');
+@@ -268,7 +272,7 @@
+ test('repair quotes and review records preserve data in both advertised catalog generations',async()=>{
+   const base=[...oldPhotoBranches,'observations','periods','noticeId','requirements','records'];
+   for(const [actor,marker,input] of [
+-    ['repair','JH_REPAIR_QUOTES_V1=',{scopeItems:['설치'],quotes:[]}],
++    ['repair','JH_REPAIR_QUOTES_V1=',{scopeItems:['설치'],quotes:[{ref:'가',entries:[]},{ref:'나',entries:[]}]}],
+     ['suggestion','JH_COOPERATION_REVIEW_V1=',{route:{from:'repair',to:'idea',context:'견적'},workRecords:[]}]
+   ]){
+     for(const fields of [base,[...base,'scopeItems','workRecords']]){
+@@ -288,8 +292,8 @@
+ test('menu and reservation comparisons use the schema available in the current room',async()=>{
+   const prior=[...oldPhotoBranches,'observations','periods','noticeId','requirements','records','scopeItems','workRecords'];
+   for(const [actor,marker,input] of [
+-    ['food','JH_MENU_TERMS_V1=',{menuItems:['곁들임'],menus:[]}],
+-    ['reservation','JH_RESERVATION_TIMES_V1=',{window:{day:'same_day'},slots:[]}]
++    ['food','JH_MENU_TERMS_V1=',{menuItems:['곁들임'],menus:[{ref:'가',entries:[]},{ref:'나',entries:[]}]}],
++    ['reservation','JH_RESERVATION_TIMES_V1=',{window:{day:'same_day',earliestStart:null,latestEnd:null},slots:[]}]
+   ]){
+     for(const fields of [prior,[...prior,'menuItems','slots']]){
+       const tool=peerTool(fields);tool.inputSchema.properties.actor.enum.push(actor);
+@@ -308,8 +312,8 @@
+ test('source camera plans and audio presets use the schema available in the current room',async()=>{
+   const prior=[...oldPhotoBranches,'observations','periods','noticeId','requirements','records','scopeItems','workRecords','menuItems','slots'];
+   for(const [actor,marker,input] of [
+-    ['camera','JH_CAMERA_PLANS_V1=',{cameraCriteria:[{field:'orientation',value:'portrait'}],plans:[]}],
+-    ['audio','JH_AUDIO_PRESETS_V1=',{audioItems:['1 kHz'],presets:[]}]
++    ['camera','JH_CAMERA_PLANS_V1=',{cameraCriteria:[{field:'orientation',value:'portrait'}],plans:[{ref:'가',settings:[]},{ref:'나',settings:[]}]}],
++    ['audio','JH_AUDIO_PRESETS_V1=',{audioItems:['1 kHz'],presets:[{ref:'가',entries:[]},{ref:'나',entries:[]}]}]
+   ]){
+     for(const fields of [prior,[...prior,'cameraCriteria','audioItems']]){
+       const tool=peerTool(fields);tool.inputSchema.properties.actor.enum.push(actor);
+--- a/skills/jh-gemini-media-integration/scripts/tool_catalog.py
++++ b/skills/jh-gemini-media-integration/scripts/tool_catalog.py
+@@ -1,4 +1,8 @@
+ """Select an action from one current JH connection's tool inventory, without calling it."""
++from pathlib import Path
++from runpy import run_path
++
++argument_size_error = run_path(str(Path(__file__).with_name('media_input_limits.py')))['argument_size_error']
+ 
+ HOST_PREFIX = "mcp__codex_apps__developer_mode_mcp_"
+ MEDIA_PREFIX = "jh_gemini_media_"
+@@ -54,6 +58,10 @@
+                                           for key, value in arguments.items()):
+                 reason = "tool_arguments_unavailable"
+                 continue
++            size_error = argument_size_error(candidate, arguments)
++            if size_error:
++                reason = size_error
++                continue
+             return candidate, None
+         if candidate not in names:
+             continue
+@@ -65,5 +73,9 @@
+             if not media_siblings.intersection(names | schemas.keys()):
+                 reason = "job_status_schema_needed"
+                 continue
++        size_error = argument_size_error(candidate, arguments)
++        if size_error:
++            reason = size_error
++            continue
+         return candidate, None
+     return None, reason
+--- a/skills/jh-gemini-media-integration/SKILL.md
++++ b/skills/jh-gemini-media-integration/SKILL.md
+@@ -27,6 +27,8 @@
+ 
+ `preview`는 API 과금 없는 로컬 계획 기록이지만 현재 연결 상태·요금 확인과 별개다. `submit`은 유료 경계이며 같은 taskRef와 requestId, 정확히 동일한 입력, 15분 내 quote, 사용자의 현재 실행 의도와 검증된 계정 크레딧 한도가 모두 필요하다. 반복 클릭, 재시작, 오류, 애매한 응답으로 재생성하거나 새 requestId를 만들어 재시도하지 않는다. 상태·결과는 원래 요청 ID로 확인한다.
+ 
++사진 원본은 **1 MiB(1,048,576 bytes) 이하**의 JPEG·PNG·WebP만 현재 inline 경로로 준비한다. 이전 4 MiB 한도를 사용하지 않는다. `image_inline_limit_exceeded`이면 원본과 같은 작업 ID를 보존하고 현재 한도를 알린다. 이미 저장된 1 MiB 초과 PLANNED 작업은 재견적·제출을 보류한다. 작은 사진으로 바꾸면 기존 입력 digest와 달라질 수 있으므로, 같은 작업 ID에 사진을 바꿔 자동 재시도하지 않는다. 별도 승인된 교체 절차 또는 큰 파일 경로가 마련될 때까지 기존 작업·원본·ID를 보존한다. 기존 상태·결과·취소 조회 경로는 유지한다. 원본 절단·자동 축소·새 요청 생성이나 확인되지 않은 업로드 경로를 사용하지 않는다. `gemini_mcp_body_too_large`는 이미지 외 인수도 포함한 크기 차단이다. [입력 크기 검사](scripts/media_input_limits.py)는 로컬 준비와 최종 JSON-RPC 문자열 검사를 구분한다. 내장 도구 호출에서는 호스트의 숨은 외피를 검사했다고 말하지 않는다. 직접 소유한 전송 코드에서만 최종 직렬화 이후 `assert_serialized_body`를 적용하며, 이 helper를 이용해 별도 HTTP·OAuth 호출 경로를 만들지 않는다.
++
+ ### 기존 작업의 결과를 다시 물을 때
+ 
+ “아까 맡긴 영상 결과가 지금 나왔어?”처럼 사용자가 해당 작업의 최신 상태나 결과를 다시 요청하면, 두 비서의 준비기에 그 발화의 `intent=status` 또는 `result`, `refreshExisting=true`, 원래 `taskRef`·`requestId`, 서버가 반환한 기존 작업 원본 `existingJob`을 전달한다. 상태 원본이 없을 때는 먼저 같은 ID의 로컬 기록을 읽는다. 담당·작업·요청이 일치하고, 이미 제출된 작업의 제공자 ID가 있으며 미확정 상태일 때 준비기가 `status(refresh=true)`를 선택한다. 서버가 보관한 기존 제공자 ID를 조회한다.
+--- a/skills/jh-pyeonbiseo/scripts/gemini_video.py
++++ b/skills/jh-pyeonbiseo/scripts/gemini_video.py
+@@ -11,6 +11,7 @@
+ media_scripts = Path(__file__).resolve().parents[2] / "jh-gemini-media-integration/scripts"
+ refresh_existing = run_path(str(media_scripts / "job_readback.py"))["refresh_existing"]
+ catalog = run_path(str(media_scripts / "tool_catalog.py"))
++input_limits = run_path(str(media_scripts / "media_input_limits.py"))
+ select_tool = catalog["select_tool"]
+ jh_tool_names = catalog["tool_names"]
+ 
+@@ -18,7 +19,7 @@
+ STATUS = "jh_gemini_media_status"
+ RESULT = "jh_gemini_media_result"
+ CANCEL = "jh_gemini_media_cancel"
+-MAX_IMAGE = 4 * 1024 * 1024
++MAX_IMAGE = input_limits['INLINE_IMAGE_MAX_BYTES']
+ REF = re.compile(r"[A-Za-z0-9_.-]{1,80}\Z")
+ ASSET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
+ HEX = re.compile(r"[0-9a-f]{64}\Z")
+@@ -145,7 +146,10 @@
+         required(signatures.get(mime) is True, "image MIME signature mismatch")
+         request["image"] = {"mimeType": mime, "assetRef": photo["assetRef"],
+                             "data": base64.b64encode(image_bytes).decode("ascii")}
+-    return {"request": request}
++    arguments = {"request": request}
++    size_error = input_limits['argument_size_error'](plan['tool'], arguments)
++    required(size_error is None, size_error or 'invalid media request')
++    return arguments
+ 
+ 
+ def main():
+--- a/skills/jh-pyeonbiseo/SKILL.md
++++ b/skills/jh-pyeonbiseo/SKILL.md
+@@ -27,7 +27,7 @@
+ 1. 현재 업무의 `taskRef`와 요청의 `requestId`를 공통 업무 기록에서 배정하거나 다시 읽는다. 같은 요청이 다른 방에서 이어지거나 제출 결과가 불명확하면 기존 ID와 상태로 돌아간다. 이미 있는 결과는 해당 요청의 결과 도구로 받는다.
+ 2. 현재 선택한 한 연결의 [MCP 도구 목록](../jh-gemini-media-integration/SKILL.md#실제-도구비용-게이트)과 해당 발화의 의도를 [영상 요청 준비기](scripts/gemini_video.py)의 `prepare(turn, available)`에 전달한다. 새 영상은 공통 경로가 반환한 `chatExecution`, 현재 `threadId`·`sourceRef`, `intent=create_video`, `currentExplicitGeneration=true`, 원문 `userRequest`, 장면 `prompt`, `source=text|photo`, `visibility`, 두 ID를 사용한다. 작성 예시는 `python3 scripts/gemini_video.py 요청.json`으로 로컬 점검한다. 입력 JSON의 최상위 키는 `turn`과 `availableTools`다. 기존 요청은 저장한 `existingJob`에서 두 ID와 상태를 전달한다.
+ 3. 사진은 사용자가 현재 선택한 한 장의 `assetRef`, MIME, 원본 SHA-256을 `photo`에 고정한다. 비공개 텍스트·사진은 Gemini 전송 범위에 대한 현재 명시 허용을 확인한 뒤 두 ID, 텍스트·프롬프트 해시, 사진 해시를 준비기의 `authorizedExternalScope`에 결합한다. 분류가 불분명하면 외부 전송 범위부터 확인한다. 원본을 보내지 않는 텍스트 영상에는 사진을 붙이지 않는다.
+-4. `bind_photo`에는 원본 바이트와 `preview_arguments(plan, image_bytes)`를 사용한다. 텍스트는 `preview_arguments(plan)`를 쓴다. 반환된 입력은 준비 결과의 `tool`에 표시된 이름 그대로 호출한다. GPT 연결에서 JH 도구 이름에 접두어가 붙으면 이를 보존한다. 사진 데이터는 도구 인자 안에서만 다룬다. 도구가 안 보이면 현재 연결 상태를 알려준다. 로컬 준비만 한 경우 견적·생성 성공이라고 말하지 않는다.
++4. `bind_photo`에는 원본 바이트와 `preview_arguments(plan, image_bytes)`를 사용한다. 텍스트는 `preview_arguments(plan)`를 쓴다. 사진은 현재 inline 계약의 **1 MiB 이하**여야 한다. 크기 차단이면 원본·작업 ID를 보존하고 [공통 입력 한도](../jh-gemini-media-integration/SKILL.md#실제-도구비용-게이트)를 따른다. 반환된 입력은 준비 결과의 `tool`에 표시된 이름 그대로 호출한다. GPT 연결에서 JH 도구 이름에 접두어가 붙으면 이를 보존한다. 사진 데이터는 도구 인자 안에서만 다룬다. 도구가 안 보이면 현재 연결 상태를 알려준다. 로컬 준비만 한 경우 견적·생성 성공이라고 말하지 않는다.
+ 5. 견적에서 모델·길이·해상도·영상 한 편의 예상 비용을 보여준다. 실제 제출은 [JH Gemini 미디어 통합](../jh-gemini-media-integration/SKILL.md)의 동일 입력·유효 견적·검증된 잔액·사용자 의도 조건을 확인해 한 번 진행한다. 재접속·중복 요청은 기존 상태를 조회한다. MP4를 받으면 파일 수령과 실제 재생 확인을 구분해 보고한다. 게시·추가 변형은 실행하지 않는다.
+ 
+ ## 제공된 관찰 기록으로 마지막 목격을 물을 때
