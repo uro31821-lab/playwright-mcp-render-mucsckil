@@ -17,7 +17,9 @@ Implements the first development unit of integrated plan edition 25 §12.8: a re
 
 The current JH service enters through `gemini-media/gemini-owner-entry.mjs`, which retains the existing peer runtime composition. The repository-root Playwright service configuration is a different service and is not an A2UI entry point. An MCP catalog query parameter refreshes metadata; it does not create a separate environment or change the OAuth audience.
 
-The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
+The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.1-sea-1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
+
+The One Piece-inspired `sea-1` palette uses parchment ivory, ocean navy, straw gold and a restrained red for the selected period, with separate light/dark colors. The palette revision does not alter renderer 0.1.1, adapter 0.1.3 or either structured schema. The previous `ui://jh-a2ui/revenue-v0.1.1.html` remains a registered alias serving the same current HTML under its own requested URI, so old descriptors do not lose their resource. A new URI distinguishes refreshed style metadata from an older cached UI; it cannot force an already-open host iframe to reload.
 
 Tool results contain:
 

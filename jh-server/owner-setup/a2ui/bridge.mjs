@@ -8,7 +8,9 @@ import {createRevenueRequestSchema} from './request-schema.mjs';
 import {buildRevenueRequestFromCalendar} from './request-builder.mjs';
 import {createRevenueOutputContract} from './output-schema.mjs';
 
-export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
+// Style revisions have their own URI without changing the data/renderer contract.
+export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1-sea-1.html';
+export const LEGACY_RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_revenue';
 export const PILOT_FLAG = 'JH_A2UI_REVENUE_PILOT';
@@ -117,10 +119,13 @@ export function createRevenueToolHandler({session, validateReady}) {
 export function registerA2uiTools({z, register, server, session, env = process.env}) {
   if (!a2uiPilotEnabled(env)) return false;
   const output = createRevenueOutputContract(z, {adapterVersion: ADAPTER_VERSION});
-  server.registerResource('jh-a2ui-revenue', RESOURCE_URI, {
+  for (const [resourceName, resourceUri] of [
+    ['jh-a2ui-revenue', RESOURCE_URI],
+    ['jh-a2ui-revenue-legacy', LEGACY_RESOURCE_URI]
+  ]) server.registerResource(resourceName, resourceUri, {
     title: '매출비서 기간 선택 화면', description: '선택한 기간의 확인된 매출과 추정치를 보여주는 읽기 전용 화면',
     mimeType: RESOURCE_MIME
-  }, async () => ({contents: [{uri: RESOURCE_URI, mimeType: RESOURCE_MIME, text: getRevenueWidgetHtml(),
+  }, async () => ({contents: [{uri: resourceUri, mimeType: RESOURCE_MIME, text: getRevenueWidgetHtml(),
     _meta: {ui: {prefersBorder: true, csp: {connectDomains: [], resourceDomains: []}},
       'openai/widgetDescription': '매출비서의 같은 원자료를 기간 버튼, 큰 숫자, 표와 그래프로 확인합니다.',
       'openai/widgetPrefersBorder': true,
