@@ -6,7 +6,7 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {CallToolResultSchema} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {registerA2uiTools, createRevenueToolHandler, a2uiPilotEnabled, getRevenueWidgetHtml,
-  ADAPTER_VERSION, TOOL_NAME, RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
+  ADAPTER_VERSION, TOOL_NAME, RESOURCE_URI, LEGACY_RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
 import {createRevenueOutputContract} from './output-schema.mjs';
 import {revenueFixture, syntheticSession, syntheticMetadata} from './fixtures.mjs';
 import {buildRevenueModel} from './revenue-model.mjs';
@@ -143,6 +143,12 @@ test('real MCP resource is self contained, has no financial input and forbids ex
   assert.doesNotMatch(contents[0].text, /synthetic-a2ui-pilot|12000000|api[_-]?key/i);
   assert.deepEqual(contents[0]._meta.ui.csp, {connectDomains: [], resourceDomains: []});
   assert.equal(contents[0].text, getRevenueWidgetHtml());
+  // Cached descriptors may still request the previous style URI. It must keep
+  // serving the same current resource under the URI that was actually requested.
+  const legacy = await client.readResource({uri: LEGACY_RESOURCE_URI});
+  assert.equal(legacy.contents[0].uri, LEGACY_RESOURCE_URI);
+  assert.equal(legacy.contents[0].mimeType, RESOURCE_MIME);
+  assert.equal(legacy.contents[0].text, contents[0].text);
 });
 
 test('real MCP call uses legacy results and returns same-source A2UI plus text fallback', async t => {

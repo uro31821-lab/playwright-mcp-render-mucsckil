@@ -12,7 +12,8 @@ const output = path.resolve(args[1] || 'artifacts/jh-a2ui-browser');
 mkdirSync(path.join(output, 'screenshots'), {recursive: true});
 const report = {schema: 'JH_A2UI_SYNTHETIC_BROWSER_V1', startedAt: new Date().toISOString(),
   synthetic: true, realClinicData: false, chatgptAcceptance: 'not_run', phoneAcceptance: 'not_run',
-  productionChanged: false, externalNetworkRequests: 0, hostToolCalls: 0, cases: [], screenshots: []};
+  productionChanged: false, externalNetworkRequests: 0, hostToolCalls: 0,
+  contrastThresholds: {text: 4.5, chart: 3, focus: 3}, themeReviews: [], cases: [], screenshots: []};
 let server, browser;
 
 const periodLabels = {'2026-12': '2026년 12월', '2026-11': '2026년 11월', '2026-10': '2026년 10월'};
@@ -105,6 +106,128 @@ async function layout(page, width) {
   }
   return dimensions;
 }
+async function capture(page, file, metadata = {}, fullPage = true) {
+  const bytes = await page.screenshot({path: path.join(output, file), fullPage, animations: 'disabled'});
+  const record = {file, ...metadata, sha256: createHash('sha256').update(bytes).digest('hex')};
+  const existing = report.screenshots.findIndex(item => item.file === file);
+  if (existing < 0) report.screenshots.push(record); else report.screenshots[existing] = record;
+  return file;
+}
+// Measure rendered colors, not CSS custom-property names. The widget currently
+// uses solid backgrounds; fail rather than claim a contrast ratio for an image,
+// gradient, or unaccounted element opacity.
+function contrastSamples(root, {focusSelector} = {}) {
+  const color = value => {
+    const match = value.match(/^rgba?\(([^)]+)\)$/);
+    if (!match) throw Error('Unsupported computed color: ' + value);
+    const channels = match[1].trim().split(/[\s,/]+/).map(Number);
+    if (![3, 4].includes(channels.length) || !channels.every(Number.isFinite)) throw Error('Invalid computed color: ' + value);
+    return channels.length === 3 ? [...channels, 1] : channels;
+  };
+  const over = (front, back) => front.slice(0, 3).map((value, index) => value * front[3] + back[index] * (1 - front[3])).concat(1);
+  const background = element => {
+    const layers = [];
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.backgroundImage !== 'none' || Number(style.opacity) !== 1) throw Error('Contrast needs an opaque solid ancestor background');
+      const layer = color(style.backgroundColor); layers.push(layer);
+      if (layer[3] === 1) break;
+    }
+    if (layers.at(-1)?.[3] !== 1) throw Error('No observed opaque background for contrast');
+    let result = layers.pop();
+    while (layers.length) result = over(layers.pop(), result);
+    return result;
+  };
+  const luminance = rgba => rgba.slice(0, 3).map(value => {
+    const srgb = value / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  const ratio = (foreground, backdrop) => {
+    const first = luminance(over(foreground, backdrop)), second = luminance(backdrop);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+  };
+  if (focusSelector) {
+    const target = root.querySelector(focusSelector), style = getComputedStyle(target);
+    // outline-offset leaves a gap around the control; its adjacent canvas is
+    // the surrounding ancestor background, not the selected button fill.
+    const backdrop = background(target.parentElement);
+    return {text: target.textContent.trim(), active: document.activeElement === target,
+      focusVisible: target.matches(':focus-visible'), style: style.outlineStyle,
+      width: Number.parseFloat(style.outlineWidth), offset: Number.parseFloat(style.outlineOffset),
+      foreground: style.outlineColor, background: backdrop, ratio: ratio(color(style.outlineColor), backdrop)};
+  }
+  const selectors = {
+    heading: 'h1, h2, h3', label: '.jh-metric-label', actualValue: '.jh-card:has(.jh-badge-actual) .jh-metric-value',
+    estimateValue: '.jh-card:has(.jh-badge-estimate) .jh-metric-value', actualBadge: '.jh-badge-actual',
+    estimateBadge: '.jh-badge-estimate', unavailableBadge: '.jh-badge-unavailable',
+    selectedButton: 'button[aria-pressed="true"]', otherButton: 'button[aria-pressed="false"]',
+    link: 'a[href]', muted: '.jh-caption, .jh-notes p, .jh-live', comparison: '.jh-comparison > p',
+    table: 'th, td', chartLabel: '.jh-chart-label > *'
+  };
+  const text = Object.entries(selectors).flatMap(([role, selector]) => [...root.querySelectorAll(selector)].map(element => {
+    const style = getComputedStyle(element), backdrop = background(element);
+    return {role, text: element.textContent.trim().slice(0, 120), foreground: style.color,
+      background: backdrop, ratio: ratio(color(style.color), backdrop)};
+  }));
+  const charts = [...root.querySelectorAll('.jh-bar-actual, .jh-bar-estimate')].map(bar => {
+    const style = getComputedStyle(bar), track = bar.ownerSVGElement.querySelector('.jh-bar-track');
+    const backdrop = over(color(getComputedStyle(track).fill), background(track));
+    return {kind: bar.classList.contains('jh-bar-estimate') ? 'estimate' : 'actual',
+      foreground: style.fill, background: backdrop, ratio: ratio(color(style.fill), backdrop), dash: style.strokeDasharray};
+  });
+  return {colorScheme: document.documentElement.style.colorScheme, mediaDark: matchMedia('(prefers-color-scheme: dark)').matches,
+    canvas: background(document.body), text, charts};
+}
+async function applyTheme(page, theme) {
+  await page.emulateMedia({colorScheme: theme});
+  await page.evaluate(theme => document.getElementById('revenue-widget').contentWindow.postMessage({
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {theme}
+  }, location.origin), theme);
+  await poll(() => widget(page).locator('#jh-a2ui-root').evaluate(root => root.ownerDocument.documentElement.style.colorScheme),
+    value => value === theme, 'Synthetic host theme was not applied');
+}
+async function keyboardFocus(page, selector, link = false) {
+  await widget(page).locator(selector).first().focus();
+  for (const key of link ? ['Shift+Tab', 'Tab'] : ['Tab', 'Shift+Tab']) await page.keyboard.press(key);
+  const result = await widget(page).locator('#jh-a2ui-root').evaluate(contrastSamples, {focusSelector: selector});
+  assert(result.active && result.focusVisible, 'Keyboard focus must be visible on ' + selector);
+  assert(!['none', 'hidden'].includes(result.style) && result.width >= 2 && result.offset > 0, 'Keyboard focus outline must be visible outside the control');
+  assert(result.ratio >= report.contrastThresholds.focus, 'Focus/canvas contrast below 3:1: ' + JSON.stringify(result));
+  return result;
+}
+async function reviewThemes(page, id, width, hasEstimate) {
+  const reviews = [];
+  for (const theme of ['light', 'dark']) {
+    const review = {case: id, width, theme, screenshot: 'screenshots/' + id + (theme === 'dark' ? '-dark' : '') + '.png'};
+    report.themeReviews.push(review); reviews.push(review);
+    await applyTheme(page, theme);
+    review.layout = await layout(page, width);
+    review.contrast = await widget(page).locator('#jh-a2ui-root').evaluate(contrastSamples, {});
+    assert.equal(review.contrast.mediaDark, theme === 'dark');
+    for (const role of ['actualValue', 'actualBadge', 'selectedButton', 'otherButton', 'link',
+      ...(hasEstimate ? ['estimateValue', 'estimateBadge'] : [])])
+      assert(review.contrast.text.some(sample => sample.role === role), 'Missing contrast sample: ' + role);
+    for (const sample of review.contrast.text)
+      assert(sample.ratio >= report.contrastThresholds.text, 'Text contrast below 4.5:1: ' + JSON.stringify(sample));
+    for (const sample of review.contrast.charts) {
+      assert(sample.ratio >= report.contrastThresholds.chart, 'Bar/track contrast below 3:1: ' + JSON.stringify(sample));
+      if (sample.kind === 'estimate') assert.notEqual(sample.dash, 'none', 'Estimate bars retain their dashed cue');
+    }
+    assert(review.contrast.charts.some(sample => sample.kind === 'actual'));
+    if (hasEstimate) assert(review.contrast.charts.some(sample => sample.kind === 'estimate'));
+    review.focus = {button: await keyboardFocus(page, 'button[aria-pressed="true"]'),
+      link: await keyboardFocus(page, 'a[href]', true)};
+    review.minimumContrast = {text: Math.min(...review.contrast.text.map(sample => sample.ratio)),
+      chart: Math.min(...review.contrast.charts.map(sample => sample.ratio)),
+      focus: Math.min(review.focus.button.ratio, review.focus.link.ratio)};
+    await widget(page).locator('button[aria-pressed="true"]').focus();
+    await capture(page, review.screenshot, {case: id, theme, viewportWidth: width});
+    review.passed = true;
+  }
+  assert.notDeepEqual(reviews[0].contrast.canvas, reviews[1].contrast.canvas, 'Light and dark must render different canvases');
+  await applyTheme(page, 'light');
+  return reviews;
+}
 async function assertSourceAction(page, transport) {
   const link = widget(page).locator('a[href^="https://example.invalid/jh-a2ui/synthetic/"]').first();
   await link.waitFor({state: 'visible'});
@@ -125,7 +248,8 @@ const cases = [
     await shown(page, '2026-12');
     assert.match(await widget(page).locator('table').innerText(), /12,000,000원/);
     assert.match(await widget(page).locator('table').innerText(), /44,000,000원/);
-    return {layout: await layout(page, 360), initialization: 'intentional robustness boundary: tool-input and tool-result immediately follow initialize response, before initialized notification'};
+    const themes = await reviewThemes(page, 'mcp-360-immediate', 360, true);
+    return {layout: themes[0].layout, themes: themes.map(review => review.theme), initialization: 'intentional robustness boundary: tool-input and tool-result immediately follow initialize response, before initialized notification'};
   }},
   {id: 'mcp-390-select', width: 390, run: async page => {
     await shown(page, '2026-12'); await choose(page, '2026-11');
@@ -137,12 +261,14 @@ const cases = [
       assert.match(rendered, /42,000,000원/, view + ' must use the selected month');
       assert(!rendered.includes('44,000,000원'), view + ' must remove the previous forecast');
     }
-    return {layout: await layout(page, 390), selectedPeriod: '2026-11', confirmedRevenue: 42000000,
+    const themes = await reviewThemes(page, 'mcp-390-select', 390, false);
+    return {layout: themes[0].layout, themes: themes.map(review => review.theme), selectedPeriod: '2026-11', confirmedRevenue: 42000000,
       synchronizedViews: ['table', 'cards', 'graph']};
   }},
   {id: 'mcp-1280-source', width: 1280, run: async page => {
     await shown(page, '2026-12');
-    return {layout: await layout(page, 1280), source: await assertSourceAction(page, 'mcp')};
+    const themes = await reviewThemes(page, 'mcp-1280-source', 1280, true);
+    return {layout: themes[0].layout, themes: themes.map(review => review.theme), source: await assertSourceAction(page, 'mcp')};
   }},
   {id: 'openai-reopen', width: 390, params: {mode: 'openai'}, run: async page => {
     await shown(page, '2026-12'); await choose(page, '2026-10');
@@ -245,11 +371,15 @@ try {
       result.elapsedMs = Date.now() - started;
       result.externalRequests = external; result.browserErrors = errors;
       report.externalNetworkRequests += external.length;
-      const file = 'screenshots/' + scenario.id + '.png';
       try {
-        const bytes = await page.screenshot({path: path.join(output, file), fullPage: true, animations: 'disabled'});
-        result.screenshot = file;
-        report.screenshots.push({file, sha256: createHash('sha256').update(bytes).digest('hex')});
+        const theme = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        const file = 'screenshots/' + scenario.id + (theme === 'dark' ? '-dark' : '') + '.png';
+        result.screenshot = await capture(page, file, {case: scenario.id, theme, viewportWidth: scenario.width});
+        if (scenario.id === 'mcp-1280-source' && theme === 'light') {
+          await page.evaluate(() => window.scrollTo(0, 0));
+          result.overviewScreenshot = await capture(page, 'screenshots/' + scenario.id + '-overview.png',
+            {case: scenario.id, theme: 'light', viewportWidth: scenario.width, viewportOnly: true}, false);
+        }
       } catch (error) {result.screenshotError = String(error);}
       report.cases.push(result);
       console.log(result.status.toUpperCase() + ' ' + scenario.id + ' ' + result.elapsedMs + 'ms');

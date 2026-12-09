@@ -43,6 +43,29 @@ a separate human/root-agent step.
 8. Pure standard MCP Apps reopen starts from the incoming model's selected month
    and explains that restoration is not guaranteed.
 
+The first three cases also review the actual widget in **light and dark at
+360, 390 and 1280px**, without adding cases. Browser color-scheme emulation and
+the standard `ui/notifications/host-context-changed` theme notification are
+changed together. The 390px view retains its selected closed month; the 360px
+and 1280px views contain both actual and estimated values.
+
+`receipt.json` includes six `themeReviews` with rendered layout, computed colors,
+contrast ratios and keyboard-focus observations. Text, metric/badge labels,
+selected/unselected buttons, links, comparison text and table values need at
+least **4.5:1** contrast. Actual/estimate bars against their tracks and keyboard
+focus outlines against the surrounding canvas need at least **3:1**. The runner
+composites computed alpha colors over observed ancestor backgrounds, and refuses
+to report a simple ratio for gradients, images or unaccounted element opacity.
+Keyboard Tab/Shift+Tab checks cover the selected period button and a source link;
+the estimate bar must retain its dashed cue. These checks supplement visual
+review and are not a complete accessibility audit.
+
+The existing case screenshot filenames remain the light views. Each of the first
+three cases adds a `-dark.png` capture, and `mcp-1280-source-overview.png` shows the
+1280×900 light viewport for a compact review. Every capture has its actual theme,
+viewport width and file hash in the receipt. A failure during dark review keeps
+the dark filename so an earlier light capture is not mislabeled or overwritten.
+
 All other standard cases wait for `ui/notifications/initialized`, then send the
 actual synthetic request as `ui/notifications/tool-input` before its matching
 `ui/notifications/tool-result`. The first case deliberately violates only that

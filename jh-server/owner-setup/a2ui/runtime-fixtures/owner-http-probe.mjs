@@ -7,7 +7,7 @@ import {createHash, randomBytes} from 'node:crypto';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {revenueFixture, syntheticMetadata} from '../fixtures.mjs';
-import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../bridge.mjs';
+import {RESOURCE_URI, LEGACY_RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../bridge.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
@@ -145,6 +145,10 @@ try {
     assert.equal(resource.contents.length, 1);
     const content = resource.contents[0];
     assert.equal(content.uri, RESOURCE_URI); assert.equal(content.mimeType, RESOURCE_MIME);
+    const legacy = (await client.readResource({uri: LEGACY_RESOURCE_URI})).contents[0];
+    assert.equal(legacy.uri, LEGACY_RESOURCE_URI);
+    assert.equal(legacy.mimeType, RESOURCE_MIME);
+    assert.equal(legacy.text, content.text);
     assert.match(content.text, /<!doctype html>/i);
     assert.equal(content.text.includes('JH_A2UI_STYLE'), false);
     assert.equal(content.text.includes('JH_A2UI_SCRIPT'), false);
