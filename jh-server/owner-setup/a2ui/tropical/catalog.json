@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:jh:a2ui:tropical:0.1.0",
+  "protocolVersion": "1.0",
+  "catalogId": "urn:jh:a2ui:tropical:0.1.0",
+  "title": "JH 읽기 전용 열비서 catalog 0.1.0",
+  "description": "A2UI v1.0의 JH 자체 catalog. 기본 catalog 전체 또는 임의 A2UI 입력 지원을 선언하지 않습니다.",
+  "instructions": "등록된 컴포넌트와 @path만 사용합니다. 종목 선택은 같은 taskId, sourceRevision의 제공 원자료를 표시하며 시세 조회·주문·매매 실행을 하지 않습니다.",
+  "metadata": {
+    "extensions": {
+      "jh_rendererVersion": "0.1.0",
+      "jh_readOnly": true
+    }
+  },
+  "components": {
+    "Column": {
+      "type": "object",
+      "description": "세로 배치",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Row": {
+      "type": "object",
+      "description": "좁은 화면에서는 줄 바꿈하는 가로 배치",
+      "properties": {
+        "component": {
+          "const": "Row"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Card": {
+      "type": "object",
+      "description": "내용 카드",
+      "properties": {
+        "component": {
+          "const": "Card"
+        },
+        "child": {
+          "$ref": "#/$defs/ComponentId"
+        }
+      },
+      "required": [
+        "component",
+        "child"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "description": "HTML과 Markdown을 실행하지 않는 일반 텍스트",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4000
+            },
+            {
+              "$ref": "#/$defs/DataBinding"
+            }
+          ]
+        },
+        "variant": {
+          "enum": [
+            "heading",
+            "subheading",
+            "body",
+            "caption"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "Button": {
+      "type": "object",
+      "description": "같은 업무와 원본 버전 안의 종목 선택",
+      "properties": {
+        "component": {
+          "const": "Button"
+        },
+        "child": {
+          "$ref": "#/$defs/ComponentId"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "const": "select_instrument"
+                },
+                "context": {
+                  "type": "object",
+                  "properties": {
+                    "taskId": {
+                      "type": "string"
+                    },
+                    "sourceRevision": {
+                      "type": "string"
+                    },
+                    "instrumentId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    }
+                  },
+                  "required": [
+                    "taskId",
+                    "sourceRevision",
+                    "instrumentId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "name",
+                "context"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "child",
+        "action"
+      ]
+    },
+    "SourceLinks": {
+      "type": "object",
+      "description": "HTTPS 원본 링크 또는 일반 참조",
+      "properties": {
+        "component": {
+          "const": "SourceLinks"
+        },
+        "links": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/sources"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "links"
+      ]
+    },
+    "Notes": {
+      "type": "object",
+      "description": "선택 종목의 자료 한계와 확인 문구",
+      "properties": {
+        "component": {
+          "const": "Notes"
+        },
+        "notes": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected/notes"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "notes"
+      ]
+    },
+    "TropicalCard": {
+      "type": "object",
+      "description": "선택 종목과 제공된 현재 가격",
+      "properties": {
+        "component": {
+          "const": "TropicalCard"
+        },
+        "instrument": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "instrument"
+      ]
+    },
+    "TropicalSignals": {
+      "type": "object",
+      "description": "정배열·익절 신호·실제 실행 기록을 구분한 글자 상태",
+      "properties": {
+        "component": {
+          "const": "TropicalSignals"
+        },
+        "instrument": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "instrument"
+      ]
+    },
+    "TropicalTable": {
+      "type": "object",
+      "description": "선택 종목의 제공 원자료 표",
+      "properties": {
+        "component": {
+          "const": "TropicalTable"
+        },
+        "instrument": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "instrument"
+      ]
+    },
+    "TropicalChart": {
+      "type": "object",
+      "description": "제공 시계열만 사용하는 가격 그래프",
+      "properties": {
+        "component": {
+          "const": "TropicalChart"
+        },
+        "instrument": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "instrument"
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Row"
+        },
+        {
+          "$ref": "#/components/Card"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/Button"
+        },
+        {
+          "$ref": "#/components/SourceLinks"
+        },
+        {
+          "$ref": "#/components/Notes"
+        },
+        {
+          "$ref": "#/components/TropicalCard"
+        },
+        {
+          "$ref": "#/components/TropicalSignals"
+        },
+        {
+          "$ref": "#/components/TropicalTable"
+        },
+        {
+          "$ref": "#/components/TropicalChart"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "ComponentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"
+    },
+    "DataBinding": {
+      "type": "object",
+      "properties": {
+        "@path": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "required": [
+        "@path"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

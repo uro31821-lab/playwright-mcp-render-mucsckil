@@ -2,6 +2,7 @@
 (() => {
   const parameters = new URLSearchParams(location.search);
   const mode = parameters.get('mode') || 'mcp';
+  const view = parameters.get('view') || 'revenue';
   const delay = Math.min(1000, Math.max(0, Number(parameters.get('delay') || 0)));
   const immediate = parameters.get('immediate') === '1';
   const clone = value => JSON.parse(JSON.stringify(value));
@@ -46,8 +47,9 @@
     reopen: () => {
       frame?.remove(); delivered = false; initialized = false; mount++;
       frame = document.createElement('iframe'); frame.id = 'revenue-widget';
-      frame.title = '합성 매출 화면'; frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-      frame.src = '/widget?mode=' + encodeURIComponent(mode) + '&mount=' + mount;
+      frame.title = view === 'tropical' ? '합성 열비서 화면' : '합성 매출 화면';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      frame.src = '/widget?mode=' + encodeURIComponent(mode) + '&view=' + encodeURIComponent(view) + '&mount=' + mount;
       document.getElementById('frame-slot').replaceChildren(frame);
       return mount;
     }

@@ -16,6 +16,7 @@ function read(file){
 export function composePeer(source){
   let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
     'import {registerA2uiTools} from "../a2ui/bridge.mjs";\n'+
+    'import {registerTropicalA2uiTools} from "../a2ui/tropical/bridge.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
@@ -50,6 +51,8 @@ export function composePeer(source){
     registerStationTools({z,register,service:()=>stationBridge,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
     registerA2uiTools({z,register,server,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
+    registerTropicalA2uiTools({z,register,server,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
