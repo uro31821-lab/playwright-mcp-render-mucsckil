@@ -323,6 +323,24 @@ try {
         const workInput = tools.find(tool => tool.name === 'jh_ask_peer').inputSchema.properties.workInput;
         const branches = workInput.anyOf || workInput.oneOf;
         assert.equal(branches.length, 20, 'current workInput contract has 20 branches');
+        // The document-list dates use the same Unicode predicate at runtime,
+        // not a flag-dependent JSON Schema pattern on the wire.
+        const documentBranch = branches.find(b => b.properties?.as_of && b.properties?.requirements);
+        assert(documentBranch);
+        const peerSchema = tools.find(tool => tool.name === 'jh_ask_peer').inputSchema;
+        const resolve = s => s.$ref ? s.$ref.slice(2).split('/').reduce((v,k) =>
+          v[k.replace(/~1/g,'/').replace(/~0/g,'~')], peerSchema) : s;
+        for (const dateSchema of [documentBranch.properties.as_of,
+          documentBranch.properties.requirements.items.properties.issued_on_or_after,
+          documentBranch.properties.documents.items.properties.issued_on,
+          documentBranch.properties.documents.items.properties.valid_until]) {
+          const value = resolve(dateSchema.anyOf?.find(s=>s.type!=='null') ?? dateSchema);
+          assert.equal(value.type,'string');
+          assert.equal(value.minLength,1);
+          assert.equal(value.maxLength,32);
+          assert.equal(Object.hasOwn(value,'pattern'),false,
+            'Unicode flag-dependent regex must not be serialized into the catalog');
+        }
         assert.deepEqual(branches.map(branch => [...(branch.required || [])].sort()).sort(), contract.workInputRequiredFields);
         const reservation = tools.find(tool => tool.name === 'life_reservation_link_assistant');
         assert(reservation.inputSchema.properties.links.items.properties.source_kind.enum.includes(contract.reservationRequiredSource));
