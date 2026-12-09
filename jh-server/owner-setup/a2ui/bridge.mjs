@@ -4,11 +4,14 @@ import {createHash} from 'node:crypto';
 import {buildRevenueModel} from './revenue-model.mjs';
 import {buildRevenueSurface} from './surface.mjs';
 import {formatMetric, formatComparison, comparisonBasisLabel} from './presentation.mjs';
+import {createRevenueRequestSchema} from './request-schema.mjs';
+import {buildRevenueRequestFromCalendar} from './request-builder.mjs';
 
 export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_revenue';
 export const PILOT_FLAG = 'JH_A2UI_REVENUE_PILOT';
+export const ADAPTER_VERSION = '0.1.2';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const line = (value, max = 512) => typeof value === 'string' && value.length > 0 &&
   value.length <= max && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -84,13 +87,17 @@ export function createRevenueToolHandler({session}) {
       if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'request') ||
           Buffer.byteLength(JSON.stringify(args.request), 'utf8') > 96 * 1024)
         return failure('invalid_revenue_request', '이번 대화의 월별 매출 집계와 선택 기간을 확인해 주세요.');
-      const model = buildRevenueModel(args.request);
+      const request = args.request?.kind === 'calendar_source'
+        ? buildRevenueRequestFromCalendar(args.request.calendar, {bindingKey: owner.digest})
+        : args.request;
+      const model = buildRevenueModel(request);
       // No raw identity, credential or conversation identifier is returned to the iframe.
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       return {content: [{type: 'text', text: revenueText(model)}],
         structuredContent: {model, a2ui: [buildRevenueSurface(model)], contextBinding,
           status: 'ready', readOnly: true, writesState: false, dispatchesTools: false,
           provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.1',
+            adapter: 'jh-a2ui-revenue-adapter@' + ADAPTER_VERSION,
             protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}},
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
@@ -115,13 +122,12 @@ export function registerA2uiTools({z, register, server, session, env = process.e
   register(TOOL_NAME, {
     title: '매출비서 A2UI 기간 선택 화면',
     description: '현재 대화에서 확인한 병원 단위 월별 집계로 읽기 전용 화면과 문자 대안을 만듭니다. ' +
-      'request에 taskId, sourceRevision, asOf(한국 날짜), clinicRef, basisRef, selectedPeriod(YYYY-MM), periods(최대 12개)를 넣습니다. ' +
-      '당월은 kind=current와 기존 매출비서 calendar 입력(전일까지의 누계, 확인된 진료일)을, 이전 마감월은 kind=closed와 month, amount, actualWorkdays, sourceRef를 사용합니다. ' +
-      '전년 원문이 없으면 추측하지 않습니다. 환자별 정보는 전달하지 않습니다. 화면의 기간 선택은 같은 자료의 표시만 바꾸며 장부·예약·결제·기기 상태를 변경하지 않습니다.',
-    inputSchema: {request: z.object({taskId: z.string().min(1).max(128), sourceRevision: z.string().min(1).max(128),
-      asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), clinicRef: z.string().min(1).max(192),
-      basisRef: z.string().min(1).max(192), selectedPeriod: z.string().regex(/^\d{4}-\d{2}$/),
-      periods: z.array(z.unknown()).min(1).max(12)}).strict()},
+      '이번 달은 request.kind=calendar_source와 request.calendar에 기존 매출비서의 chat_month_calendar 원입력을 그대로 사용합니다. ' +
+      '계산 결과나 반올림한 표시값을 원입력으로 바꾸지 않습니다. 이 경로의 작업·자료 식별자는 인증된 서버가 만들므로 사용자에게 JSON이나 내부 식별자를 요구하지 않습니다. ' +
+      '여러 달을 함께 확인할 때는 기존 request의 taskId, sourceRevision, asOf(한국 날짜), clinicRef, basisRef, selectedPeriod와 periods(최대 12개)를 사용합니다. ' +
+      '당월 current와 마감월 closed의 필드 및 진료일·전년 자료는 입력 스키마의 정의를 따릅니다. 아직 조회하지 않은 전년 자료는 not_checked로 표시하고 추측하지 않습니다. ' +
+      '환자별 정보는 전달하지 않습니다. 기간 선택은 같은 자료의 표시만 바꾸며 장부·예약·결제·기기 상태를 변경하지 않습니다.',
+    inputSchema: {request: createRevenueRequestSchema(z)},
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}

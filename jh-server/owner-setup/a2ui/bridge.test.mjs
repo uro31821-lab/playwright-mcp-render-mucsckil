@@ -9,7 +9,32 @@ import {registerA2uiTools, createRevenueToolHandler, a2uiPilotEnabled, getRevenu
   TOOL_NAME, RESOURCE_URI, RESOURCE_MIME} from './bridge.mjs';
 import {revenueFixture, syntheticSession, syntheticMetadata} from './fixtures.mjs';
 import {buildRevenueModel} from './revenue-model.mjs';
+import {chatMonthCalendar} from './vendor/revenue-v466.mjs';
 import {composePeer} from '../ordinary-peer/peer-release.mjs';
+
+const calendarSource = () => ({kind: 'calendar_source', calendar: revenueFixture().periods[0].calendar});
+
+// Inspect what the real SDK sends to the model, including JSON Schema references
+// created for reused calendar/workday schemas, rather than private Zod internals.
+function schemaVariants(schema, root) {
+  assert.ok(schema && typeof schema === 'object', 'Expected a visible JSON Schema');
+  if (schema.$ref) {
+    assert.match(schema.$ref, /^#\//);
+    const target = schema.$ref.slice(2).split('/').reduce((node, part) =>
+      node?.[part.replace(/~1/g, '/').replace(/~0/g, '~')], root);
+    return schemaVariants(target, root);
+  }
+  const alternatives = schema.anyOf ?? schema.oneOf;
+  return alternatives ? alternatives.flatMap(option => schemaVariants(option, root)) : [schema];
+}
+function objectProperties(schema, root, fields) {
+  const object = schemaVariants(schema, root).find(option => option.type === 'object');
+  assert.ok(object?.properties, 'Nested object fields must be visible to the model');
+  for (const field of fields) assert.ok(object.properties[field], 'Missing model-visible field: ' + field);
+  return object.properties;
+}
+const declares = (schema, root, value) => schemaVariants(schema, root)
+  .some(option => option.const === value || option.enum?.includes(value));
 
 async function mcpFixture(t, {enabled = true, session = syntheticSession} = {}) {
   const server = new McpServer({name: 'jh-a2ui-isolated-test', version: '0.1.0'}, {capabilities: {tools: {}}});
@@ -46,6 +71,31 @@ test('real MCP catalog carries standard UI metadata, OAuth and truthful annotati
   assert.deepEqual(tool._meta.ui.visibility, ['model']);
   assert.deepEqual(tool._meta.securitySchemes, [{type: 'oauth2', scopes: ['jh.secure']}]);
   assert.deepEqual(tool.annotations, {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true});
+  const schema = tool.inputSchema;
+  const requests = schemaVariants(schema.properties.request, schema);
+  const canonical = requests.find(option => option.properties?.periods);
+  const source = requests.find(option => option.properties?.kind && declares(option.properties.kind, schema, 'calendar_source'));
+  assert.ok(canonical && source, 'Both existing canonical and calendar_source requests must be exposed');
+  const periods = schemaVariants(canonical.properties.periods.items, schema);
+  const current = periods.find(option => declares(option.properties.kind, schema, 'current'));
+  const closed = periods.find(option => declares(option.properties.kind, schema, 'closed'));
+  assert.ok(current && closed, 'Periods must expose current and closed object fields');
+  objectProperties(closed, schema, ['month', 'amount', 'actualWorkdays', 'sourceRef', 'priorYearLookup']);
+  for (const calendar of [current.properties.calendar, source.properties.calendar]) {
+    const fields = objectProperties(calendar, schema, ['mode', 'date', 'through', 'clinicRef', 'basisRef',
+      'cumulativeRevenue', 'sourceRef', 'closures', 'ownerDays', 'holidays', 'priorYearLookup']);
+    assert.ok(declares(fields.mode, schema, 'chat_month_calendar'));
+    assert.ok(schemaVariants(fields.cumulativeRevenue, schema).some(option => ['number', 'integer'].includes(option.type)));
+    objectProperties(fields.ownerDays, schema, ['confirmed', 'date', 'actualWorkdays', 'totalWorkdays', 'sourceRef']);
+    objectProperties(fields.holidays, schema, ['dates', 'sourceUrl']);
+    const lookups = schemaVariants(fields.priorYearLookup, schema).filter(option => option.properties);
+    assert.ok(lookups.some(option => declares(option.properties.status, schema, 'not_checked')));
+    const read = lookups.find(option => declares(option.properties.status, schema, 'read'));
+    assert.ok(read, 'Read-source records must have a visible schema');
+    objectProperties(read.properties.records.items, schema, ['month', 'clinicRef', 'basisRef', 'currency', 'kind', 'amount', 'sourceRef']);
+  }
+  assert.equal(source.additionalProperties, false);
+  for (const key of ['taskId', 'sourceRevision', 'bindingKey', 'sessionId']) assert.equal(source.properties[key], undefined);
   assert.equal((await client.listResources()).resources[0].mimeType, RESOURCE_MIME);
   assert.ok(client.getServerCapabilities().resources);
 });
@@ -79,6 +129,69 @@ test('real MCP call uses legacy results and returns same-source A2UI plus text f
   assert.deepEqual(request, before);
 });
 
+test('real MCP calendar source needs no caller IDs and matches the existing calculator and canonical period', async t => {
+  const {call} = await mcpFixture(t);
+  const request = calendarSource(), before = structuredClone(request);
+  const result = await call(request);
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.equal(CallToolResultSchema.safeParse(result).success, true);
+  const model = result.structuredContent.model;
+  assert.equal(result.structuredContent.status, 'ready');
+  assert.equal(model.selectedPeriod, '2026-12');
+  assert.equal(model.asOf, request.calendar.date);
+  assert.equal(model.periods.length, 1);
+  assert.deepEqual(model.periods[0], buildRevenueModel(revenueFixture()).periods[0]);
+  const legacy = chatMonthCalendar(request.calendar);
+  const metric = id => model.periods[0].metrics.find(row => row.id === id).value;
+  assert.equal(metric('revenue'), legacy.cumulativeRevenue);
+  assert.equal(metric('dailyAverage'), legacy.dailyAverage);
+  assert.equal(metric('monthForecast'), legacy.monthForecast);
+  assert.equal(metric('priorYearRevenue'), legacy.priorYear.actual);
+  assert.equal(metric('yearOnYear'), legacy.priorYear.changeRate * 100);
+  assert.match(result.content[0].text, /44,000,000원 \(추정\)/);
+  assert.equal(result.structuredContent.a2ui.length, 1);
+  assert.equal(result.structuredContent.writesState, false);
+  assert.equal(result.structuredContent.dispatchesTools, false);
+  assert.deepEqual(request, before);
+
+  const unchecked = calendarSource(); unchecked.calendar.priorYearLookup = {status: 'not_checked'};
+  const pending = await call(unchecked);
+  assert.notEqual(pending.isError, true, JSON.stringify(pending));
+  assert.equal(pending.structuredContent.status, 'ready');
+  assert.equal(pending.structuredContent.model.periods[0].comparison.status, 'not_checked');
+  assert.equal(pending.structuredContent.model.periods[0].comparison.actual, null);
+  assert.equal(pending.structuredContent.model.periods[0].comparison.changeRate, null);
+  assert.ok(pending.structuredContent.a2ui[0].createSurface);
+  assert.match(pending.content[0].text, /전년 자료 없음 · 아직 조회하지 않음/);
+});
+
+test('calendar source IDs are stable for the same source and bound to the validated chat session', async t => {
+  const {call} = await mcpFixture(t);
+  const request = calendarSource();
+  assert.deepEqual(Object.keys(request).sort(), ['calendar', 'kind']);
+  const first = await call(request), repeat = await call(structuredClone(request));
+  assert.notEqual(first.isError, true, JSON.stringify(first));
+  assert.notEqual(repeat.isError, true, JSON.stringify(repeat));
+  const a = first.structuredContent, b = repeat.structuredContent;
+  assert.ok(a.model.taskId && a.model.sourceRevision);
+  assert.deepEqual(a.model, b.model);
+  assert.equal(a.contextBinding, b.contextBinding);
+  const other = await call(structuredClone(request), {...syntheticMetadata, 'openai/session': 'different-calendar-chat'});
+  assert.notEqual(other.isError, true, JSON.stringify(other));
+  const c = other.structuredContent;
+  assert.notEqual(c.model.taskId, a.model.taskId);
+  assert.notEqual(c.contextBinding, a.contextBinding);
+  // The source revision describes the same observed input, while task identity
+  // isolates conversations. Neither identifier reveals the private binding.
+  assert.equal(c.model.sourceRevision, a.model.sourceRevision);
+  assert.deepEqual(c.model.periods, a.model.periods);
+  for (const identity of [syntheticSession().owner, syntheticSession().notebookGrant, syntheticMetadata['openai/session']])
+    assert.ok(!JSON.stringify(first).includes(identity));
+  const spoofed = await call({...request, taskId: 'caller-task', sourceRevision: 'caller-revision', bindingKey: 'caller-session'});
+  assert.equal(spoofed.isError, true);
+  assert.equal(spoofed.structuredContent?.model, undefined);
+});
+
 test('a selected previous month remains selected in text and never masquerades as a forecast', async t => {
   const {call} = await mcpFixture(t);
   const request = revenueFixture(); request.selectedPeriod = '2026-11';
@@ -107,14 +220,17 @@ test('repeated calls have no side effects and scopes never share the same bindin
 
 test('missing owner claims and absent real host session fail before calculating private data', async t => {
   const unauthorized = await mcpFixture(t, {session: () => null});
-  const a = await unauthorized.call();
-  assert.equal(a.isError, true);
-  assert.equal(a.structuredContent.status, 'owner_authorization_required');
-  assert.equal(a.structuredContent.model, undefined);
   const authorized = await mcpFixture(t);
-  const b = await authorized.call(revenueFixture(), {});
-  assert.equal(b.isError, true);
-  assert.equal(b.structuredContent.status, 'chat_session_required');
+  for (const request of [revenueFixture(), calendarSource()]) {
+    const a = await unauthorized.call(request);
+    assert.equal(a.isError, true);
+    assert.equal(a.structuredContent.status, 'owner_authorization_required');
+    assert.equal(a.structuredContent.model, undefined);
+    const b = await authorized.call(request, {});
+    assert.equal(b.isError, true);
+    assert.equal(b.structuredContent.status, 'chat_session_required');
+    assert.equal(b.structuredContent.model, undefined);
+  }
   const request = {...revenueFixture(), sessionId: 'caller-asserted-session'};
   assert.equal((await authorized.call(request, {})).isError, true);
 });

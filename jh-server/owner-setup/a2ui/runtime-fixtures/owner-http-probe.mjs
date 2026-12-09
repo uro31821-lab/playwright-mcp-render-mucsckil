@@ -149,6 +149,7 @@ try {
     assert.equal(denied.isError, true);
     assert.equal(denied.structuredContent.status, 'owner_authorization_required');
   }
+  let calendarSourceResult = false;
   if (enabled) {
     const token = await ownerToken(base);
     const owner = await connect(base, '?catalog=103', token);
@@ -169,6 +170,25 @@ try {
     assert.match(result.structuredContent.contextBinding, /^[a-f0-9]{64}$/);
     for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
       assert.equal(JSON.stringify(result).includes(secret), false, 'Identity and metadata remain server-side');
+    // Exercise the new caller-facing input through the generated runtime and
+    // real HTTP transport; the request deliberately carries no task/source IDs.
+    const calendarRequest = {kind: 'calendar_source', calendar: request.periods[0].calendar};
+    const calendar = await owner.callTool({name: TOOL_NAME, arguments: {request: calendarRequest}, _meta: syntheticMetadata});
+    assert.notEqual(calendar.isError, true, JSON.stringify(calendar));
+    assert.equal(calendar.structuredContent.status, 'ready');
+    assert.equal(calendar.structuredContent.model.periods.length, 1);
+    assert.deepEqual(calendar.structuredContent.model.periods[0], result.structuredContent.model.periods[0]);
+    assert.equal(calendar.structuredContent.model.selectedPeriod, request.selectedPeriod);
+    assert.ok(calendar.structuredContent.model.taskId);
+    assert.ok(calendar.structuredContent.model.sourceRevision);
+    assert.equal(calendar.structuredContent.a2ui.length, 1);
+    assert.equal(calendar.structuredContent.readOnly, true);
+    assert.equal(calendar.structuredContent.writesState, false);
+    assert.equal(calendar.structuredContent.dispatchesTools, false);
+    assert.match(calendar.content[0].text, /44,000,000원 \(추정\)/);
+    for (const secret of [token, config.ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
+      assert.equal(JSON.stringify(calendar).includes(secret), false, 'Calendar source must not expose private session binding');
+    calendarSourceResult = true;
     const changed = await owner.callTool({name: TOOL_NAME, arguments: {request},
       _meta: {...syntheticMetadata, 'openai/session': 'synthetic-different-chat'}});
     assert.equal(changed.structuredContent.status, 'ready');
@@ -180,7 +200,7 @@ try {
   console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, generatedRuntime: true,
     runtimeSha256: built.candidateSha256, noAuth: noAuth.status, wrongBearer: wrongBearer.status,
     cataloguesChecked: 2, a2uiTools, resourceRead: enabled, ownerAuthorizationChecked: enabled,
-    chatMetadataChecked: enabled, structuredResult: enabled, originalCatalogPreserved: true,
+    chatMetadataChecked: enabled, structuredResult: enabled, calendarSourceResult, originalCatalogPreserved: true,
     externalFetchAttempts, phoneJobs: 0, production: false}));
 } finally {
   for (const client of clients) {try {await client.close();} catch {}}

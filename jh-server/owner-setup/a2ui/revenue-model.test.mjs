@@ -154,6 +154,24 @@ test('closed-month comparison uses final actuals with an explicit basis', () => 
   assert.equal(values(buildRevenueModel(input).periods[1]).dailyAverage, null);
 });
 
+test('explicit legacy not_checked is valid for current and closed canonical requests', () => {
+  const input = fixture();
+  input.periods[0].calendar.priorYearLookup = {status: 'not_checked'};
+  input.periods[1].priorYearLookup = {status: 'not_checked'};
+  const result = buildRevenueModel(input);
+  for (const period of result.periods) {
+    assert.equal(period.comparison.status, 'not_checked');
+    assert.equal(period.comparison.label, '전년 자료 없음 · 아직 조회하지 않음');
+    assert.equal(period.comparison.actual, null);
+    assert.equal(period.comparison.changeRate, null);
+    assert.equal(values(period).yearOnYear, null);
+  }
+  assert.equal(values(result.periods[0]).monthForecast, 88000000);
+  assert.equal(values(result.periods[1]).revenue, 70000000);
+  input.periods[0].calendar.priorYearLookup.clinicRef = 'different';
+  assert.throws(() => buildRevenueModel(input), error => error.code === 'A2UI_REVENUE_SCOPE_MISMATCH');
+});
+
 test('today, future, duplicate and unlisted periods are rejected', () => {
   rejects(d => { d.periods[0].calendar.through = '2026-12-09'; }, 'A2UI_REVENUE_CUTOFF_MISMATCH');
   rejects(d => { d.periods[0].calendar.date = '2026-12-10'; }, 'A2UI_REVENUE_CURRENT_PERIOD_MISMATCH');

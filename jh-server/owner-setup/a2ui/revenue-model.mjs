@@ -61,7 +61,7 @@ function sourceRef(ref) {
 }
 function lookupFor(row, input) {
   if (row == null) return undefined;
-  if (!object(row) || !['read', 'access_denied', 'read_failed'].includes(row.status)) {
+  if (!object(row) || !['not_checked', 'read', 'access_denied', 'read_failed'].includes(row.status)) {
     fail('A2UI_REVENUE_PRIOR_LOOKUP_INVALID');
   }
   scope(row, input, row.status === 'read');
@@ -122,20 +122,19 @@ function comparison(date, lookup, amount, kind) {
   };
 }
 
-function currentPeriod(row, input) {
-  const c = row.calendar;
+function calendarInput(c, input, periodId) {
   if (!object(c)) fail('A2UI_REVENUE_CALENDAR_REQUIRED');
   scope(c, input, true);
   confirmed(c);
   if ((c.mode !== undefined && c.mode !== 'chat_month_calendar') ||
       (c.kind !== undefined && c.kind !== 'actual')) fail('A2UI_REVENUE_ACTUAL_REQUIRED');
-  if (c.date !== input.asOf || c.date.slice(0, 7) !== row.id ||
-      (c.month !== undefined && c.month !== row.id)) fail('A2UI_REVENUE_CURRENT_PERIOD_MISMATCH');
+  if (c.date !== input.asOf || c.date.slice(0, 7) !== periodId ||
+      (c.month !== undefined && c.month !== periodId)) fail('A2UI_REVENUE_CURRENT_PERIOD_MISMATCH');
   if (c.through !== previousDay(input.asOf)) fail('A2UI_REVENUE_CUTOFF_MISMATCH');
   if (!whole(c.cumulativeRevenue)) fail('A2UI_REVENUE_AMOUNT_INVALID');
   sourceRef(c.sourceRef);
   if (!Array.isArray(c.closures) || c.closures.length > 31 ||
-      !c.closures.every(d => validDay(d) && d.slice(0, 7) === row.id)) {
+      !c.closures.every(d => validDay(d) && d.slice(0, 7) === periodId)) {
     fail('A2UI_REVENUE_CLOSURES_INVALID');
   }
   if (c.ownerDays != null) {
@@ -149,7 +148,21 @@ function currentPeriod(row, input) {
     }
     sourceRef(c.holidays.sourceUrl);
   }
-  const prior = lookupFor(c.priorYearLookup, input);
+  return lookupFor(c.priorYearLookup, input);
+}
+
+/** Validate observed calendar input without calculating it or supplying missing facts. */
+export function validateRevenueCalendarSource(calendar) {
+  if (!object(calendar)) fail('A2UI_REVENUE_CALENDAR_REQUIRED');
+  if (!validDay(calendar.date)) fail('A2UI_REVENUE_DATE_INVALID');
+  if (!text(calendar.clinicRef, 200) || !text(calendar.basisRef, 200)) fail('A2UI_REVENUE_SCOPE_REQUIRED');
+  calendarInput(calendar, {asOf: calendar.date, clinicRef: calendar.clinicRef, basisRef: calendar.basisRef},
+    calendar.date.slice(0, 7));
+}
+
+function currentPeriod(row, input) {
+  const c = row.calendar;
+  const prior = calendarInput(c, input, row.id);
   // Goal calculations are outside this first screen. Do not let an unrelated goal
   // or a future extension change the pinned revenue computation.
   const raw = chatMonthCalendar({

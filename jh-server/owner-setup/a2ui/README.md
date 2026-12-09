@@ -1,10 +1,10 @@
-# JH A2UI — revenue pilot 0.1.1
+# JH A2UI — revenue adapter 0.1.2 / renderer 0.1.1
 
 Implements the first development unit of integrated plan edition 25 §12.8: a read-only revenue screen with period selection, exact figures, an estimate label, prior-year comparison and a text/number fallback. This is a development candidate. Passing local checks does not establish ChatGPT rendering or Android acceptance.
 
 ## Boundaries
 
-- A2UI wire format: **1.0**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
+- A2UI wire format: **1.0**. Input adapter: **JH 0.1.2**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
 - Existing MCP SDK **1.25.2** and Zod **3.25.76** remain pinned by the parent lockfile. No new dependency, hosted asset, font service, paid AI call or API key is introduced.
 - The existing 466th-release revenue calculator is copied byte-for-byte; `vendor/source.json` pins its origin and digest. The adapter calls `chatMonthCalendar` and `comparePriorYear` instead of reproducing their formulas in the browser.
 - Each supplied period is computed once from its own confirmed aggregates. The browser selects those existing results locally; it never turns a cumulative sum into invented daily records.
@@ -14,6 +14,8 @@ Implements the first development unit of integrated plan edition 25 §12.8: a re
 ## Existing JH entry
 
 `ordinary-peer/peer-release.mjs` imports `registerA2uiTools` into the existing composed runtime. The module uses the existing owner OAuth session function and the host's actual `extra._meta["openai/session"]`; an argument supplied by a caller cannot substitute for either.
+
+The current JH service enters through `gemini-media/gemini-owner-entry.mjs`, which retains the existing peer runtime composition. The repository-root Playwright service configuration is a different service and is not an A2UI entry point. An MCP catalog query parameter refreshes metadata; it does not create a separate environment or change the OAuth audience.
 
 The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
 
@@ -28,11 +30,28 @@ The HTML resource contains code only. `_meta.ui.resourceUri`, `text/html;profile
 
 ## Calling with observed aggregates
 
-The tool accepts `{request: {...}}`. `request` supplies `taskId`, `sourceRevision`, Korean-date `asOf`, `clinicRef`, `basisRef`, `selectedPeriod` and up to 12 unique monthly `periods`.
+The tool accepts `{request: {...}}` with two explicit forms. `request-schema.mjs` exposes the nested fields to the model in the actual MCP `tools/list` response. No caller needs to invent internal IDs or ask the owner to enter JSON.
+
+For the current month, pass the original input already used by the revenue assistant:
+
+```js
+{
+  request: {
+    kind: 'calendar_source',
+    calendar: observedChatMonthCalendarInput
+  }
+}
+```
+
+`calendar` contains the observed `date`, exact previous-day `through`, integer `cumulativeRevenue`, `sourceRef`, explicit `closures`, `clinicRef` and `basisRef`. Reuse its existing `ownerDays`, `holidays` and `priorYearLookup` evidence when available. Missing workdays stay missing. A calculated `monthForecast`, rounded displayed amount or hypothetical target cannot substitute for these raw facts.
+
+The authenticated server converts this input to one current-month period. The task ID is derived from the verified owner/conversation binding, clinic, accounting basis and month; the source revision is derived from the permitted raw content independently of the conversation. The same data keeps its revision across sessions, but not its task ID. Source object key order and excluded goal/output fields do not change the revision. Amount, date or evidence changes do. Only the source calendar's unrelated top-level fields are discarded; known unconfirmed, incomplete, superseded, partial, hypothetical and unresolved-correction markers cannot be stripped into confirmed actuals.
+
+For an existing multi-month task, retain the canonical form with `taskId`, `sourceRevision`, Korean-date `asOf`, `clinicRef`, `basisRef`, `selectedPeriod` and up to 12 unique monthly `periods`:
 
 - A current row has `{id, kind: "current", calendar}`. `calendar` follows the existing revenue contract: report date, exact prior-day cutoff, cumulative won, source reference, known closures and either confirmed owner day counts or a verified official holiday calendar. Its clinic and accounting basis must match the request.
 - A closed row has `{id, kind: "closed", month, amount, sourceRef, actualWorkdays?}`. It represents a confirmed final monthly total.
-- Prior-year lookup is optional. If supplied as read, its source rows must carry the same clinic and accounting basis. Missing, denied, failed, conflicting and zero-baseline comparisons have separate visible states.
+- Prior-year lookup is optional. Explicit `status: 'not_checked'` means not yet read and remains a normal missing-comparison state. If supplied as `read`, its source rows must carry the same clinic and accounting basis. Missing, denied, failed, conflicting and zero-baseline comparisons have separate visible states.
 
 `fixtures.mjs` supplies deliberately synthetic examples for development only. Do not use them as the owner's financial records. Native source identifiers may be shown as text; only safe HTTPS references can become links.
 
@@ -46,7 +65,7 @@ npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-aud
 node --test jh-server/owner-setup/a2ui/*.test.mjs
 ```
 
-The initial 0.1.0 development run passed 40 tests: 13 calculator/adapter, 16 renderer state/protocol, 9 MCP integration and 2 generated-runtime HTTP cases. Version 0.1.1 adds focused presentation and host recovery tests. The HTTP runtime test generates the existing owner runtime into a separate temporary copy and uses loopback synthetic OAuth. It does not contact production.
+The initial 0.1.0 development run passed 40 tests; renderer 0.1.1 passed 53. Adapter 0.1.2 adds source-builder and schema checks, explicit unread prior-year handling, model-visible nested schema checks and the source-input call through the generated runtime's HTTP transport. The HTTP runtime test generates the existing owner runtime into a separate temporary copy and uses loopback synthetic OAuth. It does not contact production.
 
 The emitted surface also passed the official A2UI 1.0 agent-to-renderer JSON schema with the JH custom catalog. This validates the emitted subset; it does not certify full A2UI support.
 
@@ -64,7 +83,7 @@ Browser screenshots and the receipt are test artifacts from a synthetic host. Pa
 
 ## Remaining acceptance
 
-1. Confirm the resource and tool appear in a permitted ChatGPT pilot connection.
+1. Make the reviewed candidate available to the permitted JH pilot host and enable only `JH_A2UI_REVENUE_PILOT`. After any tool/schema/resource change, refresh the existing JH connection's metadata in ChatGPT Plugins and confirm `jh_a2ui_revenue` appears. Use a new conversation for the refreshed metadata.
 2. On the actual target phone, open the screen and change periods. Compare displayed amounts, selected periods and source references against the original revenue answer.
 3. Interrupt/reopen the screen and verify same-task/same-source selection recovery or the matching numbered text fallback.
 4. Record the actual device, ChatGPT environment, date, input, expected/observed result and recovery outcome before marking phase 1 accepted.
@@ -76,5 +95,7 @@ The official OpenAI help page describes custom MCP **connection setup** as web o
 - A2UI integration: https://a2ui.org/guides/a2ui-in-mcp-apps/
 - A2UI 1.0 schemas: https://github.com/a2ui-project/a2ui/tree/main/specification/v1_0/json
 - OpenAI MCP UI: https://developers.openai.com/plugins/build/chatgpt-ui
+- OpenAI host metadata: https://developers.openai.com/plugins/reference
+- Connecting and refreshing ChatGPT metadata: https://developers.openai.com/plugins/deploy/connect-chatgpt
 - MCP Apps types: https://github.com/modelcontextprotocol/ext-apps/blob/main/src/spec.types.ts
 - Custom MCP connection requirements: https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
