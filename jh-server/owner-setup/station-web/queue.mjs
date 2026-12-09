@@ -375,6 +375,26 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       return tombstone ? {status: 'result_expired', jobId, taskDigest: tombstone.task_digest, outcome: tombstone.outcome,...followup} : unavailable();
     });
   }
+  // Read-only attestation of one still-claimed Google search. A phone handoff
+  // never renews the lease, enqueues a task or changes the immutable receipt.
+  // Its private receiver and owner-facing entry both use this same check.
+  function publicPhoneContext(offer, expectedWorkerHash, expectedWorker, binding = null) {
+    if (queueKind !== 'public' || !offer || !uuid.test(offer.jobId ?? '') ||
+        !hashPattern.test(offer.lease ?? '') || !hashPattern.test(offer.taskDigest ?? '') ||
+        !hashPattern.test(expectedWorkerHash ?? '') || !workerInfo(expectedWorker) ||
+        (binding != null && !bindingValid(binding))) return null;
+    return transaction(() => {
+      const at = now(); expire(at);
+      const row = db.prepare('SELECT * FROM station_web_jobs WHERE id=?').get(offer.jobId);
+      if (!row || row.state !== 'claimed' || row.expires <= at || !row.payload ||
+          row.worker !== mac(['credential',expectedWorkerHash]) || row.machine !== mac(['machine',expectedWorker]) ||
+          row.lease !== mac(['lease',offer.lease]) || row.task_digest !== offer.taskDigest ||
+          (binding != null && row.scope !== mac(['scope',binding]))) return null;
+      const task = open(row.id + '/task',row.payload);
+      if (task.kind !== 'search' || task.provider !== 'google' || taskDigest(task) !== row.task_digest) return null;
+      return {jobId:row.id,taskDigest:row.task_digest,claimedAt:row.claimed_at,expiresAt:row.expires,worker:{...expectedWorker}};
+    });
+  }
   function phoneRecord(binding, jobId, expectedWorkerHash, expectedWorker, channelId = null) {
     if (queueKind !== 'checkout' || !bindingValid(binding) || !uuid.test(jobId) ||
         !hashPattern.test(expectedWorkerHash ?? '') || !workerInfo(expectedWorker)) return null;
@@ -444,6 +464,7 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
   const cleanup = setInterval(() => { try { transaction(() => expire(now())); } catch { fault = true; } }, 60000);
   cleanup.unref();
   return {ready, health, heartbeat, claim, enqueue, complete, status,
+    ...(queueKind === 'public' ? {publicPhoneContext} : {}),
     ...(queueKind === 'checkout' ? {phoneAcquire,phoneRead,phoneRelease} : {}), close() {
     if (closed) return;
     closed = true; clearInterval(cleanup); observations.clear();

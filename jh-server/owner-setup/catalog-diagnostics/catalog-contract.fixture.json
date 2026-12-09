@@ -1,6 +1,6 @@
 {
   "baselineSourceSha": "0a4a8572e5438e2e9e1ed4cb269938b3f0415a52",
-  "provenance": "Read-only /mcp tools/list captured 2026-12-09; prior 93 names from d381dbca history. This is server evidence, not proof of ChatGPT import.",
+  "provenance": "Read-only /mcp tools/list captured 2026-12-09; prior 93 names from d381dbca history. The local generated-owner HTTP catalog adds the reviewed jh_station_web_phone tool for the original public search job. This is server evidence, not proof of ChatGPT import or a physical phone handoff.",
   "fullPeerToolNames": [
     "android_snapshot",
     "android_step",
@@ -21,6 +21,7 @@
     "jh_station_checkout_worker_status",
     "jh_station_phone",
     "jh_station_submit_web",
+    "jh_station_web_phone",
     "jh_station_web_status",
     "jh_station_worker_status",
     "job_status",

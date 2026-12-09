@@ -26,7 +26,7 @@ Run relevant tests serially because existing source-generation tests share their
 node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/gemini-*.test.mjs jh-server/owner-setup/catalog-diagnostics/catalog-response.test.mjs
 ```
 
-The generated-host regression compares the complete client and raw-HTTP catalogs and preserves the existing 93 tool names within the current 108-name set. It also checks the 20 peer-input branches, the five changed legacy descriptions, the expected search enum, security metadata, plain/query endpoint behavior and reverse-to-parent source integrity. The Gemini image-contract patch intentionally changes two descriptions/input bounds and is allowed to coexist with these checks.
+The generated-host regression compares the complete client and raw-HTTP catalogs and preserves the existing 93 tool names within the current 109-name set. The additional Station tool connects only the original active public search to its owner-authorized phone handoff. The regression also checks the 20 peer-input branches, the five changed legacy descriptions, the expected search enum, security metadata, plain/query endpoint behavior and reverse-to-parent source integrity. The Gemini image-contract patch intentionally changes two descriptions/input bounds and is allowed to coexist with these checks.
 
 The CI matrix fixes Node at the observed production build version, 26.14.0, and records actual dependency resolution. Its controlled SDK variants are test environments only. It does not change the production dependency declaration or lock files.
 

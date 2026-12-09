@@ -21,6 +21,8 @@ export const UPGRADE_REQUIRED_FILES=Object.freeze([...UPGRADE_BASE_FILES,
   'station-web-worker/managed-runtime.mjs','station-web-worker/receiver-health.mjs',
   'station-web-worker/checkout-client.mjs','station-web-worker/checkout-browser.mjs',
   'station-web-worker/phone-client.mjs','station-web/phone-contract.mjs',
+  'station-web-worker/public-phone-client.mjs','station-web-worker/public-google-session.mjs','station-web/public-phone-contract.mjs',
+  'station-web-worker/interactive-google.mjs',
   'station-web-worker/checkout-profiles.json',
   'station-web/health.mjs','station-checkout/contract.mjs','station-checkout/capabilities.mjs'
 ]);

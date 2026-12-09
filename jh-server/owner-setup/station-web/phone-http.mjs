@@ -5,6 +5,8 @@ import {parseOwnerJson} from '../owner-enrollment/owner-enrollment-http.mjs';
 import {normalizeCheckoutResult, normalizeCheckoutTask} from '../station-checkout/contract.mjs';
 import {PHONE_PATH, PHONE_TTL_MS, phoneId, phoneEventId, phoneReasons,
   normalizePhoneAction, normalizePhoneFrame} from './phone-contract.mjs';
+import {PUBLIC_PHONE_PATH} from './public-phone-contract.mjs';
+import {publicSearchPhoneView,publicSearchPhoneAction,publicSearchPhonePage} from './public-phone-view.mjs';
 
 const COOKIE = '__Host-jh-station-phone';
 const MAX_PENDING = 64, MAX_SESSIONS = 64, MAX_VERIFYING = 4, MAX_BODY = 16384;
@@ -23,14 +25,14 @@ const jobStates = new Set(['queued','claimed','completed','needs_user','outcome_
 const actStates = new Set(['queued','accepted','request_conflict','invalid_request','busy','unavailable']);
 const unavailable = () => ({status:'unavailable', reason:'phone_unavailable'});
 const revision = value => Number.isSafeInteger(value) && value >= 1;
-const cookieHeader = (value, seconds) => COOKIE + '=' + value + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' + seconds;
+const phoneCookieHeader = (value, seconds, cookie=COOKIE) => cookie + '=' + value + '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' + seconds;
 
-function browserCookie(req) {
+function readBrowserCookie(req, cookie=COOKIE) {
   const values = String(req.headers.cookie ?? '').split(';').map(value => value.trim())
-    .filter(value => value.startsWith(COOKIE + '='));
+    .filter(value => value.startsWith(cookie + '='));
   if (!values.length) return {missing:true};
-  if (values.length !== 1 || !phoneId(values[0].slice(COOKIE.length + 1))) return {invalid:true};
-  return {key:hash(values[0].slice(COOKIE.length + 1))};
+  if (values.length !== 1 || !phoneId(values[0].slice(cookie.length + 1))) return {invalid:true};
+  return {key:hash(values[0].slice(cookie.length + 1))};
 }
 
 function manualMode(result) {
@@ -421,10 +423,22 @@ function ownerApp(id, path) {
 /** A locator is deliberately not a bearer. Only a verified, rotated browser
  * cookie receives authority for one existing broker channel. No MCP scopes,
  * worker registrations, payment approvals or Google accounts are created. */
-export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
+export function createPhoneHttp({config, broker, clock = Date.now, verifier, publicWeb = false}) {
   assertConfig(config);
-  if (typeof clock !== 'function' || ['describe','view','act'].some(key => typeof broker?.[key] !== 'function'))
+  if (typeof publicWeb !== 'boolean' || typeof clock !== 'function' || ['describe','view','act'].some(key => typeof broker?.[key] !== 'function'))
     throw Error('phone_http_configuration_invalid');
+  // Both surfaces retain the exact owner verifier, nonce, CSRF, rotation and
+  // expiry rules. Separate paths/cookies/maps prevent cross-protocol authority.
+  const PHONE_PATH = publicWeb ? PUBLIC_PHONE_PATH : '/station/phone';
+  const cookieName = publicWeb ? '__Host-jh-station-public-phone' : COOKIE;
+  const cookieHeader = (value,seconds) => phoneCookieHeader(value,seconds,cookieName);
+  const browserCookie = req => readBrowserCookie(req,cookieName);
+  const projectView = publicWeb ? publicSearchPhoneView : publicView;
+  const projectAction = publicWeb ? publicSearchPhoneAction : actionInput;
+  const renderApp = (id,csrf,nonce) => {
+    if (!publicWeb) return appPage(id,csrf,nonce);
+    const page=publicSearchPhonePage(id,csrf);return shell(page.title,page.body,nonce,page.script);
+  };
   const ownerVerifier = verifier ?? new GoogleOwnerVerifier({clientId:config.googleWebClientId,
     allowedSubjects:[config.ownerSubject], allowedPresenters:config.allowedPresenterClientIds, clock});
   if (typeof ownerVerifier?.verify !== 'function') throw Error('phone_http_verifier_invalid');
@@ -484,7 +498,7 @@ export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
     if (cookie.invalid || req.headers.authorization || (req.headers.origin && req.headers.origin !== config.serverOrigin))
       return errorPage(res,403,'이 작업 링크를 브라우저에서 다시 열어 주세요.');
     const authenticated = browserSession(req,id,at);
-    if (authenticated) {const nonce = random(); return html(res,200,appPage(id,authenticated.csrf,nonce),nonce);}
+    if (authenticated) {const nonce = random(); return html(res,200,renderApp(id,authenticated.csrf,nonce),nonce);}
     if (cookie.key) {pending.delete(cookie.key); sessions.delete(cookie.key);}
     if (pending.size >= MAX_PENDING || sessions.size >= MAX_SESSIONS)
       return errorPage(res,429,'열린 확인 요청이 많습니다. 잠시 후 다시 열어 주세요.');
@@ -556,7 +570,7 @@ export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
     let body, dispatched = false;
     try {
       body = await readBody(req);
-      const raw = parseOwnerJson(body.bytes), input = actionInput(raw);
+      const raw = parseOwnerJson(body.bytes), input = projectAction(raw);
       if (!input) return json(res,400,{status:'invalid_request'});
       const session = browserSession(req,raw.id,now());
       if (!session) return json(res,401,{status:'authentication_required'},true);
@@ -585,7 +599,7 @@ export function createPhoneHttp({config, broker, clock = Date.now, verifier}) {
           return json(res,403,{status:'invalid_request'});
         const at = now(), session = browserSession(req,id,at);
         if (!session) return json(res,401,{status:'authentication_required'},true);
-        return json(res,200,publicView(broker.view(id),id,session.expiresAt));
+        return json(res,200,projectView(broker.view(id),id,session.expiresAt));
       }
       return json(res,400,{status:'invalid_request'});
     } catch {return json(res,503,unavailable());}

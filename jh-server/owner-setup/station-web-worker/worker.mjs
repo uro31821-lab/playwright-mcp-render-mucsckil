@@ -6,12 +6,14 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {credential,digest,localSettings,reserve,acquireLock,openOutbox,openSetupJournal} from './local.mjs';
 import {normalizeTask,taskDigest,workerInfo,safeReasons,validResult} from '../station-web/contract.mjs';
 import {executePublicWeb} from './browser.mjs';
+import {executeInteractiveGoogle} from './interactive-google.mjs';
 import {runSetup,setupReasons} from './setup-client.mjs';
 import {openReceiverHealth,permanentReceiverError,receiverHeartbeat,retryDelay,validateHeartbeat} from './receiver-health.mjs';
 import {createCheckoutClient,fairStationPoll} from './checkout-client.mjs';
 import {loadCheckoutProfiles} from './checkout-browser.mjs';
 import {safeReasons as checkoutReasons} from '../station-checkout/contract.mjs';
 import {createPhoneClient,phoneTransport} from './phone-client.mjs';
+import {createPublicPhoneClient,publicPhoneTransport} from './public-phone-client.mjs';
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hex64=/^[a-f0-9]{64}$/;
@@ -112,7 +114,7 @@ export async function runOne({settings,post,outbox,run,clock=Date.now,claim=rese
     const deadline=AbortSignal.timeout(timeout),combined=signal?AbortSignal.any([signal,deadline]):deadline;
     try {
       if(combined.aborted)throw Error(deadline.aborted?'web_timeout':'web_cancelled');
-      const output=await run(job.task,{signal:combined});
+      const output=await run(job.task,{signal:combined,job,deadlineAt:startedAt+timeout});
       const result={pages:output?.pages,execution:{...settings.worker,startedAt,finishedAt:clock()}};
       if(combined.aborted)throw Error(deadline.aborted?'web_timeout':'web_cancelled');
       if(!validResult(result,job,settings.worker))throw Error('web_result_unverified');
@@ -241,7 +243,7 @@ export async function main(command,file,{signal}={}) {
     return {status:'server_authenticated',worker:settings.worker,browserExecution:'NOT_RUN'};
   }
   const profiles=command==='--setup'?[]:deployedCheckoutProfiles();
-  const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,phoneClient,monitorStarted=false;
+  const release=acquireLock(settings.dir);let outbox,journal,health,post,checkout,phoneClient,publicPhone,monitorStarted=false;
   try {
     if(command!=='--setup')health=openReceiverHealth(settings.dir);
     const token=credential(settings,command==='--setup');post=transport(settings,token);
@@ -249,7 +251,17 @@ export async function main(command,file,{signal}={}) {
     if(process.platform==='win32'&&!browserBinaryAvailable(settings))throw Error('browser_unavailable');
     outbox=openOutbox(settings,token);
     const publicPost=post;
-    const publicPoll=(options={})=>runOne({settings,post:publicPost,outbox,signal,...options,run:(task,options)=>executePublicWeb(task,{chromium,settings,...options})});
+    if(command==='--watch'||command==='--once')publicPhone=createPublicPhoneClient({worker:settings.worker,
+      post:publicPhoneTransport(settings,token)});
+    const runPublicTask = (task, options) => {
+      if (task.kind === 'search' && task.provider === 'google') {
+        return executeInteractiveGoogle(task, {chromium, settings, publicPhone, ...options});
+      }
+      return executePublicWeb(task, {chromium, settings, ...options});
+    };
+    const publicPoll = (options = {}) => runOne({
+      settings, post: publicPost, outbox, signal, ...options, run: runPublicTask
+    });
     if(command==='--setup') {
       journal=openSetupJournal(settings,token);
       return await runSetup({settings,token,journal,workerPost:post,pollWorker:publicPoll,signal,
@@ -257,8 +269,11 @@ export async function main(command,file,{signal}={}) {
     }
     checkout=createCheckoutClient({settings,token,chromium,profiles,
       post:transport(settings,token,fetch,{workerPath:'/station/checkout/worker'})});
-    if(command==='--watch')phoneClient=createPhoneClient({worker:checkout.worker,
-      post:phoneTransport(settings,token),human:(value,options)=>checkout.human(value,options)});
+    const checkoutPhone=command==='--watch'?createPhoneClient({worker:checkout.worker,
+      post:phoneTransport(settings,token),human:(value,options)=>checkout.human(value,options)}):null;
+    const phones=[checkoutPhone,publicPhone].filter(Boolean);
+    phoneClient={start:options=>Promise.all(phones.map(client=>client.start(options))),
+      close:()=>Promise.all(phones.map(client=>client.close()))};
     // Both adapters reuse the registered PC credential; neither registers a
     // different owner or changes the public-web adapter's read-only contract.
     post=async(payload,options={})=>{
@@ -272,7 +287,7 @@ export async function main(command,file,{signal}={}) {
   }catch(error) {
     if(health&&!monitorStarted){health.failed(error);await reportFinalHealth(settings,post,health,error);}
     throw error;
-  } finally{try{await phoneClient?.close();}finally{try{await checkout?.close();}finally{journal?.close();outbox?.close();release();}}}
+  } finally{try{await phoneClient?.close();await publicPhone?.close();}finally{try{await checkout?.close();}finally{journal?.close();outbox?.close();release();}}}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
