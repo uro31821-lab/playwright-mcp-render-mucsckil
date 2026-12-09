@@ -5,7 +5,9 @@ export function documentListSchema(z) {
   const key = value.refine(k => !['constructor', '__proto__', 'prototype'].includes(k));
   const scalar = z.union([value, z.boolean(), z.number().int().safe()]);
   const options = z.record(key, scalar.nullable()).refine(o => Object.keys(o).length <= 12);
-  const dateText = z.string().min(1).max(32).regex(/^[^\p{C}\p{Zl}\p{Zp}〔〕]+$/u);
+  // JSON Schema pattern cannot carry the JavaScript Unicode flag. Keep the
+  // identical Unicode predicate at the Zod execution boundary instead.
+  const dateText = z.string().min(1).max(32).refine(s => /^[^\p{C}\p{Zl}\p{Zp}〔〕]+$/u.test(s));
   const requirement = z.object({
     id: value, document_type: value, subject_ref: value,
     source_ref: value.nullish(), confirmed: z.boolean().optional(),
