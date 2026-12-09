@@ -1,0 +1,93 @@
+/** Synthetic CI host. It never contacts ChatGPT, Google, a phone or a live account. */
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import {createRevenueToolHandler, getRevenueWidgetHtml} from '../bridge.mjs';
+import {revenueFixture, syntheticMetadata, syntheticSession} from '../fixtures.mjs';
+
+const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
+const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
+const jsonForScript = value => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+
+export function syntheticFixture({invalidCatalog = false} = {}) {
+  const request = revenueFixture();
+  request.periods[0].calendar.sourceRef = SOURCE_ORIGIN + '/2026-12';
+  request.periods[0].calendar.ownerDays.sourceRef = SOURCE_ORIGIN + '/workdays';
+  request.periods[0].calendar.priorYearLookup.records[0].sourceRef = SOURCE_ORIGIN + '/2025-12';
+  for (const period of request.periods.slice(1)) period.sourceRef = SOURCE_ORIGIN + '/' + period.id;
+  const result = createRevenueToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
+  if (result.isError || result.structuredContent?.status !== 'ready') throw Error('SYNTHETIC_RESULT_UNAVAILABLE');
+  if (invalidCatalog) result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:jh:a2ui:synthetic-unsupported-catalog';
+  return {toolInput: {arguments: {request}}, result};
+}
+
+export function syntheticResult(options) {return syntheticFixture(options).result;}
+
+function send(response, code, type, body) {
+  response.writeHead(code, {'content-type': type + '; charset=utf-8', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'});
+  response.end(body);
+}
+
+function hostPage(fixture) {
+  return '<!doctype html><html lang="ko"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>JH synthetic browser acceptance</title>' +
+    '<style>body{margin:0;font:15px system-ui,sans-serif;background:#edf2f0;color:#263a32}' +
+    'header{padding:12px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}' +
+    'header strong{flex:1}header button{font:inherit;padding:8px 12px;min-height:44px}' +
+    'iframe{display:block;width:100%;height:900px;border:0;background:white}' +
+    '#chat-fallback{margin:14px;padding:16px;background:white;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}' +
+    '[hidden]{display:none!important}</style></head><body>' +
+    '<header><strong>합성 브라우저 검증 · 실제 병원 자료 아님</strong>' +
+    '<button id="reopen" type="button">검증 화면 다시 열기</button></header><div id="frame-slot"></div>' +
+    '<pre id="chat-fallback" hidden></pre>' +
+    '<script>window.__JH_SYNTHETIC_FIXTURE=' + jsonForScript(fixture) + ';</script>' +
+    '<script src="/host.js"></script></body></html>';
+}
+
+function widgetPage(mode) {
+  const html = getRevenueWidgetHtml();
+  if (mode !== 'openai') return html;
+  // This deliberately emulates only the documented compatibility API. Pure MCP
+  // mode receives no window.openai object and no invented state-recovery field.
+  const bootstrap = `<script>
+    const harness=window.parent.__jhHarness;
+    window.openai={
+      toolInput:harness.toolInput.arguments,
+      toolOutput:harness.result.structuredContent,
+      widgetState:harness.widgetState,
+      setWidgetState:snapshot=>harness.saveWidgetState(snapshot),
+      openExternal:options=>harness.openExternal(options)
+    };
+  </script>`;
+  if (html.split('<head>').length !== 2) throw Error('SYNTHETIC_WIDGET_HEAD_REQUIRED');
+  return html.replace('<head>', '<head>' + bootstrap);
+}
+
+export async function startHarness() {
+  const requests = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url || '/', 'http://127.0.0.1');
+    requests.push({method: request.method, pathname: url.pathname});
+    if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
+    try {
+      if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
+      if (url.pathname === '/host.js') return send(response, 200, 'text/javascript', readFileSync(path.join(DIRECTORY, 'host.js'), 'utf8'));
+      if (url.pathname === '/widget') {
+        const mode = url.searchParams.get('mode') || 'mcp';
+        if (!['mcp', 'openai', 'unsupported'].includes(mode)) return send(response, 400, 'text/plain', 'Invalid synthetic mode');
+        return send(response, 200, 'text/html', widgetPage(mode));
+      }
+      if (url.pathname === '/favicon.ico') {response.writeHead(204).end(); return;}
+      return send(response, 404, 'text/plain', 'Synthetic route not found');
+    } catch (error) {
+      send(response, 500, 'text/plain', 'Synthetic fixture unavailable: ' + error.message);
+    }
+  });
+  await new Promise((resolve, reject) => {server.once('error', reject); server.listen(0, '127.0.0.1', resolve);});
+  const address = server.address();
+  if (!address || address.address !== '127.0.0.1') {server.close(); throw Error('LOOPBACK_BIND_REQUIRED');}
+  return {origin: 'http://127.0.0.1:' + address.port, requests,
+    close: () => new Promise((resolve, reject) => {server.close(error => error ? reject(error) : resolve()); server.closeAllConnections();})};
+}

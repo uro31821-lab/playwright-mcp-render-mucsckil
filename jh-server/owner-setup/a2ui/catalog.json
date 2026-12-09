@@ -8,7 +8,7 @@
   "instructions": "여기에 등록된 컴포넌트만 사용합니다. @path 외 동적 함수와 외부 실행은 지원하지 않습니다. 기간 선택은 같은 taskId, sourceRevision의 사전 계산 결과에만 적용합니다.",
   "metadata": {
     "extensions": {
-      "jh_rendererVersion": "0.1.0",
+      "jh_rendererVersion": "0.1.1",
       "jh_readOnly": true
     }
   },

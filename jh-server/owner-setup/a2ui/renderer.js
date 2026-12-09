@@ -1,7 +1,9 @@
-// JH A2UI 0.1.0: a deliberately restricted, read-only A2UI 1.0 catalog.
+// JH A2UI 0.1.1: a deliberately restricted, read-only A2UI 1.0 catalog.
 // No remote scripts, styles, fonts, data fetches, tools/call, eval or HTML injection.
+import { formatMetric, formatComparison, comparisonBasisLabel } from './presentation.mjs';
+export { formatMetric, formatComparison, comparisonBasisLabel };
 export const A2UI_VERSION = '1.0';
-export const RENDERER_VERSION = '0.1.0';
+export const RENDERER_VERSION = '0.1.1';
 export const CATALOG_ID = 'urn:jh:a2ui:revenue:0.1.0';
 export const MCP_APPS_PROTOCOL_VERSION = '2026-01-26';
 const MODEL_SCHEMA = 'jh.a2ui.revenue.v1';
@@ -122,9 +124,9 @@ export function ingestResult(previous, result, recoveredSelection = null) {
   if (previous && (previous.model.taskId !== model.taskId || previous.model.sourceRevision !== model.sourceRevision)) fail('MODEL_SCOPE_MISMATCH');
   const incomingId = payload.a2ui?.length === 1 ? payload.a2ui[0]?.createSurface?.surfaceId : null;
   const resultSurfaceId = string(incomingId, 256) ? incomingId : null;
-  // A new tool result may explicitly select another period. Re-delivery of the
-  // same surface, or a re-query retaining its original period, keeps local choice.
-  const explicitModelSelection = previous && resultSurfaceId && resultSurfaceId !== previous.resultSurfaceId && model.selectedPeriod !== previous.model.selectedPeriod;
+  // Every new surface comes from a tool request with an explicit selectedPeriod.
+  // Re-delivery of the same surface and initial widget-state recovery keep local choice.
+  const explicitModelSelection = previous && resultSurfaceId && resultSurfaceId !== previous.resultSurfaceId;
   const stored = explicitModelSelection ? null : previous ? selectionSnapshot(previous) : recoveredSelection;
   const canRecover = isObject(stored) && stored.taskId === model.taskId && stored.sourceRevision === model.sourceRevision && model.periods.some(p => p.id === stored.selectedPeriod);
   const selectedPeriod = canRecover ? stored.selectedPeriod : model.selectedPeriod;
@@ -143,23 +145,6 @@ export function selectPeriod(state, periodId, expectedScope = selectionSnapshot(
   return { ...state, selectedPeriod: periodId, dataModel: makeDataModel(state.model, periodId) };
 }
 
-export function formatMetric(metric) {
-  if (metric.value === null || metric.kind === 'unavailable') return '자료 없음';
-  const amount = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: metric.unit === 'KRW' ? 0 : 1 }).format(metric.value);
-  return amount + ({ KRW: '원', days: '일', percent: '%' }[metric.unit] || '');
-}
-
-export function formatComparison(comparison) {
-  if (comparison.actual === null) return comparison.label;
-  const amount = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 }).format(comparison.actual);
-  const change = comparison.changeRate === null ? '증감률 계산 불가' : `${comparison.changeRate > 0 ? '+' : ''}${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 }).format(comparison.changeRate * 100)}%`;
-  return `${comparison.label} · ${amount}원 · ${change}`;
-}
-
-export function comparisonBasisLabel(basis) {
-  return ({ actual_vs_final_actual: '확정 월 매출과 전년 같은 달의 확정 매출을 비교했습니다.', forecast_vs_final_actual: '이번 달 예상 매출과 전년 같은 달의 확정 매출을 비교했습니다.', no_current_forecast: '이번 달 예상액이 없어 증감률을 계산하지 않았습니다.' })[basis] || '';
-}
-
 export function safeSourceHref(ref) {
   try {
     const url = new URL(ref);
@@ -167,13 +152,13 @@ export function safeSourceHref(ref) {
   } catch { return null; }
 }
 
-export function textFallback(state, reason = '') {
+export function textFallback(state, reason = '', { includeSources = true } = {}) {
   const selected = state.dataModel.selected;
   return [reason, `${selected.label} · 집계 기준 ${selected.through}`,
     ...selected.metrics.map(m => `${m.label}: ${formatMetric(m)}${m.kind === 'estimate' ? ' (추정)' : ''}`),
     formatComparison(selected.comparison), comparisonBasisLabel(selected.comparison.basis), ...selected.notes,
-    '근거 자료:', ...selected.sources.map(source => `${source.label} · ${safeSourceHref(source.ref) || source.ref}`),
-    ...(selected.sources.length ? [] : ['연결할 원본 링크가 없습니다.']),
+    ...(includeSources ? ['근거 자료:', ...selected.sources.map(source => `${source.label} · ${safeSourceHref(source.ref) || source.ref}`),
+      ...(selected.sources.length ? [] : ['연결할 원본 링크가 없습니다.'])] : []),
     '같은 원자료로 기간 선택:',
     ...state.model.periods.map((p, i) => `${i + 1}. ${p.label}${p.id === state.selectedPeriod ? ' (선택됨)' : ''}`),
   ].filter(v => v !== '').join('\n');
@@ -186,6 +171,11 @@ export function createHostBridge(win, handlers = {}) {
   let counter = 0;
   let ready = false;
   let stopped = false;
+  let connecting = null;
+  let fallbackActive = false;
+  let hostCapabilities = {};
+  let latestOpenaiOutput = win.openai?.toolOutput || null;
+  let recoveredWidgetState = win.openai?.widgetState || null;
   let peerOrigin = null;
   let initId = null;
   const host = win.parent;
@@ -197,7 +187,8 @@ export function createHostBridge(win, handlers = {}) {
     if (method === 'ui/initialize') initId = id;
     const timer = win.setTimeout(() => { pending.delete(id); reject(new Error('HOST_RESPONSE_TIMEOUT')); }, timeout);
     pending.set(id, { resolve, reject, timer });
-    post({ jsonrpc: '2.0', id, method, params });
+    try { post({ jsonrpc: '2.0', id, method, params }); }
+    catch { win.clearTimeout(timer); pending.delete(id); reject(new Error('HOST_UNAVAILABLE')); }
   });
   const onMessage = event => {
     if (stopped || event.source !== host || host === win || !isObject(event.data) || event.data.jsonrpc !== '2.0') return;
@@ -205,6 +196,7 @@ export function createHostBridge(win, handlers = {}) {
     const message = event.data;
     if (has(message, 'id') && pending.has(message.id)) {
       if (peerOrigin === null && message.id !== initId) return;
+      if (has(message, 'method')) return;
       if (has(message, 'result') === has(message, 'error')) return;
       const transaction = pending.get(message.id);
       if (has(message, 'error') && (!isObject(message.error) || !Number.isInteger(message.error.code) || typeof message.error.message !== 'string')) return;
@@ -213,24 +205,43 @@ export function createHostBridge(win, handlers = {}) {
           win.clearTimeout(transaction.timer); pending.delete(message.id); transaction.reject(new Error('UNSUPPORTED_HOST_PROTOCOL')); return;
         }
         peerOrigin = event.origin;
+        hostCapabilities = message.result.hostCapabilities;
+        fallbackActive = false;
+        // Finish the validated handshake synchronously. A result delivered as
+        // soon as the host sees initialized must not wait for connect's await.
+        ready = true;
+        if (isObject(message.result.hostContext)) emit('onContext', message.result.hostContext);
+        try { post({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} }); }
+        catch {
+          ready = false; win.clearTimeout(transaction.timer); pending.delete(message.id);
+          transaction.reject(new Error('HOST_UNAVAILABLE')); return;
+        }
+        emit('onReady', 'mcp');
       }
       win.clearTimeout(transaction.timer); pending.delete(message.id);
       if (message.error) transaction.reject(new Error('HOST_REQUEST_REJECTED'));
       else transaction.resolve(message.result);
       return;
     }
-    if (!ready) return;
+    if (!ready || has(message, 'result') || has(message, 'error')) return;
+    if (has(message, 'id') && message.method !== 'ui/resource-teardown') return;
     if (message.method === 'ui/notifications/tool-result' && isObject(message.params)) emit('onResult', message.params);
     else if (message.method === 'ui/notifications/host-context-changed' && isObject(message.params)) emit('onContext', message.params);
-    else if (message.method === 'ui/notifications/tool-cancelled') emit('onError', '조회가 취소되었습니다. 마지막으로 확인한 기간을 유지합니다.');
+    else if (message.method === 'ui/notifications/tool-cancelled') emit('onError', '조회가 취소되었습니다. 대화의 기간과 수치를 확인해 주세요.');
     else if (message.method === 'ui/resource-teardown' && has(message, 'id')) { post({ jsonrpc: '2.0', id: message.id, result: {} }); dispose(); }
   };
   const onOpenAiGlobals = event => {
     const globals = event.detail?.globals;
-    if (isObject(globals) && has(globals, 'toolOutput') && !ready && globals.toolOutput) emit('onResult', globals.toolOutput);
+    if (!isObject(globals) || stopped) return;
+    if (has(globals, 'widgetState')) recoveredWidgetState = globals.widgetState;
+    if (has(globals, 'toolOutput')) {
+      latestOpenaiOutput = globals.toolOutput;
+      if (fallbackActive && latestOpenaiOutput) emit('onResult', latestOpenaiOutput);
+    }
   };
   const dispose = () => {
     stopped = true;
+    ready = false;
     win.removeEventListener('message', onMessage);
     win.removeEventListener('openai:set_globals', onOpenAiGlobals);
     for (const transaction of pending.values()) { win.clearTimeout(transaction.timer); transaction.reject(new Error('WIDGET_CLOSED')); }
@@ -238,36 +249,70 @@ export function createHostBridge(win, handlers = {}) {
   };
   win.addEventListener('message', onMessage);
   win.addEventListener('openai:set_globals', onOpenAiGlobals);
-  const connect = async () => {
-    if (win.openai?.toolOutput) emit('onResult', win.openai.toolOutput);
-    if (host === win) { emit('onReady', 'openai'); return false; }
+  const activateFallback = () => {
+    fallbackActive = true;
+    const output = latestOpenaiOutput || win.openai?.toolOutput;
+    if (output) emit('onResult', output);
+    emit('onReady', win.openai ? 'openai' : 'text');
+  };
+  const connect = () => {
+    if (stopped) return Promise.resolve(false);
+    if (ready) return Promise.resolve(true);
+    if (connecting) return connecting;
+    if (host === win) { activateFallback(); return Promise.resolve(false); }
+    fallbackActive = false;
+    connecting = (async () => {
+      try {
+        await request('ui/initialize', { appInfo: { name: 'jh-a2ui-revenue', version: RENDERER_VERSION }, appCapabilities: { availableDisplayModes: ['inline'] }, protocolVersion: MCP_APPS_PROTOCOL_VERSION });
+        return ready && !stopped;
+      } catch {
+        if (!stopped) activateFallback();
+        return false;
+      } finally { connecting = null; }
+    })();
+    return connecting;
+  };
+  const compactSelection = snapshot => ({ taskId: snapshot.taskId, sourceRevision: snapshot.sourceRevision, selectedPeriod: snapshot.selectedPeriod });
+  const saveWidgetState = snapshot => {
+    if (stopped || typeof win.openai?.setWidgetState !== 'function') return false;
+    const compact = compactSelection(snapshot);
     try {
-      const result = await request('ui/initialize', { appInfo: { name: 'jh-a2ui-revenue', version: RENDERER_VERSION }, appCapabilities: { availableDisplayModes: ['inline'] }, protocolVersion: MCP_APPS_PROTOCOL_VERSION });
-      if (stopped) return false;
-      ready = true;
-      post({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
-      if (isObject(result.hostContext)) emit('onContext', result.hostContext);
-      emit('onReady', 'mcp');
+      // The documented OpenAI extension is synchronous. Save every local
+      // selection before waiting for a separate model-context acknowledgement.
+      win.openai.setWidgetState(compact);
+      recoveredWidgetState = compact;
       return true;
-    } catch {
-      if (!stopped) emit('onReady', win.openai ? 'openai' : 'text');
-      return false;
-    }
+    } catch { return false; }
+  };
+  const updateModelContext = async snapshot => {
+    if (!ready || stopped || !isObject(hostCapabilities.updateModelContext?.structuredContent)) return false;
+    try {
+      const result = await request('ui/update-model-context', { structuredContent: { jhRevenueSelection: compactSelection(snapshot) } });
+      return isObject(result) && result.isError !== true;
+    } catch { return false; }
   };
   const persistSelection = async snapshot => {
-    const compact = { taskId: snapshot.taskId, sourceRevision: snapshot.sourceRevision, selectedPeriod: snapshot.selectedPeriod };
-    let stateSaved = false;
-    try {
-      if (typeof win.openai?.setWidgetState === 'function') { await win.openai.setWidgetState(compact); stateSaved = true; }
-    } catch { /* The readable current selection remains available even if persistence fails. */ }
-    if (!ready || stopped) return { stateSaved, contextSaved: false };
-    try { await request('ui/update-model-context', { structuredContent: { jhRevenueSelection: compact } }); return { stateSaved, contextSaved: true }; }
-    catch { return { stateSaved, contextSaved: false }; }
+    const stateSaved = saveWidgetState(snapshot);
+    return { stateSaved, contextSaved: await updateModelContext(snapshot) };
+  };
+  const openSource = async ref => {
+    const href = safeSourceHref(ref);
+    if (!href || stopped) return false;
+    if (ready && isObject(hostCapabilities.openLinks)) {
+      try { const result = await request('ui/open-link', { url: href }); return isObject(result) && result.isError !== true; }
+      catch { return false; }
+    }
+    if (typeof win.openai?.openExternal !== 'function') return false;
+    try { await win.openai.openExternal({ href, redirectUrl: false }); return true; }
+    catch { return false; }
   };
   const notifySize = height => {
     if (ready && !stopped && Number.isFinite(height) && height > 0) post({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: Math.ceil(height) } });
   };
-  return { connect, persistSelection, notifySize, dispose, getRecoveredSelection: () => win.openai?.widgetState || null };
+  // MCP update-model-context is one-way model context, not a UI-state store.
+  // Only the documented, optional OpenAI widgetState extension restores state.
+  return { connect, persistSelection, saveWidgetState, updateModelContext, openSource, notifySize, dispose,
+    getRecoveredSelection: () => recoveredWidgetState || win.openai?.widgetState || null };
 }
 
 function element(doc, tag, text, className) {
@@ -321,13 +366,17 @@ function renderChart(doc, period, target) {
   target.append(element(doc, 'p', '원 단위 · 점선 막대는 추정입니다. 정확한 수치는 아래 표에서 확인하세요.', 'jh-caption'));
 }
 
-function renderSources(doc, sources, target) {
+function renderSources(doc, sources, target, openSource) {
   target.replaceChildren(); target.append(element(doc, 'h3', '근거 자료'));
   const list = element(doc, 'ul');
   if (!sources.length) list.append(element(doc, 'li', '연결할 원본 링크가 없습니다.'));
   for (const source of sources) {
     const li = element(doc, 'li'); const href = safeSourceHref(source.ref);
-    if (href) { const link = element(doc, 'a', source.label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; li.append(link); }
+    if (href) {
+      const link = element(doc, 'a', source.label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      link.addEventListener('click', event => { event.preventDefault(); void openSource(href); });
+      li.append(link);
+    }
     else li.textContent = `${source.label} · ${source.ref}`;
     list.append(li);
   }
@@ -336,19 +385,32 @@ function renderSources(doc, sources, target) {
 
 export function mountRevenueWidget(win, doc, root) {
   let state = null;
+  let disposed = false;
   let updateBindings = null;
   let selectionSequence = 0;
   let selectionInFlight = false;
   let lastAttemptedSnapshot = null;
+  let contextEpoch = 0;
+  let noDataTimer = null;
   const live = element(doc, 'p', '', 'jh-live'); live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
+  const recoveryNotice = element(doc, 'p', '', 'jh-caption');
   const content = element(doc, 'div');
+  const openSource = async href => {
+    if (!await bridge.openSource(href) && !disposed) live.textContent = `출처를 열지 못했습니다. 링크 주소를 복사해 확인해 주세요. ${href}`;
+  };
+  const attach = () => { if (!root.contains(content)) root.replaceChildren(content, live, recoveryNotice); };
   const persistLatest = async () => {
-    if (selectionInFlight || !state) return;
+    if (disposed || !state) return;
+    // Widget state is saved synchronously for every click, even while an older
+    // model-context request is awaiting its response.
+    const stateSaved = bridge.saveWidgetState(selectionSnapshot(state));
+    recoveryNotice.textContent = stateSaved ? '' : '현재 화면의 기간 선택만 유지됩니다. 화면을 다시 열면 기간을 확인해 주세요.';
+    if (selectionInFlight) return;
     selectionInFlight = true;
     try {
-      while (state && JSON.stringify(selectionSnapshot(state)) !== lastAttemptedSnapshot) {
-        const snapshot = selectionSnapshot(state); const encoded = JSON.stringify(snapshot);
-        await bridge.persistSelection(snapshot);
+      while (!disposed && state && `${contextEpoch}:${JSON.stringify(selectionSnapshot(state))}` !== lastAttemptedSnapshot) {
+        const snapshot = selectionSnapshot(state); const encoded = `${contextEpoch}:${JSON.stringify(snapshot)}`;
+        await bridge.updateModelContext(snapshot);
         // Deduplicate attempts, including an unsupported host. The UI only
         // confirms the local selection; it never claims persistence succeeded.
         lastAttemptedSnapshot = encoded;
@@ -358,13 +420,15 @@ export function mountRevenueWidget(win, doc, root) {
   const showFallback = reason => {
     updateBindings = null;
     content.replaceChildren();
-    if (!state) { content.append(element(doc, 'p', '매출 자료를 받지 못했습니다. 대화의 수치와 기간 번호로 이어가 주세요.', 'jh-fallback')); return; }
+    if (!state) { content.append(element(doc, 'p', reason || '매출 자료를 받지 못했습니다. 대화의 수치와 기간 번호로 이어가 주세요.', 'jh-fallback')); return; }
     const buttons = element(doc, 'div', undefined, 'jh-row');
     state.model.periods.forEach((period, i) => {
       const button = element(doc, 'button', `${i + 1}. ${period.label}`); button.type = 'button'; button.setAttribute('aria-pressed', String(period.id === state.selectedPeriod));
       button.addEventListener('click', () => choose(period.id)); buttons.append(button);
     });
-    content.append(element(doc, 'p', textFallback(state, reason), 'jh-fallback'), buttons);
+    const sources = element(doc, 'section');
+    renderSources(doc, state.dataModel.selected.sources, sources, openSource);
+    content.append(element(doc, 'p', textFallback(state, reason, { includeSources: false }), 'jh-fallback'), sources, buttons);
   };
   const buildSurface = () => {
     if (!state.surface) { showFallback('화면 구성에 문제가 있어 같은 기간의 문자 화면으로 이어갑니다.'); return; }
@@ -390,7 +454,7 @@ export function mountRevenueWidget(win, doc, root) {
           else if (c.component === 'RevenueTable') renderTable(doc, resolveBinding(c.metrics, state.dataModel), node);
           else if (c.component === 'RevenueChart') renderChart(doc, resolveBinding(c.period, state.dataModel), node);
           else if (c.component === 'RevenueComparison') { const comparison = resolveBinding(c.comparison, state.dataModel); node.className = 'jh-comparison'; node.replaceChildren(element(doc, 'p', formatComparison(comparison)), element(doc, 'p', comparisonBasisLabel(comparison.basis), 'jh-caption')); }
-          else if (c.component === 'SourceLinks') renderSources(doc, resolveBinding(c.links, state.dataModel), node);
+          else if (c.component === 'SourceLinks') renderSources(doc, resolveBinding(c.links, state.dataModel), node, openSource);
           else if (c.component === 'Notes') { node.className = 'jh-notes'; node.replaceChildren(...resolveBinding(c.notes, state.dataModel).map(note => element(doc, 'p', note))); }
         });
       }
@@ -402,7 +466,7 @@ export function mountRevenueWidget(win, doc, root) {
     updateBindings();
   };
   const choose = (periodId, scope) => {
-    if (!state || periodId === state.selectedPeriod) return;
+    if (disposed || !state || periodId === state.selectedPeriod) return;
     try {
       state = selectPeriod(state, periodId, scope); selectionSequence += 1;
       if (updateBindings) updateBindings(); else showFallback('같은 기간의 문자 화면입니다.');
@@ -411,28 +475,47 @@ export function mountRevenueWidget(win, doc, root) {
     } catch { live.textContent = '이 선택을 현재 자료에 적용할 수 없습니다. 마지막으로 확인한 기간을 유지합니다.'; }
   };
   const accept = result => {
+    if (disposed) return;
+    win.clearTimeout(noDataTimer); noDataTimer = null;
     try {
       state = ingestResult(state, result, bridge.getRecoveredSelection());
-      if (!root.contains(content)) root.replaceChildren(content, live);
+      attach();
       buildSurface();
       live.textContent = `${state.dataModel.selected.label} · 자료 기준 ${state.dataModel.selected.through}`;
       void persistLatest(); bridge.notifySize(root.scrollHeight);
     } catch {
-      if (!root.contains(content)) root.replaceChildren(content, live);
+      attach();
       if (!state) showFallback('');
       live.textContent = '새 응답과 현재 자료의 연결을 확인하지 못했습니다. 마지막 기간을 유지하며 대화에서 확인해 주세요.';
     }
   };
   const bridge = createHostBridge(win, {
     onResult: accept,
-    onError: text => { live.textContent = text; },
-    onReady: mode => { if (mode === 'mcp' && state) { lastAttemptedSnapshot = null; void persistLatest(); bridge.notifySize(root.scrollHeight); } },
+    onError: text => { win.clearTimeout(noDataTimer); noDataTimer = null; attach(); if (!state) showFallback(text); live.textContent = text; },
+    onReady: mode => {
+      if (mode === 'mcp') {
+        contextEpoch += 1;
+        if (state) { void persistLatest(); bridge.notifySize(root.scrollHeight); }
+      } else if (!state) {
+        win.clearTimeout(noDataTimer); noDataTimer = null;
+        attach(); showFallback('매출 화면을 연결하지 못했습니다. 대화의 수치와 기간 번호로 이어가 주세요.');
+      }
+    },
     onContext: context => { if (['light', 'dark'].includes(context.theme)) doc.documentElement.style.colorScheme = context.theme; },
   });
+  noDataTimer = win.setTimeout(() => {
+    noDataTimer = null;
+    if (!state && !disposed) {
+      attach(); showFallback('아직 매출 자료가 도착하지 않았습니다. 도착하면 자동으로 표시됩니다. 대화의 수치와 기간 번호로 이어갈 수 있습니다.');
+      bridge.notifySize(root.scrollHeight);
+    }
+  }, 5000);
   void bridge.connect();
   const resize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => bridge.notifySize(root.scrollHeight)) : null;
   resize?.observe(root);
-  return { getState: () => state, accept, choose, dispose: () => { resize?.disconnect(); bridge.dispose(); }, getSelectionSequence: () => selectionSequence };
+  return { getState: () => state, accept, choose,
+    dispose: () => { disposed = true; win.clearTimeout(noDataTimer); resize?.disconnect(); bridge.dispose(); },
+    getSelectionSequence: () => selectionSequence };
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

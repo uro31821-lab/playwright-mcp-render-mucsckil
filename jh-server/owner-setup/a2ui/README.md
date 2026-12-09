@@ -1,10 +1,10 @@
-# JH A2UI — revenue pilot 0.1.0
+# JH A2UI — revenue pilot 0.1.1
 
 Implements the first development unit of integrated plan edition 25 §12.8: a read-only revenue screen with period selection, exact figures, an estimate label, prior-year comparison and a text/number fallback. This is a development candidate. Passing local checks does not establish ChatGPT rendering or Android acceptance.
 
 ## Boundaries
 
-- A2UI wire format: **1.0**. Renderer/catalog: **JH 0.1.0**, a documented narrow custom catalog, not the full standard component library.
+- A2UI wire format: **1.0**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
 - Existing MCP SDK **1.25.2** and Zod **3.25.76** remain pinned by the parent lockfile. No new dependency, hosted asset, font service, paid AI call or API key is introduced.
 - The existing 466th-release revenue calculator is copied byte-for-byte; `vendor/source.json` pins its origin and digest. The adapter calls `chatMonthCalendar` and `comparePriorYear` instead of reproducing their formulas in the browser.
 - Each supplied period is computed once from its own confirmed aggregates. The browser selects those existing results locally; it never turns a cumulative sum into invented daily records.
@@ -15,7 +15,7 @@ Implements the first development unit of integrated plan edition 25 §12.8: a re
 
 `ordinary-peer/peer-release.mjs` imports `registerA2uiTools` into the existing composed runtime. The module uses the existing owner OAuth session function and the host's actual `extra._meta["openai/session"]`; an argument supplied by a caller cannot substitute for either.
 
-The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.0.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
+The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
 
 Tool results contain:
 
@@ -46,11 +46,21 @@ npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-aud
 node --test jh-server/owner-setup/a2ui/*.test.mjs
 ```
 
-The first development run passed 40 tests: 13 calculator/adapter, 16 renderer state/protocol, 9 MCP integration and 2 generated-runtime HTTP cases. The HTTP runtime test generates the existing owner runtime into a separate temporary copy and uses loopback synthetic OAuth. It does not contact production.
+The initial 0.1.0 development run passed 40 tests: 13 calculator/adapter, 16 renderer state/protocol, 9 MCP integration and 2 generated-runtime HTTP cases. Version 0.1.1 adds focused presentation and host recovery tests. The HTTP runtime test generates the existing owner runtime into a separate temporary copy and uses loopback synthetic OAuth. It does not contact production.
 
 The emitted surface also passed the official A2UI 1.0 agent-to-renderer JSON schema with the JH custom catalog. This validates the emitted subset; it does not certify full A2UI support.
 
-Visual browser/viewport checks were not completed: the local Chromium executable was absent and its download failed; the connected browser was unavailable, and the cloud browser refused local-file navigation under its URL policy. A standalone preview was assembled from the exact resource with explicitly synthetic tool results. Neither that preview nor the passing state tests establish live host or actual-phone rendering.
+The initial 0.1.0 visual checks were blocked by unavailable local/connected browsers and a cloud-browser local-file URL policy. Version 0.1.1 adds an independent GitHub CI browser job: it starts a synthetic HTTP host on loopback, uses the existing root Playwright lockfile, and writes screenshots plus an explicit receipt. It does not access the user's browser, files, sessions or devices. See `browser-check/README.md` for the exact command and the distinction between synthetic host checks and live acceptance.
+
+## Version 0.1.1 behavior
+
+- A shared presentation module formats figures for cards, tables, comparison summaries and text. Values are still computed only by the existing calculator; won and percentage precision are consistent.
+- A new tool-result surface uses its explicitly requested `selectedPeriod`, including a return to the original month. Re-delivery of the same surface keeps the user's local choice.
+- The documented synchronous `window.openai.setWidgetState` compatibility path saves the compact choice independently of standard model-context delivery. Standard MCP model-context updates alone do not promise selection restoration after reopening.
+- Initial connection failure and missing initial results lead to a readable fallback instead of an indefinite loading message. A last valid result remains readable after a later error.
+- A clicked HTTPS source uses the host's link-opening capability. A denied host action is not retried through another transport. Unsupported environments retain the URL and explanatory text.
+
+Browser screenshots and the receipt are test artifacts from a synthetic host. Passing them does not establish ChatGPT rendering or acceptance on an actual phone.
 
 ## Remaining acceptance
 

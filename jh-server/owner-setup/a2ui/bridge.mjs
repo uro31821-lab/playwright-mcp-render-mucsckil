@@ -3,15 +3,15 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {buildRevenueModel} from './revenue-model.mjs';
 import {buildRevenueSurface} from './surface.mjs';
+import {formatMetric, formatComparison, comparisonBasisLabel} from './presentation.mjs';
 
-export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.0.html';
+export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_revenue';
 export const PILOT_FLAG = 'JH_A2UI_REVENUE_PILOT';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const line = (value, max = 512) => typeof value === 'string' && value.length > 0 &&
   value.length <= max && value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
-const money = value => new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 0}).format(value);
 
 export function a2uiPilotEnabled(env = process.env) {
   const flag = env[PILOT_FLAG];
@@ -24,7 +24,17 @@ export function a2uiPilotEnabled(env = process.env) {
 export function getRevenueWidgetHtml() {
   let html = readFileSync(new URL('./widget.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('./widget.css', import.meta.url), 'utf8');
-  const js = readFileSync(new URL('./renderer.js', import.meta.url), 'utf8');
+  let js = readFileSync(new URL('./renderer.js', import.meta.url), 'utf8');
+  const presentation = readFileSync(new URL('./presentation.mjs', import.meta.url), 'utf8');
+  // Keep the normal ESM import for tests/server use, but inline this exact local
+  // module in the resource. A sandboxed ui:// page must not fetch relative files.
+  const imports = /^import\s*\{\s*formatMetric\s*,\s*formatComparison\s*,\s*comparisonBasisLabel\s*\}\s*from\s*['"]\.\/presentation\.mjs['"];\s*$/gm;
+  const exports = /^export\s*\{\s*formatMetric\s*,\s*formatComparison\s*,\s*comparisonBasisLabel\s*\}(?:\s*from\s*['"]\.\/presentation\.mjs['"])?;\s*$/gm;
+  if ([...js.matchAll(imports)].length !== 1 || [...js.matchAll(exports)].length !== 1)
+    throw new Error('A2UI_PRESENTATION_BUILD_ANCHOR');
+  js = presentation.replace(/^export function /gm, 'function ') + '\n' + js.replace(imports, '').replace(exports, '');
+  if (/^\s*import\s|^\s*export\s*\{[^}]*\}\s*from\s/m.test(js))
+    throw new Error('A2UI_WIDGET_EXTERNAL_MODULE');
   for (const [marker, value] of [
     ['<!-- JH_A2UI_STYLE -->', '<style>' + css.replace(/<\/style/gi, '<\\/style') + '</style>'],
     ['<!-- JH_A2UI_SCRIPT -->', '<script type="module">' + js.replace(/<\/script/gi, '<\\/script') + '</script>']
@@ -39,18 +49,15 @@ export function revenueText(model) {
   const period = model.periods.find(row => row.id === model.selectedPeriod);
   const lines = ['🏴‍☠️ 매출비서 · ' + period.label, '기준일 ' + model.asOf + ' · 자료 마감 ' + period.through];
   for (const metric of period.metrics) {
-    const value = metric.value == null ? '자료 없음' : metric.unit === 'percent' ?
-      new Intl.NumberFormat('ko-KR', {maximumFractionDigits: 2, signDisplay: 'exceptZero'}).format(metric.value) + '%' :
-      money(metric.value) + (metric.unit === 'days' ? '일' : '원');
-    lines.push(metric.label + ': ' + value + (metric.kind === 'estimate' ? ' (추정)' : ''));
+    lines.push(metric.label + ': ' + formatMetric(metric) + (metric.kind === 'estimate' ? ' (추정)' : ''));
   }
-  if (period.comparison?.label) lines.push(period.comparison.label);
+  if (period.comparison?.label) lines.push(formatComparison(period.comparison), comparisonBasisLabel(period.comparison.basis));
   lines.push(...period.notes);
-  if (period.sources.length) lines.push('원본: ' + period.sources.map(source => source.ref).join(' · '));
+  if (period.sources.length) lines.push('근거 자료:', ...period.sources.map(source => source.label + ' · ' + source.ref));
   lines.push('기간 선택: ' + model.periods.map((row, index) => (index + 1) + '. ' + row.label +
     (row.id === model.selectedPeriod ? ' (현재 선택)' : '')).join(' / '));
   lines.push('화면이 열리지 않으면 위 번호로 같은 자료의 기간을 선택해 주세요.');
-  return lines.join('\n');
+  return lines.filter(value => value !== '').join('\n');
 }
 
 function binding(claims, meta) {
@@ -83,7 +90,7 @@ export function createRevenueToolHandler({session}) {
       return {content: [{type: 'text', text: revenueText(model)}],
         structuredContent: {model, a2ui: [buildRevenueSurface(model)], contextBinding,
           status: 'ready', readOnly: true, writesState: false, dispatchesTools: false,
-          provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.0',
+          provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.1',
             protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}},
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {

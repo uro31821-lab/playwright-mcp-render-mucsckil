@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { buildRevenueModel } from './revenue-model.mjs';
 import { revenueFixture } from './fixtures.mjs';
 import { buildRevenueSurface } from './surface.mjs';
-import { CATALOG_ID, MCP_APPS_PROTOCOL_VERSION, createHostBridge, formatComparison, formatMetric,
+import { CATALOG_ID, MCP_APPS_PROTOCOL_VERSION, RENDERER_VERSION, createHostBridge, formatComparison, formatMetric,
   ingestResult, resolveBinding, safeSourceHref, selectPeriod, selectionSnapshot,
   textFallback, validateSurface } from './renderer.js';
 
@@ -24,11 +24,13 @@ function windowFixture() {
     clearTimeout: id => timers.delete(id),
   };
   const emit = (data, source = parent, origin = 'https://chat-host.example.invalid') => listeners.get('message')?.({ data, source, origin });
-  const initialize = () => {
-    const id = sent.find(s => s.message.method === 'ui/initialize').message.id;
-    emit({ jsonrpc: '2.0', id, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION, hostCapabilities: { serverTools: {} }, hostInfo: { name: 'test', version: '1' }, hostContext: { theme: 'light' } } });
+  const initialize = (overrides = {}) => {
+    const id = sent.findLast(s => s.message.method === 'ui/initialize').message.id;
+    emit({ jsonrpc: '2.0', id, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION, hostCapabilities: { openLinks: {}, updateModelContext: { structuredContent: {} } }, hostInfo: { name: 'test', version: '1' }, hostContext: { theme: 'light' }, ...overrides } });
   };
-  return { win, sent, timers, emit, initialize };
+  const setGlobals = globals => listeners.get('openai:set_globals')?.({ detail: { globals } });
+  const expireTimers = () => { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } };
+  return { win, sent, timers, emit, initialize, setGlobals, expireTimers };
 }
 
 test('the live model fixture builds a pinned A2UI surface including null comparison basis', () => {
@@ -56,7 +58,7 @@ test('selection and restoration retain only exact task and source revision', () 
   assert.throws(() => selectPeriod(original, '2024-01'), /UNKNOWN_PERIOD/);
 });
 
-test('a new surface with an explicit server period change overrides local choice', () => {
+test('every new surface applies the explicitly requested period, including a repeated server month', () => {
   const original = payload();
   const selected = selectPeriod(ingestResult(null, original), '2026-11');
   const next = structuredClone(original);
@@ -67,7 +69,8 @@ test('a new surface with an explicit server period change overrides local choice
   assert.equal(ingestResult(selected, next).selectedPeriod, '2026-11');
   const requery = structuredClone(original);
   requery.structuredContent.a2ui = [buildRevenueSurface(requery.structuredContent.model)];
-  assert.equal(ingestResult(selected, requery).selectedPeriod, '2026-11');
+  assert.equal(ingestResult(selected, requery).selectedPeriod, '2026-12');
+  assert.equal(ingestResult(selected, original).selectedPeriod, '2026-11');
 });
 
 test('a different task or revision never overwrites the current result', () => {
@@ -102,6 +105,9 @@ test('text fallback keeps sources from the selected period with URLs and plain r
   assert.match(text, /11월 원본 · https:\/\/example\.invalid\/november/);
   assert.match(text, /11월 집계 · november-source/);
   assert.doesNotMatch(text, /december-source/);
+  const withSeparateLinks = textFallback(selectPeriod(ingestResult(null, result), '2026-11'), '', { includeSources: false });
+  assert.doesNotMatch(withSeparateLinks, /november-source|example\.invalid\/november/);
+  assert.match(withSeparateLinks, /42,000,000원/);
 });
 
 test('surface values cannot diverge from the canonical calculated model', () => {
@@ -139,7 +145,7 @@ test('zero, unavailable values, percentages and estimates remain distinct', () =
   assert.equal(formatMetric({ value: 0, unit: 'KRW', kind: 'actual' }), '0원');
   assert.equal(formatMetric({ value: null, unit: 'KRW', kind: 'unavailable' }), '자료 없음');
   assert.equal(formatMetric({ value: 12000000.49, unit: 'KRW', kind: 'actual' }), '12,000,000원');
-  assert.equal(formatMetric({ value: 10, unit: 'percent', kind: 'estimate' }), '10%');
+  assert.equal(formatMetric({ value: 10, unit: 'percent', kind: 'estimate' }), '+10%');
   assert.match(formatComparison({ actual: 40000000, label: '전년 비교', changeRate: .1 }), /\+10%/);
   assert.match(formatComparison({ actual: 0, label: '전년 비교', changeRate: null }), /0원 · 증감률 계산 불가/);
   const state = ingestResult(null, payload());
@@ -159,7 +165,7 @@ test('MCP Apps handshake validates parent, protocol, correlation and subsequent 
   const first = fixture.sent[0].message;
   assert.equal(first.method, 'ui/initialize');
   assert.equal(first.params.protocolVersion, '2026-01-26');
-  assert.equal(first.params.appInfo.version, '0.1.0');
+  assert.equal(first.params.appInfo.version, RENDERER_VERSION);
   assert.deepEqual(first.params.appCapabilities, { availableDisplayModes: ['inline'] });
   fixture.emit({ jsonrpc: '2.0', id: first.id, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION, hostCapabilities: {} } }, {});
   assert.equal(fixture.sent.length, 1);
@@ -172,6 +178,66 @@ test('MCP Apps handshake validates parent, protocol, correlation and subsequent 
   fixture.emit({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
   assert.equal(received.length, 1);
   bridge.dispose(); assert.equal(fixture.timers.size, 0);
+});
+
+test('the validated initialization boundary accepts an immediate result without an await gap', async () => {
+  const fixture = windowFixture(); const received = [];
+  const bridge = createHostBridge(fixture.win, { onResult: result => received.push(result) });
+  const connection = bridge.connect();
+  assert.equal(bridge.connect(), connection);
+  fixture.initialize();
+  assert.equal(fixture.sent.at(-1).message.method, 'ui/notifications/initialized');
+  fixture.emit({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: payload() });
+  assert.equal(received.length, 1);
+  assert.equal(await connection, true);
+  assert.equal(await bridge.connect(), true);
+  assert.equal(fixture.sent.filter(s => s.message.method === 'ui/initialize').length, 1);
+  bridge.dispose();
+});
+
+test('a standard host takes precedence over stale OpenAI outputs while widget state remains available', async () => {
+  const fixture = windowFixture(); const received = [];
+  const result = payload();
+  const stale = structuredClone(result.structuredContent); stale.model.taskId = 'old-task';
+  const recovered = { taskId: result.structuredContent.model.taskId, sourceRevision: result.structuredContent.model.sourceRevision, selectedPeriod: '2026-11' };
+  fixture.win.openai = { toolOutput: stale, widgetState: recovered };
+  const bridge = createHostBridge(fixture.win, { onResult: r => received.push(r) });
+  const connection = bridge.connect(); assert.equal(received.length, 0);
+  fixture.setGlobals({ toolOutput: stale });
+  fixture.initialize(); await connection;
+  fixture.emit({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
+  fixture.setGlobals({ toolOutput: stale });
+  assert.deepEqual(received, [result]);
+  assert.equal(ingestResult(null, received[0], bridge.getRecoveredSelection()).selectedPeriod, '2026-11');
+  bridge.dispose();
+});
+
+test('unsupported MCP falls back to the latest OpenAI output and its matching snapshot', async () => {
+  const fixture = windowFixture(); const received = [];
+  fixture.win.openai = {};
+  const bridge = createHostBridge(fixture.win, { onResult: r => received.push(r) });
+  const connection = bridge.connect(); const result = payload();
+  const snapshot = { taskId: result.structuredContent.model.taskId, sourceRevision: result.structuredContent.model.sourceRevision, selectedPeriod: '2026-10' };
+  fixture.setGlobals({ toolOutput: result.structuredContent, widgetState: snapshot });
+  assert.equal(received.length, 0);
+  fixture.initialize({ protocolVersion: 'unsupported' });
+  assert.equal(await connection, false);
+  assert.equal(ingestResult(null, received[0], bridge.getRecoveredSelection()).selectedPeriod, '2026-10');
+  bridge.dispose();
+});
+
+test('a timed-out initialization announces fallback and can be retried without retaining its request', async () => {
+  const fixture = windowFixture(); const modes = [];
+  const bridge = createHostBridge(fixture.win, { onReady: mode => modes.push(mode) });
+  const first = bridge.connect(); const firstId = fixture.sent[0].message.id;
+  fixture.expireTimers(); assert.equal(await first, false);
+  assert.deepEqual(modes, ['text']); assert.equal(fixture.timers.size, 0);
+  const second = bridge.connect();
+  assert.notEqual(fixture.sent.at(-1).message.id, firstId);
+  fixture.emit({ jsonrpc: '2.0', id: firstId, result: { protocolVersion: MCP_APPS_PROTOCOL_VERSION, hostCapabilities: {} } });
+  assert.deepEqual(modes, ['text']);
+  fixture.initialize(); assert.equal(await second, true);
+  assert.deepEqual(modes, ['text', 'mcp']); bridge.dispose();
 });
 
 test('context and widget-state persistence exclude all revenue values', async () => {
@@ -188,6 +254,76 @@ test('context and widget-state persistence exclude all revenue values', async ()
   assert.deepEqual(await persisted, { stateSaved: true, contextSaved: true });
   assert.deepEqual(stored[0], { taskId: 'task', sourceRevision: 'revision', selectedPeriod: '2026-11' });
   assert.ok(fixture.sent.every(s => s.message.method !== 'tools/call'));
+  bridge.dispose();
+});
+
+test('widget snapshots update synchronously while a previous context acknowledgement is pending', async () => {
+  const fixture = windowFixture(); const snapshots = [];
+  fixture.win.openai = { setWidgetState: value => { snapshots.push(value); } };
+  const bridge = createHostBridge(fixture.win);
+  const connected = bridge.connect(); fixture.initialize(); await connected;
+  const first = { taskId: 'task', sourceRevision: 'v1', selectedPeriod: '2026-12' };
+  const inFlight = bridge.persistSelection(first);
+  assert.equal(snapshots.at(-1).selectedPeriod, '2026-12');
+  assert.equal(bridge.saveWidgetState({ ...first, selectedPeriod: '2026-11' }), true);
+  assert.equal(bridge.saveWidgetState({ ...first, selectedPeriod: '2026-10' }), true);
+  assert.equal(snapshots.at(-1).selectedPeriod, '2026-10');
+  const request = fixture.sent.find(s => s.message.method === 'ui/update-model-context').message;
+  fixture.emit({ jsonrpc: '2.0', id: request.id, result: {} }); await inFlight;
+  assert.equal(bridge.getRecoveredSelection().selectedPeriod, '2026-10');
+  bridge.dispose();
+});
+
+test('standard context is not treated as a widget-state store and missing capabilities are respected', async () => {
+  const fixture = windowFixture(); const bridge = createHostBridge(fixture.win);
+  const snapshot = { taskId: 'task', sourceRevision: 'v1', selectedPeriod: '2026-11' };
+  const connected = bridge.connect();
+  fixture.initialize({ hostCapabilities: {}, hostContext: { theme: 'light', jhRevenueSelection: snapshot } }); await connected;
+  assert.equal(bridge.getRecoveredSelection(), null);
+  assert.deepEqual(await bridge.persistSelection(snapshot), { stateSaved: false, contextSaved: false });
+  assert.equal(fixture.sent.some(s => s.message.method === 'ui/update-model-context'), false);
+  bridge.dispose();
+});
+
+test('source opening uses the declared standard capability only for safe HTTPS URLs', async () => {
+  const fixture = windowFixture(); const bridge = createHostBridge(fixture.win);
+  const connected = bridge.connect(); fixture.initialize(); await connected;
+  assert.equal(fixture.sent.some(s => s.message.method === 'ui/open-link'), false);
+  assert.equal(await bridge.openSource('javascript:alert(1)'), false);
+  const opened = bridge.openSource('https://example.invalid/source');
+  const request = fixture.sent.at(-1).message;
+  assert.equal(request.method, 'ui/open-link');
+  assert.deepEqual(request.params, { url: 'https://example.invalid/source' });
+  fixture.emit({ jsonrpc: '2.0', id: request.id, result: {} });
+  assert.equal(await opened, true); bridge.dispose();
+});
+
+test('a denied or timed-out standard source request never retries through a compatibility path', async () => {
+  for (const denial of ['error', 'isError', 'timeout']) {
+    const fixture = windowFixture(); const externalCalls = [];
+    fixture.win.openai = { openExternal: options => externalCalls.push(options) };
+    const bridge = createHostBridge(fixture.win);
+    const connected = bridge.connect(); fixture.initialize(); await connected;
+    const opened = bridge.openSource('https://example.invalid/source');
+    const request = fixture.sent.at(-1).message;
+    if (denial === 'error') fixture.emit({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Denied' } });
+    else if (denial === 'isError') fixture.emit({ jsonrpc: '2.0', id: request.id, result: { isError: true } });
+    else fixture.expireTimers();
+    assert.equal(await opened, false);
+    assert.equal(externalCalls.length, 0);
+    assert.equal(fixture.sent.filter(s => s.message.method === 'ui/open-link').length, 1);
+    bridge.dispose();
+  }
+});
+
+test('OpenAI source opening is a capability fallback, with redirects disabled', async () => {
+  const fixture = windowFixture(); const externalCalls = [];
+  fixture.win.openai = { openExternal: options => { externalCalls.push(options); } };
+  const bridge = createHostBridge(fixture.win);
+  const connected = bridge.connect(); fixture.initialize({ hostCapabilities: {} }); await connected;
+  assert.equal(await bridge.openSource('https://example.invalid/source'), true);
+  assert.deepEqual(externalCalls, [{ href: 'https://example.invalid/source', redirectUrl: false }]);
+  assert.equal(fixture.sent.some(s => s.message.method === 'ui/open-link'), false);
   bridge.dispose();
 });
 
@@ -216,9 +352,10 @@ test('resource metadata, renderer and catalog version pins agree', async () => {
   const protocol = JSON.parse(await readFile(new URL('./protocol.json', import.meta.url), 'utf8'));
   const catalog = JSON.parse(await readFile(new URL('./catalog.json', import.meta.url), 'utf8'));
   assert.equal(protocol.catalogId, CATALOG_ID); assert.equal(catalog.catalogId, CATALOG_ID);
+  assert.equal(protocol.rendererVersion, RENDERER_VERSION);
   assert.equal(catalog.protocolVersion, '1.0');
   assert.deepEqual(catalog.$defs.anyComponent.oneOf.map(r => r.$ref.split('/').at(-1)), Object.keys(catalog.components));
   assert.equal(protocol.mcpAppsProtocolVersion, MCP_APPS_PROTOCOL_VERSION);
-  assert.equal(protocol.resourceUri, 'ui://jh-a2ui/revenue-v0.1.0.html');
+  assert.equal(protocol.resourceUri, 'ui://jh-a2ui/revenue-v0.1.1.html');
   assert.equal(protocol.mimeType, 'text/html;profile=mcp-app');
 });
