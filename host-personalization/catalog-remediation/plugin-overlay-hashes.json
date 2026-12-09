@@ -1,0 +1,105 @@
+{
+  "base_version": "1.34.327",
+  "candidate_version": "1.34.328",
+  "files": [
+    {
+      "path": "skills/jh-assistant-hub/references/ordinary-response.md",
+      "base_sha256": "76e5121d539a14070b84e92cb353bddac786a75098398064fcd960a72dbc6407",
+      "candidate_sha256": "12679fb2d09ed216ce1c8b1059380274254eda3844208e6a3e6436cee26bca70",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-assistant-hub/references/peer-legacy-inputs.json",
+      "base_sha256": null,
+      "candidate_sha256": "2cccc0b3f54ec716dd3d827eb7f01e148b0e41dabdb0eaf5efbaf6d6256a1499",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-assistant-hub/references/runtime-source.json",
+      "base_sha256": "b423a06d5dbdafb737a232f2eea62efff059202b944113e84a5facaa42c185f6",
+      "candidate_sha256": "11dfaf9d01e43f0bd2c8e3770c45830a6ed9d78bae3635dfbd5ef251bc3d9c33",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-assistant-hub/scripts/m4-release-audit.mjs",
+      "base_sha256": "e98e4ccd9979f33459323a4aae53af4de486774abbd8493926c24fc104a5148f",
+      "candidate_sha256": "c0aa5b25eaa44a4f018b114b0d7a8a92d02ec7eae945be95e30852084bcb07ad",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-assistant-hub/scripts/peer-capabilities.mjs",
+      "base_sha256": null,
+      "candidate_sha256": "0ed1cfc14d2ca32a220ac1030931149169bc67d17fb6aa09b3b70a785075cb26",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-assistant-hub/scripts/peer-turn.mjs",
+      "base_sha256": "33bbdd21e62c6054ca23edc5f059f09c1739164d7a79d7635cf06da32899a570",
+      "candidate_sha256": "ab31c64d6121d830bad8ce0ed21bb049705a14d39dcb4f6822185933c7540842",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-assistant-hub/tests/fixtures/peer-host-fixtures.mjs",
+      "base_sha256": null,
+      "candidate_sha256": "375b118c99a96b375f984df481a6de356dab8bdede6a6c3e04ba58fac9fc37f7",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-assistant-hub/tests/fixtures/peer-host-tools.json",
+      "base_sha256": null,
+      "candidate_sha256": "24f18d50d73558edfee5a5951d2b579b9ce6133986112ea644da2765b534e370",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-assistant-hub/tests/ordinary-mesh.test.mjs",
+      "base_sha256": "a87688eb05b984e5ffe8f94c214702a2dd7ccc8d5fd45c5c423911296940a6ea",
+      "candidate_sha256": "0c485d6f2f6c8d71aad99f84586d04ce186588925279c447eff6e49110065c0e",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-assistant-hub/tests/peer-preflight.test.mjs",
+      "base_sha256": null,
+      "candidate_sha256": "cad523396cfdd234e8d563b9330fed8207d6a6ba437c1a1ed4bf4791acf526ab",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-gemini-media-integration/scripts/media_input_limits.py",
+      "base_sha256": null,
+      "candidate_sha256": "7a12545d7aca2bfbf1c47883a16d962fc5061a4b3c8b18c06b30f4107850ed4b",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-gemini-media-integration/tests/test_media_input_limits.py",
+      "base_sha256": null,
+      "candidate_sha256": "1f618f38daed089509d456b5a82988302deaa11d1893664997eb25b337f05b99",
+      "rollback_action": "delete_added_file_only_if_candidate_hash_matches_and_no_new_references"
+    },
+    {
+      "path": "skills/jh-gemini-media-integration/scripts/tool_catalog.py",
+      "base_sha256": "1abb222804256f3936b28d03e7f54bf45c8b05cd1b05c883348e4a658cf2d9fe",
+      "candidate_sha256": "a67d0d18a0bfdff3e147373d3d2f30879e057b278c571c6d765aa1e1180e2789",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-gemini-media-integration/SKILL.md",
+      "base_sha256": "8c30fa6216fe45ec24c29db98a4cdb64eeab10da3037b31236eb2bb455a1843f",
+      "candidate_sha256": "052093696e712b205945ce9e59a5211f0657c585c27afb8a25f6703f15cef12f",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-pyeonbiseo/scripts/gemini_video.py",
+      "base_sha256": "4b34dbbf0058caafea39ff75360b1c1f48815d11d06db8186aca3e520212dbb5",
+      "candidate_sha256": "b484f230f803c2923985b9bbeb9c804dd081e19ad1fb705fdc6c6005b2fa3bf3",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    },
+    {
+      "path": "skills/jh-pyeonbiseo/SKILL.md",
+      "base_sha256": "414e56613fca352771be9dc3b29003c4266f182238a2bd458815e273c3ad4aca",
+      "candidate_sha256": "429642cd7035a2592a9c6920eac90fb8fb98594339059cd626acc01b9c6e5864",
+      "rollback_action": "restore_original_only_if_candidate_hash_matches"
+    }
+  ],
+  "apply_reverse_patch_to_exact_candidate_only": true,
+  "preserve_concurrent_changes": true,
+  "same_identity_guarded_update_required": true
+}
