@@ -17,7 +17,8 @@ export function menuScope(name, model, contextBinding) {
   if(!family || typeof model?.taskId!=='string' || !model.taskId.length ||
       typeof model.sourceRevision!=='string' || !model.sourceRevision.length ||
       typeof contextBinding!=='string' || !digest.test(contextBinding)) return null;
-  const label = family.domains?.[model.domain] ?? family.label;
+  const label = family.domains && Object.hasOwn(family.domains,model.domain)
+    ? family.domains[model.domain] : family.label;
   const ref=family.prefix+'-'+createHash('sha256')
     .update(JSON.stringify([name,model.taskId,model.sourceRevision,contextBinding]))
     .digest('hex').slice(0,16).toUpperCase();
