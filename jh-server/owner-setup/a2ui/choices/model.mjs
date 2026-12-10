@@ -1,4 +1,5 @@
 import {displayedChoiceMatches} from '../numbered-choice.mjs';
+import {menuScopeMatches} from '../menu-scope.mjs';
 /** Existing MENU display/selection projection. No SELECT event, IO or execution. */
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -126,6 +127,7 @@ export function resolveChoicesSelection(input, selectionInput, {bindingKey} = {}
     if (selection.workflow[key] !== model.workflow[key]) fail('WORKFLOW_BINDING_MISMATCH');
   if (selection.workflow.storeRevision > model.workflow.storeRevision) fail('STALE_STORE_REVISION');
   if (!displayedChoiceMatches(model.choices, selection.choiceId, selection.displayedChoice)) fail('DISPLAYED_CHOICE_MISMATCH');
+  if (!menuScopeMatches('jh_a2ui_choices',model,binding(bindingKey, model),selection.displayedChoice)) fail('MENU_SCOPE_MISMATCH');
   const choice = request.task.menu.choices.find(item => item.id === selection.choiceId);
   if (!choice) fail('CHOICE_NOT_FOUND');
   const pendingEffectIds = [...request.task.pendingEffectIds];
