@@ -8,7 +8,7 @@ import {z} from 'zod';
 import {syntheticSession,syntheticMetadata} from '../fixtures.mjs';
 import {pickleFixture} from './pickle-fixtures.mjs';
 import {stationFixture} from './fixtures.mjs';
-import {registerHandoffA2uiTools,handoffPilotEnabled,getHandoffWidgetHtml,TOOL_NAME,RESOLVE_TOOL_NAME,RESOURCE_URI,PILOT_FLAG} from './bridge.mjs';
+import {registerHandoffA2uiTools,handoffPilotEnabled,getHandoffWidgetHtml,TOOL_NAME,RESOLVE_TOOL_NAME,RESOURCE_URI,LEGACY_RESOURCE_URI,PILOT_FLAG} from './bridge.mjs';
 
 async function fixture(t,{enabled=true,session=syntheticSession,mutateResult,service}={}){
   const server=new McpServer({name:'jh-handoff-test',version:'0.1.0'},{capabilities:{tools:{}}});
@@ -39,6 +39,10 @@ test('SDK publishes strict contracts and code-only isolated resource without sto
   }
   assert.equal(f.tools[1]._meta['openai/outputTemplate'],RESOURCE_URI);assert.equal(f.tools[2]._meta['openai/outputTemplate'],undefined);
   const resource=(await f.client.readResource({uri:RESOURCE_URI})).contents[0];assert.equal(resource.text,getHandoffWidgetHtml());
+  assert.equal(resource.uri,RESOURCE_URI);
+  const legacy=(await f.client.readResource({uri:LEGACY_RESOURCE_URI})).contents[0];
+  assert.equal(legacy.uri,LEGACY_RESOURCE_URI);assert.equal(legacy.mimeType,resource.mimeType);
+  assert.equal(legacy.text,resource.text);
   assert.deepEqual(resource._meta.ui.csp,{connectDomains:[],resourceDomains:[]});
   assert.doesNotMatch(resource.text,/JH_A2UI_(?:SCRIPT|STYLE)|<script[^>]+src\s*=/i);
   const script=resource.text.match(/<script type="module">([\s\S]*)<\/script>/)?.[1];assert.ok(script);

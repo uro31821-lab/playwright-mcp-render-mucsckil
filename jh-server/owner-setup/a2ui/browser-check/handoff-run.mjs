@@ -9,6 +9,7 @@ const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--output')) throw Error('Usage: node browser-check/handoff-run.mjs [--output DIRECTORY]');
 const output = path.resolve(args[1] || 'artifacts/jh-a2ui-browser/handoff'); mkdirSync(output, {recursive: true});
 const report = {schema: 'JH_A2UI_HANDOFF_SYNTHETIC_BROWSER_V1', startedAt: new Date().toISOString(),
+  nodeVersion: process.versions.node,
   synthetic: true, realTaskData: false, actualExternalQueries: 0, actualAuthenticationOrPayment: false,
   chatgptAcceptance: 'not_run', phoneAcceptance: 'not_run', productionChanged: false,
   screenshotsByDefault: false, externalNetworkRequests: 0, hostToolCalls: 0,
@@ -36,9 +37,17 @@ async function selected(page, item) {
   assert.equal(await widget(page).locator('button[aria-pressed="true"]').count(), 1);
   assert.equal(await widget(page).locator('.jh-handoff-detail').getAttribute('data-action-id'), item.id);
 }
+async function actionDetails(page, item) {
+  const detail = widget(page).locator('.jh-handoff-detail');
+  const observed = await detail.evaluate(node => ({text: node.textContent,
+    fields: [...node.querySelectorAll('.jh-field-list dt')].map(term => ({label: term.textContent, value: term.nextElementSibling.textContent}))}));
+  assert(observed.text.includes(item.detail), 'Selected action retains its original explanation');
+  assert.deepEqual(observed.fields, item.fields.map(field => ({label: field.label, value: field.value === null ? '미확인' : field.value})));
+}
 async function choose(page, item, keyboard = false) {
   if (keyboard) {
     await buttonFor(page, item).focus(); await page.keyboard.press('Enter'); await selected(page, item);
+    await actionDetails(page, item);
     assert.equal(await root(page).evaluate(node => node.ownerDocument.activeElement?.dataset.actionId), item.id);
     return {actionId: item.id, operation: 'Enter on focused action', focusPreserved: true};
   }
@@ -49,6 +58,7 @@ async function choose(page, item, keyboard = false) {
     return {startedAt, finishedAt, elapsedMs: finishedAt - startedAt, selectedActionId, detailActionId};
   });
   await selected(page, item); assert.equal(timing.selectedActionId, item.id); assert.equal(timing.detailActionId, item.id);
+  await actionDetails(page, item);
   return {...timing, clock: 'iframe performance.now', operation: 'DOM selection and immediate detail observation'};
 }
 async function review(page, data, item) {
@@ -60,34 +70,52 @@ async function review(page, data, item) {
   assert(!preview.includes('{') && !preview.includes('}'));
   return preview;
 }
+async function expanded(details, operation) {
+  const wasOpen = await details.getAttribute('open') !== null;
+  if (!wasOpen) await details.locator(':scope > summary').click();
+  try {return await operation();}
+  finally {if (!wasOpen) await details.locator(':scope > summary').click();}
+}
 async function records(page, data) {
-  const table = widget(page).locator('.jh-handoff-records');
-  assert.equal(await table.locator('tbody > tr').count(), data.model.records.length);
+  const section = widget(page).locator('.jh-handoff-records');
+  assert.equal(await section.locator('.jh-record-details[data-record-id]').count(), data.model.records.length);
   const verified = [];
-  for (const record of data.model.records) {
-    const row = table.locator('tr[data-record-id="' + record.id + '"]');
-    const observed = await row.evaluate(node => ({state: node.dataset.state,
-      label: node.querySelector('th').textContent, statusLabel: node.querySelector('.jh-record-state').textContent,
-      detail: node.querySelector('.jh-record-text').textContent,
-      fields: [...node.querySelectorAll('.jh-field-list dt')].map(term => ({label: term.textContent, value: term.nextElementSibling.textContent})),
-      times: [...node.children[2].querySelectorAll('p')].map(part => part.textContent)}));
-    assert.equal(observed.state, record.state); assert.equal(observed.label, record.label); assert.equal(observed.statusLabel, record.statusLabel);
-    assert.equal(observed.detail, record.detail); assert.deepEqual(observed.fields, record.fields.map(field => ({label: field.label, value: field.value === null ? '미확인' : field.value})));
-    assert.deepEqual(observed.times, ['원 기록: ' + kst(record.recordedAt), '조회: ' + kst(record.checkedAt)]);
-    verified.push({id: record.id, state: observed.state, originalDetailLength: observed.detail.length,
-      originalRecordedAt: record.recordedAt, originalCheckedAt: record.checkedAt, exactFields: observed.fields});
-  }
+  await expanded(section.locator('.jh-all-record-details'), async () => {
+    for (const record of data.model.records) {
+      const row = section.locator('tr[data-record-id="' + record.id + '"]');
+      if (await row.count()) {
+        assert.equal(await row.getAttribute('data-state'), record.state);
+        assert.equal(await row.locator('th').textContent(), record.label);
+        assert.equal(await row.locator('.jh-record-state').textContent(), record.statusLabel);
+      }
+      const detail = section.locator('.jh-record-details[data-record-id="' + record.id + '"]');
+      await expanded(detail, async () => {
+        await detail.locator('.jh-record-text').waitFor({state: 'visible'});
+        const observed = await detail.evaluate(node => ({
+          detail: node.querySelector('.jh-record-text').textContent,
+          fields: [...node.querySelectorAll('.jh-field-list dt')].map(term => ({label: term.textContent, value: term.nextElementSibling.textContent})),
+          times: [...node.querySelectorAll('.jh-record-times dt')].map(term => term.textContent + ': ' + term.nextElementSibling.textContent)}));
+        assert.equal(observed.detail, record.detail);
+        assert.deepEqual(observed.fields, record.fields.map(field => ({label: field.label, value: field.value === null ? '미확인' : field.value})));
+        assert.deepEqual(observed.times, ['원 기록: ' + kst(record.recordedAt), '조회: ' + kst(record.checkedAt)]);
+        verified.push({id: record.id, state: record.state, originalDetailLength: observed.detail.length,
+          originalRecordedAt: record.recordedAt, originalCheckedAt: record.checkedAt, exactFields: observed.fields,
+          originalReadAfterDisclosure: true});
+      });
+    }
+  });
   assert.equal(data.model.safety.currentExternalResultVerified, false);
   return verified;
 }
 async function layout(page, data) {
-  const actions = widget(page).locator('.jh-handoff-table'); assert.equal(await actions.locator('tbody tr').count(), data.model.actions.length);
+  const actions = widget(page).locator('.jh-handoff-table');
+  assert.equal(await actions.locator('button[data-action-id]').count(), data.model.actions.length);
   for (const item of data.model.actions) {
-    const rowText = await actions.locator('tr[data-action-id="' + item.id + '"]').textContent();
-    assert(rowText.includes(item.label)); assert(rowText.includes(item.detail));
+    assert.equal(await buttonFor(page, item).getAttribute('aria-label'), item.label);
   }
-  const dates = await widget(page).locator('.jh-handoff-snapshot').evaluate(node => Object.fromEntries(
-    [...node.querySelectorAll(':scope > dl > dt')].map(term => [term.textContent, term.nextElementSibling.textContent])));
+  const source = widget(page).locator('.jh-handoff-snapshot');
+  const dates = await expanded(source.locator('.jh-source-details'), async () => source.evaluate(node => Object.fromEntries(
+    [...node.querySelectorAll('dl > dt')].map(term => [term.textContent, term.nextElementSibling.textContent]))));
   assert.equal(dates['원자료 기록 시각'], kst(data.model.source.recordedAt)); assert.equal(dates['자료 조회 시각'], kst(data.model.source.observedAt));
   const measured = await root(page).evaluate(node => ({width: document.documentElement.clientWidth,
     scrollWidth: document.documentElement.scrollWidth, canvas: getComputedStyle(document.body).backgroundColor,
@@ -107,6 +135,118 @@ async function layout(page, data) {
   const prose = await page.evaluate(() => window.__jhHarness.result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
   assert(prose.startsWith('🏴‍☠️ 비서관리비서:'));
   return {dates, ...measured, credentialInputs: 0, images: 0, sourceKind: data.model.source.kind};
+}
+async function compactRefund(page, data) {
+  const section = widget(page).locator('.jh-handoff-records'), table = section.locator('table.jh-record-summary');
+  const refunds = data.model.records.filter(record => /^refund-\d+$/.test(record.id));
+  assert.equal(refunds.length, 3, 'Mobile fixture keeps all three original currency rows');
+  assert.equal(await table.locator('thead th').count(), 2, 'Initial record summary has at most two meaningful columns');
+  assert.equal(await table.locator('tbody > tr').count(), 3, 'Original report prose does not become duplicate summary rows');
+  assert.equal(await section.locator('.jh-all-record-details').getAttribute('open'), null);
+  assert.equal(await section.locator('.jh-record-details[open]').count(), 0);
+  assert.equal(await widget(page).locator('.jh-source-details').getAttribute('open'), null);
+  const visible = await root(page).innerText();
+  assert(!/\b\d{2}:\d{2}:\d{2}\b/.test(visible), 'Second-level original times start inside closed details');
+  const summary = data.model.records.find(record => record.id === 'report-summary');
+  assert(visible.includes(summary.detail), 'Synthetic/source report summary and original total count remain visible');
+  const settlement = summary.fields.find(field => field.label === '원보고서상 정산 종결');
+  assert(visible.includes(settlement.value === null ? '미확인' : settlement.value));
+  const rows = [];
+  for (const record of refunds) {
+    const row = table.locator('tr[data-record-id="' + record.id + '"]');
+    assert.equal(await row.locator(':scope > th, :scope > td').count(), 2);
+    assert.equal(await row.getAttribute('data-state'), record.state);
+    assert.equal(await row.locator('.jh-record-state').innerText(), record.statusLabel);
+    const preview = await row.locator('.jh-record-preview').innerText();
+    const remaining = record.fields.find(field => field.label === '남은 환급');
+    assert(remaining); assert(preview.includes(remaining.value === null ? '미확인' : remaining.value));
+    assert(preview.includes('남은 환급'), 'Remaining amount has a visible meaning, not a bare number');
+    if (record.state === 'completed_record') {
+      const net = record.fields.find(field => field.label === '순반영 기록');
+      assert(preview.includes(net.value)); assert.equal(record.statusLabel, '원보고서상 대조 완료');
+    }
+    if (record.id === 'refund-3') {
+      assert.equal(record.state, 'pending'); assert.equal(record.statusLabel, '대기·가환급 확인 필요');
+      assert(preview.includes('처리 대기')); assert(preview.includes('1,000점'));
+    }
+    for (const label of ['미매입 가승인', '가승인 취소 · 입금 제외', '재청구·환급 취소'])
+      assert(!preview.includes(label), 'Unnecessary zero-valued field stays in disclosure: ' + label);
+    rows.push({id: record.id, originalState: record.state, statusLabel: record.statusLabel, remaining: remaining.value, preview});
+  }
+  for (const record of data.model.records) {
+    const detail = section.locator('.jh-record-details[data-record-id="' + record.id + '"]');
+    assert.equal(await detail.locator('.jh-record-text').isVisible(), false);
+    assert.equal(await detail.locator('.jh-field-list').isVisible(), false);
+    assert.equal(await detail.locator('.jh-record-times').isVisible(), false);
+  }
+  assert.equal(data.model.safety.currentExternalResultVerified, false);
+  return {summaryColumns: 2, refundRows: rows, fullOriginalFieldsInitiallyClosed: true,
+    secondPrecisionTimesInitiallyClosed: true, noExternalSuccessPromotion: true};
+}
+async function mobileTypography(page, data, scale) {
+  const values = data.model.records.filter(record => /^refund-\d+$/.test(record.id)).map(record => ({
+    id: record.id, value: record.fields.find(field => field.label === '남은 환급').value}));
+  const measured = await root(page).evaluate((node, values) => {
+    const doc = node.ownerDocument, win = doc.defaultView, table = node.querySelector('table.jh-record-summary');
+    const fontSize = parseFloat(win.getComputedStyle(doc.documentElement).fontSize);
+    function textRange(container, text) {
+      const walker = doc.createTreeWalker(container, 4); let part;
+      while ((part = walker.nextNode())) {
+        const start = part.textContent.indexOf(text); if (start < 0) continue;
+        const range = doc.createRange(); range.setStart(part, start); range.setEnd(part, start + text.length);
+        const rects = [...range.getClientRects()].filter(rect => rect.width && rect.height);
+        const lines = [];
+        for (const rect of rects) {const y = rect.top + rect.height / 2;
+          if (!lines.some(previous => Math.abs(previous - y) < fontSize / 2)) lines.push(y);}
+        return {text, lineCount: lines.length, left: Math.min(...rects.map(rect => rect.left)),
+          right: Math.max(...rects.map(rect => rect.right))};
+      }
+      return null;
+    }
+    const amounts = values.map(({id, value}) => {
+      const row = [...table.tBodies[0].rows].find(row => row.dataset.recordId === id), cell = row.cells[1];
+      const bounds = cell.getBoundingClientRect();
+      return {id, ...textRange(row.querySelector('.jh-record-preview'), value), cellLeft: bounds.left, cellRight: bounds.right};
+    });
+    // A typography-only synthetic label probe; no model, source revision or
+    // handoff context is changed. Restore the exact original DOM text afterward.
+    const label = table.tBodies[0].rows[2].cells[0], original = label.textContent;
+    label.textContent = '장기 환급 확인이 필요한 포인트 원결제 3';
+    let words, labelWidth, wordBreak;
+    try {
+      words = ['장기', '환급', '확인이', '필요한', '포인트', '원결제'].map(word => textRange(label, word));
+      labelWidth = label.getBoundingClientRect().width; wordBreak = win.getComputedStyle(label).wordBreak;
+    } finally {label.textContent = original;}
+    return {width: doc.documentElement.clientWidth, scrollWidth: doc.documentElement.scrollWidth,
+      fontSize, tableWidth: table.getBoundingClientRect().width, recordAreaWidth: node.querySelector('.jh-handoff-records').clientWidth,
+      rows: [...table.tBodies[0].rows].map(row => ({cells: row.cells.length,
+        widths: [...row.cells].map(cell => cell.getBoundingClientRect().width)})), amounts,
+      longLabelProbe: {text: '장기 환급 확인이 필요한 포인트 원결제 3', labelWidth, wordBreak, words, scope: 'synthetic DOM typography only'}};
+  }, values);
+  assert(measured.fontSize >= 18 * scale - 0.1, 'Readability must not be achieved by shrinking the base text');
+  assert(measured.scrollWidth <= measured.width + 1, 'No document horizontal scroll');
+  assert(measured.tableWidth <= measured.recordAreaWidth + 1, 'Summary table itself fits, without a nested horizontal scroller');
+  for (const row of measured.rows) {assert.equal(row.cells, 2); assert(row.widths[1] > row.widths[0], 'Result column gets more space than the label');}
+  for (const amount of measured.amounts) {
+    assert.equal(amount.lineCount, 1, 'Remaining amount and currency stay on one line: ' + JSON.stringify(amount));
+    assert(amount.left >= amount.cellLeft - 1 && amount.right <= amount.cellRight + 1, 'Exact amount is not clipped');
+  }
+  for (const word of measured.longLabelProbe.words)
+    assert.equal(word?.lineCount, 1, 'Korean words do not split character by character: ' + JSON.stringify(word));
+  const longField = await expanded(widget(page).locator('.jh-all-record-details'), async () =>
+    expanded(widget(page).locator('.jh-record-details[data-record-id="refund-3"]'), async () => {
+      const term = widget(page).locator('.jh-record-details[data-record-id="refund-3"] dt').filter({hasText: '가승인 취소 · 입금 제외'});
+      return term.evaluate(node => {
+        const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+        return {text: node.textContent, width: rect.width, fontSize: parseFloat(style.fontSize),
+          wordBreak: style.wordBreak, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth};
+      });
+    }));
+  assert(longField.width >= longField.fontSize * 3, 'A long original field label has room for complete Korean words');
+  assert(longField.scrollWidth <= longField.clientWidth + 1, 'Expanded original label remains unclipped');
+  return {...measured, expandedLongField: longField, scale,
+    scalingMethod: scale === 1 ? 'default CSS text size' : 'CSS root font enlarged to 125%; not an Android system-setting observation',
+    scope: 'DOM geometry and original-data checks; visual review remains separate'};
 }
 async function sourceAction(page, source, transport = 'mcp') {
   const link = widget(page).locator('.jh-handoff-sources a[href="' + source.ref + '"]');
@@ -226,6 +366,25 @@ const cases = [
     return {mobile, selection, source, legacySource, originalTextAndReferencesPreserved: true,
       credentialInputs: 0, legacyMessageFallback: false, expectedUserMessageRequests: 0};
   }},
+  ...[360, 390].map(width => ({id: 'handoff-refund-mobile-compact-' + width, width,
+    parameters: {domain: 'pickle', producer: 'refund_trace'}, run: async page => {
+      const data = await payload(page), before = structuredClone(data.model);
+      const initial = await compactRefund(page, data), defaultText = await mobileTypography(page, data, 1);
+      const exactOriginalRecords = await records(page, data), normalLayout = await layout(page, data);
+      const originalFont = await root(page).evaluate(node => {
+        const element = node.ownerDocument.documentElement, original = element.style.fontSize;
+        element.style.fontSize = parseFloat(getComputedStyle(element).fontSize) * 1.25 + 'px'; return original;
+      });
+      let enlargedText;
+      try {enlargedText = await mobileTypography(page, data, 1.25);}
+      finally {await root(page).evaluate((node, original) => {node.ownerDocument.documentElement.style.fontSize = original;}, originalFont);}
+      await compactRefund(page, data);
+      assert.deepEqual((await payload(page)).model, before, 'Opening details and typography probes do not alter any source data');
+      const host = await snapshot(page); assert.equal(host.contexts.length, 0); assert.equal(host.userMessages.length, 0);
+      assert.equal(await widget(page).locator('button[aria-pressed="true"]').count(), 0);
+      return {initial, defaultText, enlargedText, exactOriginalRecords, normalLayout,
+        disclosureDoesNotSelectOrSend: true, originalModelUnchanged: true, expectedUserMessageRequests: 0};
+    }})),
 ];
 
 try {

@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.0';
+export const RENDERER_VERSION = '0.1.1';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
@@ -281,11 +281,32 @@ function time(value) {
   const get = type => parts.find(part => part.type === type).value;
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')} (한국 시각)`;
 }
-function definition(doc, list, label, value) {list.append(element(doc, 'dt', label), element(doc, 'dd', value));}
+const exactAmount = value => typeof value === 'string' && /^[0-9,]+(?:\.[0-9]+)?(?:원(?: \(KRW\))?|엔|점|매| USD| EUR| GBP)$/.test(value);
+function definition(doc, list, label, value) {
+  list.append(element(doc, 'dt', label), element(doc, 'dd', value, exactAmount(value) ? 'jh-exact-value' : undefined));
+}
 function fields(doc, values) {
   const list = element(doc, 'dl', undefined, 'jh-field-list');
   for (const field of values) definition(doc, list, field.label, field.value === null ? '미확인' : field.value);
   return list;
+}
+const displayedZero = new Set(['0', '0원', '0엔', '0점', '0매', '0.00 USD', '0.00 EUR', '0.00 GBP']);
+/** Select supplied display fields only. Never parse money, combine balances or infer a new state. */
+export function recordPreview(record) {
+  const selected = [], add = label => {const field = record.fields.find(item => item.label === label); if (field) selected.push({...field});};
+  if (/^refund-\d+$/.test(record.id)) {
+    add('남은 환급');
+    if (record.state === 'completed_record') add('순반영 기록');
+    for (const label of ['처리 대기', '가환급', '재청구·환급 취소', '진행 중인 이의제기', '예정액 초과']) {
+      const field = record.fields.find(item => item.label === label);
+      if (field && !displayedZero.has(field.value)) selected.push({...field});
+    }
+  } else if (record.id === 'report-omitted') {
+    add('표에 미표시'); add('전체 항목');
+  } else if (record.id === 'report-summary') {
+    for (const label of ['현재 접수별 검토 묶음', '자료 제출 차례인 질문', '본인 해결 확인 필요 질문', '원보고서상 정산 종결']) add(label);
+  } else add('원 기록 총액');
+  return {label: record.label, status: record.statusLabel, fields: selected};
 }
 const recheckText = '원자료의 순서나 같은 시각의 내용이 일치하지 않습니다. 원자료를 다시 확인한 뒤 이어가 주세요.';
 const deliveryText = status => ({idle: '', context_pending: '선택 내용을 대화에 연결하고 있습니다.', sending: '대화에 전달하고 있습니다.',
@@ -331,49 +352,84 @@ export function mountHandoffApp(win, doc, root) {
     if (state.model.safety.userControlsRequired) notes.append(element(doc, 'li', state.model.domain === 'station'
       ? '인증·승인은 원 서비스 화면에서 직접 확인해 주세요.' : '제출·발송은 기존 담당 절차에서 확인해 주세요.'));
     notes.append(element(doc, 'li', '현재 외부 결과는 이 화면에서 재검증하지 않았습니다.'));
-    target.replaceChildren(element(doc, 'h2', state.model.subject.label), element(doc, 'p', source.freshnessLabel, 'jh-caption'), dates, notes);
+    const basis = element(doc, 'details', undefined, 'jh-source-details');
+    const recorded = source.recordedAt === null ? '원 기록 시각 미확인' : time(source.recordedAt).slice(0, 16) + ' 한국 시각';
+    basis.append(element(doc, 'summary', '자료 기준 · ' + recorded), element(doc, 'p', source.label),
+      element(doc, 'p', source.freshnessLabel, 'jh-caption'), dates, notes);
+    const freshness = source.kind === 'supplied_report'
+      ? '제공된 원보고서 기준 · 외부 최신 상태 미확인' : 'Station 원 기록 기준 · 외부 최신 상태 미확인';
+    target.replaceChildren(element(doc, 'h2', state.model.subject.label), element(doc, 'p', freshness, 'jh-caption'), basis);
   };
   const renderRecords = (state, target) => {
-    target.className = 'jh-handoff-records'; const table = element(doc, 'table'), head = element(doc, 'thead'), body = element(doc, 'tbody'), header = element(doc, 'tr');
-    table.append(element(doc, 'caption', '원자료에 기록된 상태와 각 기록의 마지막 확인 시각'));
-    for (const label of ['원 기록', '기록된 내용', '시각']) {const cell = element(doc, 'th', label); cell.scope = 'col'; header.append(cell);}
+    target.className = 'jh-handoff-records'; const table = element(doc, 'table', undefined, 'jh-record-summary');
+    const head = element(doc, 'thead'), body = element(doc, 'tbody'), header = element(doc, 'tr');
+    table.append(element(doc, 'caption', '원자료의 상태 요약'));
+    for (const label of ['항목', '결과']) {const cell = element(doc, 'th', label); cell.scope = 'col'; header.append(cell);}
     head.append(header);
-    for (const record of state.model.records) {
-      const row = element(doc, 'tr'), label = element(doc, 'th', record.label), detail = element(doc, 'td'), dates = element(doc, 'td');
+    const records = state.model.records, report = records.find(record => record.id === 'report-summary');
+    const refundRows = state.model.domain === 'pickle' && state.model.subject.kind === 'refund'
+      ? records.filter(record => /^refund-\d+$/.test(record.id)) : [];
+    const summarized = records.filter(record => record.id !== 'report-original' &&
+      (!refundRows.length || record.id !== 'report-summary'));
+    for (const record of summarized) {
+      const preview = recordPreview(record), row = element(doc, 'tr'), label = element(doc, 'th', preview.label), result = element(doc, 'td');
       row.dataset.recordId = record.id; row.dataset.state = record.state; label.scope = 'row';
-      detail.append(element(doc, 'p', record.statusLabel, 'jh-record-state'));
-      if (record.detail.length > 1000) {
-        const original = element(doc, 'details', undefined, 'jh-record-original');
-        original.append(element(doc, 'summary', '제공된 원문 보기'), element(doc, 'div', record.detail, 'jh-record-text')); detail.append(original);
-      } else detail.append(element(doc, 'p', record.detail, 'jh-record-text'));
-      detail.append(fields(doc, record.fields));
-      dates.append(element(doc, 'p', '원 기록: ' + time(record.recordedAt)), element(doc, 'p', '조회: ' + time(record.checkedAt)));
-      row.append(label, detail, dates); body.append(row);
+      row.dataset.stack = String(preview.fields.some(field => exactAmount(field.value) && field.value.length > 18));
+      result.append(element(doc, 'p', preview.status, 'jh-record-state'));
+      const values = element(doc, 'div', undefined, 'jh-record-preview');
+      for (const field of preview.fields) {
+        const value = field.value === null ? '미확인' : field.value, line = element(doc, 'p', undefined, 'jh-summary-field');
+        line.append(element(doc, 'span', field.label + ' '), element(doc, 'strong', value, exactAmount(value) ? 'jh-exact-value' : undefined));
+        values.append(line);
+      }
+      result.append(values); row.append(label, result); body.append(row);
     }
-    table.append(head, body); target.replaceChildren(element(doc, 'h2', '마지막 원 기록'), table);
-    if (!state.model.records.length) target.append(element(doc, 'p', '현재 자료에 표시할 원 기록이 없습니다.'));
+    table.append(head, body); target.replaceChildren();
+    if (refundRows.length && report) {
+      const summary = element(doc, 'p', report.detail, 'jh-report-summary');
+      const settlement = report.fields.find(field => field.label === '원보고서상 정산 종결');
+      if (settlement) summary.append(element(doc, 'span', ' · ' + settlement.label + ': ' +
+        (settlement.value === null ? '미확인' : settlement.value), 'jh-caption'));
+      target.append(summary);
+      if (report.state !== 'info') target.append(element(doc, 'p', report.statusLabel, 'jh-report-status'));
+    }
+    target.append(table);
+    const next = report?.fields.find(field => field.label === '다음 확인 · 원보고서');
+    if (next?.value !== null && next?.value !== undefined) {
+      const notice = element(doc, 'p', undefined, 'jh-next-check');
+      notice.append(element(doc, 'strong', '다음 확인 · '), doc.createTextNode(next.value)); target.append(notice);
+    }
+    const originals = element(doc, 'details', undefined, 'jh-all-record-details');
+    originals.append(element(doc, 'summary', '원문·세부 금액·시각 보기'));
+    for (const record of records) {
+      const detail = element(doc, 'details', undefined, 'jh-record-details'), dates = element(doc, 'dl', undefined, 'jh-record-times');
+      detail.dataset.recordId = record.id; detail.dataset.state = record.state;
+      definition(doc, dates, '원 기록', time(record.recordedAt)); definition(doc, dates, '조회', time(record.checkedAt));
+      detail.append(element(doc, 'summary', record.label), element(doc, 'p', record.statusLabel, 'jh-record-state'),
+        element(doc, 'div', record.detail, 'jh-record-text'), fields(doc, record.fields), dates);
+      originals.append(detail);
+    }
+    target.append(originals);
+    if (!records.length) target.append(element(doc, 'p', '현재 자료에 표시할 원 기록이 없습니다.'));
   };
   const renderActions = (state, target) => {
-    target.className = 'jh-table-wrap jh-handoff-table'; target.hidden = state.view === 'review';
-    const table = element(doc, 'table'), head = element(doc, 'thead'), header = element(doc, 'tr'), body = element(doc, 'tbody');
-    table.append(element(doc, 'caption', '이어서 볼 업무를 선택하면 상세를 확인할 수 있습니다.'));
-    for (const label of ['선택', '제공된 후속 내용']) {const cell = element(doc, 'th', label); cell.scope = 'col'; header.append(cell);}
-    head.append(header);
+    target.className = 'jh-handoff-table'; target.hidden = state.view === 'review';
+    const options = element(doc, 'div', undefined, 'jh-action-options');
     state.model.actions.forEach((action, index) => {
-      const row = element(doc, 'tr'), label = element(doc, 'th'), detail = element(doc, 'td'); row.dataset.actionId = action.id; label.scope = 'row';
-      const button = element(doc, 'button', `${index + 1}. ${action.label}`); button.type = 'button'; button.dataset.actionId = action.id;
+      const label = state.model.domain === 'pickle' && action.id === 'review-original' ? '원보고서 다시 검토' : action.label;
+      const button = element(doc, 'button', `${index + 1}. ${label}`); button.type = 'button'; button.dataset.actionId = action.id;
+      button.setAttribute('aria-label', action.label);
       button.setAttribute('aria-pressed', String(action.id === state.selectedActionId));
       button.disabled = state.recheckRequired || [...PENDING, 'unknown'].includes(state.delivery);
-      button.addEventListener('click', () => choose(action.id)); label.append(button);
-      detail.append(element(doc, 'p', action.detail), fields(doc, action.fields)); row.append(label, detail); body.append(row);
+      button.addEventListener('click', () => choose(action.id)); options.append(button);
     });
-    table.append(head, body); target.replaceChildren(table);
+    target.replaceChildren(element(doc, 'h2', '이어서 볼 업무'), options);
     if (!state.model.actions.length) target.append(element(doc, 'p', '현재 자료에서 제공된 후속 선택이 없습니다.'));
   };
   const renderDetail = (state, target) => {
-    target.className = 'jh-handoff-detail'; target.dataset.actionId = state.selectedActionId || ''; target.hidden = state.view === 'review';
     const action = state.dataModel.selected;
-    if (!action) {target.replaceChildren(element(doc, 'p', '아직 선택한 후속 업무가 없습니다.')); return;}
+    target.className = 'jh-handoff-detail'; target.dataset.actionId = state.selectedActionId || ''; target.hidden = state.view === 'review' || !action;
+    if (!action) {target.replaceChildren(); return;}
     const button = element(doc, 'button', '선택 내용 검토'); button.type = 'button'; button.dataset.action = 'review';
     button.addEventListener('click', review); button.disabled = state.recheckRequired || PENDING.includes(state.delivery);
     target.replaceChildren(element(doc, 'h2', action.label), element(doc, 'p', action.detail), fields(doc, action.fields), button);
@@ -392,6 +448,7 @@ export function mountHandoffApp(win, doc, root) {
     confirm.disabled = state.recheckRequired || !bridge.canSendUserMessage() || LOCKED.includes(state.delivery);
     actions.append(back, cancelButton, confirm);
     target.append(element(doc, 'h2', '선택 내용 검토'), element(doc, 'p', state.dataModel.selected.label),
+      element(doc, 'p', state.dataModel.selected.detail), fields(doc, state.dataModel.selected.fields),
       element(doc, 'p', message, 'jh-message-preview'), actions);
     const status = state.delivery === 'idle' && !bridge.canSendUserMessage() ? 'unsupported' : state.delivery;
     if (state.recheckRequired) target.append(element(doc, 'p', recheckText, 'jh-notice'));
@@ -435,7 +492,7 @@ export function mountHandoffApp(win, doc, root) {
     attach(); if (updateBindings && state.surface && renderedSurfaceId === state.surface.surfaceId) updateBindings(state); else draw(state);
     recovery.textContent = saved ? '' : '이 화면을 다시 열면 선택과 앞선 대화 전달 여부를 확인해 주세요.';
     live.textContent = state.recheckRequired ? recheckText : state.delivery !== 'idle' ? deliveryText(state.delivery) :
-      state.dataModel.selected ? `${state.dataModel.selected.label} 선택됨.` : '이어서 볼 업무를 선택해 주세요.';
+      state.dataModel.selected ? `${state.dataModel.selected.label} 선택됨.` : '';
     root.dataset.view = state.view; root.dataset.delivery = state.delivery; root.dataset.recheckRequired = String(state.recheckRequired);
     root.dataset.sourceRevision = state.model.sourceRevision; bridge.notifySize(root.scrollHeight);
   };
