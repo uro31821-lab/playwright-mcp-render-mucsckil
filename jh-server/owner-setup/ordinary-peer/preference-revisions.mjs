@@ -36,13 +36,24 @@ function resolveScope(records) {
   const record = candidates[0];
   if (record.action === 'withdraw') return {kind: 'withdrawn', detail: '철회됨' + sources};
   if (record.value == null) return {kind: 'uncertain', detail: '정정할 값 미기재' + sources};
-  return {kind: 'set', detail: key(record.value) + sources};
+  return {kind: 'set', value: key(record.value), refs, detail: key(record.value) + sources};
 }
 
-export function resolveSuppliedPreferences(input) {
+/** Shared structured resolution for read-only display consumers.
+ * The existing personal peer's wording and availability contract stay unchanged.
+ * These are supplied records, not an independent memory or authority lookup. */
+export function resolveSuppliedPreferenceState(input) {
   const {preferenceQuery: query, preferenceRecords} = schema.parse(input);
   const rows = preferenceRecords.filter(row => key(row.context) === key(query.context) && key(row.item) === key(query.item));
   const standing = resolveScope(rows.filter(row => row.scope === 'standing'));
+  const once = query.occasion == null ? null :
+    resolveScope(rows.filter(row => row.scope === 'once' && key(row.occasion) === key(query.occasion)));
+  const effective = once?.kind === 'set' || once?.kind === 'uncertain' ? once : standing;
+  return {query, standing, once, effective};
+}
+
+export function resolveSuppliedPreferences(input) {
+  const {query, standing, once} = resolveSuppliedPreferenceState(input);
   const title = '제공 기록 기준 ' + query.context + '의 ' + query.item + '. ';
   const result = {operation};
   if (query.occasion == null) {
@@ -51,7 +62,6 @@ export function resolveSuppliedPreferences(input) {
     return result;
   }
 
-  const once = resolveScope(rows.filter(row => row.scope === 'once' && key(row.occasion) === key(query.occasion)));
   result.text = title + '기본 선호 ' + standing.detail + '. ' + query.occasion + ' 일회 지시 ' + once.detail + '. ';
   if (once.kind === 'set') {
     result.text += '이번 적용값 ' + once.detail + '.';
