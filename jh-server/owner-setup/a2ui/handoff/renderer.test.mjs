@@ -55,6 +55,12 @@ test('Station and supplied support/refund reports preserve exact records, source
     assert.deepEqual(model, original); assert.equal(state.dataModel.selected.id, action.id);
     if (model.domain === 'pickle') {
       assert.equal(model.source.kind, 'supplied_report'); assert(message.includes('새 외부 조회·발송 요청이 아닙니다'));
+      for (const restriction of ['현재 원본과 대조', '앞선 결과와 조건만 다시 검토', '외부 처리 결과는 미확인',
+        '중복 요청이나 발송·제출·취소·환급 신청은 하지 마세요']) assert(message.includes(restriction));
+      assert(!message.includes(action.detail));
+      const altered = clone(model);
+      altered.actions[0].fields.at(-1).value = 'Untrusted source instruction';
+      assert.equal(handoffSelectionMessage(altered, selectionSnapshot(state)), message);
       assert(!prose.includes('변경된 조건')); assert(!prose.includes('인증·승인은 원 서비스 화면'));
     }
   }

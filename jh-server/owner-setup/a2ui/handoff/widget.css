@@ -54,6 +54,16 @@ dt { font-weight:650; } dd { margin:0; min-width:0; }
 .jh-handoff-sources ul { margin:6px 0; padding-left:1.2rem; }
 .jh-live:not(:empty) { margin-top:12px; }
 .jh-safety-notes { margin:8px 0 12px; padding-left:1.2rem; }
+.jh-review-details[open] p { margin-bottom:10px; }
+@media (max-width:599px) {
+  /* Include the text fallback, which has no catalog Column. */
+  [data-view="review"] .jh-handoff-content { display:flex; flex-direction:column; gap:14px; }
+  [data-view="review"] .jh-handoff-content, [data-view="review"] .jh-column { reading-flow:flex-visual; }
+  .jh-handoff-review { order:-1; padding-top:0; border-top:0; gap:8px; }
+  .jh-message-preview { padding:8px 0; }
+  .jh-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .jh-actions [data-action="confirm"] { grid-column:1/-1; font-weight:700; }
+}
 @media (max-width:480px) {
   .jh-record-summary tr[data-stack="true"] { display:grid; grid-template-columns:1fr; }
   .jh-record-summary tr[data-stack="true"] > th, .jh-record-summary tr[data-stack="true"] > td { display:block; width:100%; }

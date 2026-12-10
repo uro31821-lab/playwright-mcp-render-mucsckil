@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.2';
+export const RENDERER_VERSION = '0.1.3';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
@@ -357,10 +357,10 @@ const deliveryText = status => ({idle: '', context_pending: '선택 내용을 �
 
 export function mountHandoffApp(win, doc, root) {
   let disposed = false, noDataTimer = null, updateBindings = null, renderedSurfaceId = null, controller;
-  const content = element(doc, 'div'), live = element(doc, 'p', '', 'jh-live'), recovery = element(doc, 'p', '', 'jh-caption');
+  const content = element(doc, 'div', undefined, 'jh-handoff-content'), live = element(doc, 'p', '', 'jh-live'), recovery = element(doc, 'p', '', 'jh-caption');
   live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const attach = () => {if (!root.contains(content)) root.replaceChildren(content, live, recovery);};
-  const focus = selector => content.querySelector(selector)?.focus({preventScroll: true});
+  const focus = selector => content.querySelector(selector)?.focus();
   const renderSources = (sources, target) => {
     target.className = 'jh-handoff-sources'; const list = element(doc, 'ul');
     for (const source of sources) {
@@ -381,7 +381,8 @@ export function mountHandoffApp(win, doc, root) {
       .find(button => button.dataset.actionId === focused)?.focus({preventScroll: true});}
     catch {live.textContent = '원자료와 앞선 전달 상태를 확인할 때까지 현재 선택을 유지합니다.';}
   };
-  const review = () => {try {controller.review(); focus('[data-action="confirm"]');} catch {live.textContent = '먼저 원자료와 선택을 확인해 주세요.';}};
+  // An Enter repeat after opening review must not activate the send button.
+  const review = () => {try {controller.review(); focus('.jh-review-title');} catch {live.textContent = '먼저 원자료와 선택을 확인해 주세요.';}};
   const backToChoice = () => {controller.back(); focus('[data-action="review"]');};
   const cancel = () => {
     const id = controller.getState().selectedActionId;
@@ -496,12 +497,16 @@ export function mountHandoffApp(win, doc, root) {
     cancelButton.disabled = state.recheckRequired || LOCKED.includes(state.delivery);
     confirm.disabled = state.recheckRequired || !bridge.canSendUserMessage() || LOCKED.includes(state.delivery);
     actions.append(back, cancelButton, confirm);
-    target.append(element(doc, 'h2', '선택 내용 검토'), element(doc, 'p', state.dataModel.selected.label),
-      element(doc, 'p', state.dataModel.selected.detail), fields(doc, state.dataModel.selected.fields),
-      element(doc, 'p', message, 'jh-message-preview'), actions);
+    const title = element(doc, 'h2', '대화로 보낼 내용', 'jh-review-title');
+    title.tabIndex = -1;
+    const details = element(doc, 'details', undefined, 'jh-review-details');
+    details.append(element(doc, 'summary', '선택 내용과 근거 보기'), element(doc, 'p', state.dataModel.selected.detail),
+      fields(doc, state.dataModel.selected.fields));
+    target.append(title, element(doc, 'p', message, 'jh-message-preview'));
     const status = state.delivery === 'idle' && !bridge.canSendUserMessage() ? 'unsupported' : state.delivery;
     if (state.recheckRequired) target.append(element(doc, 'p', recheckText, 'jh-notice'));
     else if (status !== 'idle') target.append(element(doc, 'p', deliveryText(status), 'jh-notice jh-delivery-status'));
+    target.append(actions, details);
   };
   const fallback = (state, reason) => {
     updateBindings = null; content.replaceChildren();

@@ -39,8 +39,7 @@ async function selected(page, item) {
   assert.equal(await widget(page).locator('button[aria-pressed="true"]').count(), 1);
   assert.equal(await widget(page).locator('.jh-handoff-detail').getAttribute('data-action-id'), item.id);
 }
-async function actionDetails(page, item) {
-  const detail = widget(page).locator('.jh-handoff-detail');
+async function actionDetails(page, item, detail = widget(page).locator('.jh-handoff-detail')) {
   const observed = await detail.evaluate(node => ({text: node.textContent,
     fields: [...node.querySelectorAll('.jh-field-list dt')].map(term => ({label: term.textContent, value: term.nextElementSibling.textContent}))}));
   assert(observed.text.includes(item.detail), 'Selected action retains its original explanation');
@@ -63,8 +62,10 @@ async function choose(page, item, keyboard = false) {
   await actionDetails(page, item);
   return {...timing, clock: 'iframe performance.now', operation: 'DOM selection and immediate detail observation'};
 }
-async function review(page, data, item, touch = false) {
-  if (touch) await action(page, 'review').tap(); else await action(page, 'review').click();
+async function review(page, data, item, activation = 'click') {
+  if (activation === 'keyboard') await action(page, 'review').press('Enter');
+  else if (activation === 'touch') await action(page, 'review').tap();
+  else await action(page, 'review').click();
   await widget(page).locator('.jh-handoff-review').waitFor({state: 'visible'});
   const preview = await widget(page).locator('.jh-message-preview').innerText();
   assert(preview.includes(item.label)); assert(preview.includes(data.model.subject.label));
@@ -262,6 +263,10 @@ async function sourceAction(page, source, transport = 'mcp') {
 }
 function checkMessage(entry, data, item, preview) {
   assert.equal(entry.params.role, 'user'); assert.deepEqual(entry.params.content, [{type: 'text', text: preview}]);
+  if (data.model.domain === 'pickle') {
+    for (const detail of [item.detail, ...item.fields.flatMap(field => [field.label, field.value])])
+      if (detail) assert(!preview.includes(detail), 'Report details must stay in the disclosure');
+  }
   const context = entry.contextAtSend?.structuredContent?.jhHandoffSelection;
   assert(context, 'A complete handoff context must be acknowledged before ui/message');
   assert.deepEqual(Object.keys(context).sort(), ['confirmedSelection', 'selectedActionId', 'sourceRevision', 'taskId']);
@@ -290,6 +295,54 @@ async function unselected(page) {
   assert.equal(await widget(page).locator('.jh-handoff-detail').isHidden(), true);
   const state = (await snapshot(page)).widgetState;
   assert.equal(state.selectedActionId, null); assert.equal(state.handoff, null);
+}
+async function browseSummary(page) {
+  for (const selector of ['.jh-handoff-snapshot', '.jh-handoff-records', '.jh-handoff-table'])
+    assert.equal(await widget(page).locator(selector).isVisible(), true, selector + ' missing after review');
+}
+async function mobileReview(page, item) {
+  const geometry = await widget(page).locator('.jh-handoff-review').evaluate(panel => {
+    const title = panel.querySelector('.jh-review-title'), message = panel.querySelector('.jh-message-preview');
+    if (!title || !message) throw Error('Review heading and message preview must both be present');
+    const bounds = node => {
+      const {top, bottom, left, right, height, width} = node.getBoundingClientRect();
+      return {top: top + scrollY, bottom: bottom + scrollY, left, right, height, width,
+        visible: node.checkVisibility({visibilityProperty: true, opacityProperty: true}),
+        clipped: node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1};
+    };
+    return {focusOnHeading: title === document.activeElement && title.tabIndex === -1,
+      width: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+      heading: bounds(title), preview: bounds(message),
+      controls: [...panel.querySelectorAll('button[data-action]')].map(node => ({action: node.dataset.action, ...bounds(node)}))};
+  });
+  assert(geometry.focusOnHeading, 'Review must focus its heading before explicit navigation to confirm');
+  assert.equal(geometry.width, page.viewportSize().width); assert.equal(geometry.scrollWidth, geometry.width);
+  assert.deepEqual(geometry.controls.map(b => b.action).sort(), ['back', 'cancel', 'confirm']);
+  assert(geometry.heading.bottom <= geometry.preview.top);
+  for (const box of [geometry.heading, geometry.preview, ...geometry.controls]) {
+    assert(box.visible && !box.clipped && box.height > 0 && box.width > 0);
+    assert(box.left >= 0 && box.right <= geometry.width && box.top >= 0 && box.bottom <= 740, JSON.stringify(box));
+    if (box.action) assert(box.top >= geometry.preview.bottom && box.width >= 48 && box.height >= 48);
+  }
+  await page.keyboard.press('Enter');
+  assert.equal(await root(page).getAttribute('data-view'), 'review');
+  assert.equal(await root(page).getAttribute('data-delivery'), 'idle');
+  const tabOrder = [];
+  for (const expected of ['back', 'cancel', 'confirm']) {
+    await page.keyboard.press('Tab');
+    const focused = await root(page).evaluate(node => node.ownerDocument.activeElement?.dataset.action);
+    assert.equal(focused, expected); tabOrder.push(focused);
+  }
+  const details = widget(page).locator('.jh-review-details');
+  assert.equal(await details.getAttribute('open'), null);
+  await expanded(details, async () => {
+    const explanation = details.locator(':scope > p');
+    assert(await explanation.isVisible()); assert.equal(await explanation.textContent(), item.detail);
+    await actionDetails(page, item, details);
+  });
+  const host = await snapshot(page);
+  assert.equal(host.pending, 0); assert.equal(host.contexts.length, 0); assert.equal(host.userMessages.length, 0);
+  return {...geometry, enterDidNotSend: true, tabOrder, originalDisclosureVerified: true};
 }
 async function reopenByTouch(page) {
   const before = await snapshot(page);
@@ -359,12 +412,14 @@ const cases = [
   {id: 'handoff-mobile-touch-roundtrip', width: 360, touch: true,
     parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1'}, run: async page => {
       const data = await payload(page), item = data.model.actions[0];
-      await buttonFor(page, item).tap(); await selected(page, item); await review(page, data, item, true);
-      await action(page, 'back').tap(); await selected(page, item);
-      await review(page, data, item, true); await action(page, 'cancel').tap(); await unselected(page);
-      await reopenByTouch(page); await unselected(page);
+      await buttonFor(page, item).tap(); await selected(page, item); await review(page, data, item, 'touch');
+      const touchReview = await mobileReview(page, item);
+      await action(page, 'back').tap(); await selected(page, item); await browseSummary(page);
+      await review(page, data, item, 'keyboard'); const keyboardReview = await mobileReview(page, item);
+      await action(page, 'cancel').tap(); await unselected(page); await browseSummary(page);
+      await reopenByTouch(page); await unselected(page); await browseSummary(page);
       const local = await snapshot(page); assert.equal(local.contexts.length, 0); assert.equal(local.userMessages.length, 0);
-      await buttonFor(page, item).tap(); const preview = await review(page, data, item, true);
+      await buttonFor(page, item).tap(); const preview = await review(page, data, item, 'touch');
       await action(page, 'confirm').tap();
       const sent = await poll(() => snapshot(page), host => host.widgetState?.delivery === 'accepted', 'Expected one explicit handoff');
       assert.equal(sent.contexts.length, 1); assert.equal(sent.userMessages.length, 1);
@@ -376,7 +431,7 @@ const cases = [
       // local review is already visible. A late lock must prevent a repeat.
       await page.evaluate(() => Object.defineProperty(window.__jhHarness, 'widgetState', {value: null}));
       await reopenByTouch(page); await unselected(page);
-      await buttonFor(page, item).tap(); await review(page, data, item, true);
+      await buttonFor(page, item).tap(); await review(page, data, item, 'touch');
       await root(page).evaluate((node, widgetState) => window.dispatchEvent(new CustomEvent('openai:set_globals',
         {detail: {globals: {widgetState}}})), sent.widgetState);
       assert.equal(await root(page).getAttribute('data-delivery'), 'accepted');
@@ -384,14 +439,15 @@ const cases = [
       await action(page, 'confirm').evaluate(button => button.click());
       const end = await snapshot(page); checkpointOnly(end);
       assert.equal(end.contexts.length, 1); assert.equal(end.userMessages.length, 1);
-      return {touch: true, backKeepsDraft: true, cancelClearsOnReopen: true, capturedSelectionResolved: true,
+      return {touch: true, touchReview, keyboardReview, backKeepsDraft: true, cancelClearsOnReopen: true, capturedSelectionResolved: true,
         changedSourceRejected: true, otherTaskRejected: true, otherChatRejected: true,
         acceptedAndLateRecoveryNoReplay: true, expectedUserMessageRequests: 1};
     }},
   {id: 'handoff-mobile-host-cancel-before-ack', width: 390, touch: true,
     parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1', delay: '1000'}, run: async page => {
       const data = await payload(page), item = data.model.actions[0];
-      await buttonFor(page, item).tap(); await review(page, data, item, true);
+      await buttonFor(page, item).tap(); await review(page, data, item, 'touch');
+      const touchReview = await mobileReview(page, item);
       await page.evaluate(() => {
         const frame = document.querySelector('#revenue-widget').contentWindow;
         window.addEventListener('message', function cancel(event) {
@@ -410,7 +466,7 @@ const cases = [
       assert.equal(await buttonFor(page, item).isDisabled(), true);
       const end = await snapshot(page); checkpointOnly(end);
       assert.equal(end.userMessages.length, 0);
-      return {touch: true, hostCancellationBlocksLateAck: true, recheckRequiredOnReopen: true, expectedUserMessageRequests: 0};
+      return {touch: true, touchReview, hostCancellationBlocksLateAck: true, recheckRequiredOnReopen: true, expectedUserMessageRequests: 0};
     }},
   {id: 'handoff-pickle-refund-and-support', width: 1280, parameters: {domain: 'pickle', producer: 'refund_trace', widgetState: '1'}, run: async page => {
     let data = await payload(page), item = data.model.actions[0]; const desktop = await layout(page, data), refundRecords = await records(page, data);

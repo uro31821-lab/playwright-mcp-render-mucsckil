@@ -3,7 +3,7 @@
 This is the source pilot for integrated plan edition 25, §12.8 step 6. The
 default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
 `jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
-`ui://jh-a2ui/handoff-v0.1.2.html` to the existing authenticated owner runtime.
+`ui://jh-a2ui/handoff-v0.1.3.html` to the existing authenticated owner runtime.
 Source availability is separate from deployment, flag activation, actual
 ChatGPT/phone acceptance and formal adoption.
 
@@ -89,13 +89,13 @@ links and numbered choices remain available as text if the widget or handoff
 API is unsupported. A local message delivery never says that a merchant
 transaction query has started.
 
-The local catalog and adapter remain version 0.1.0. The renderer is 0.1.2. Emitted messages use A2UI
+The local catalog and adapter remain version 0.1.0. The renderer is 0.1.3. Emitted messages use A2UI
 1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
 Strict SDK-compatible root objects cover success and structured error results;
 full success validation additionally matches the model to its exact surface.
 Validating emitted messages is not a claim of full A2UI conformance.
 
-### Mobile summary and handoff, renderer 0.1.2
+### Mobile summary and handoff, renderer 0.1.3
 
 The phone layout presents a short two-column result summary before original
 details. Refund states and exact remaining amounts are visible together;
@@ -109,6 +109,14 @@ limitations and omitted-record notices remain visible.
 and closes review. Neither sends a message or cancels the underlying task.
 The preview shows the exact outgoing handoff. Supplied report fields stay
 in the review panel and are excluded from the outgoing instructions.
+
+Below 600 CSS pixels, opening review puts **대화로 보낼 내용** and the
+full message above the original summary. The heading takes focus so a
+second Enter cannot send the message. Tab reaches **뒤로**, **선택 취소**
+and **이 업무로 이어가기** in that order. **선택 내용과 근거 보기** retains
+the original explanation and fields. The shorter Pickle message limits
+the handoff to a same-task review of the original report. Station keeps
+its existing wording. Browse mode and the two-column summary are unchanged.
 
 A host cancellation while awaiting the model-context acknowledgement
 invalidates that confirmation. No delayed acknowledgement can then send
@@ -128,8 +136,8 @@ Ordinary responses use the existing assistant prose and concise chat tables.
 The widget is used when expandable source records or workflow selection help.
 This is a phone layout at 360/390 pixels, not a desktop table scaled down.
 
-Both v0.1.0 and v0.1.1 resource URIs return current HTML on a fresh read.
-New descriptors point to v0.1.2 for a new cache key. Already-open or cached
+The v0.1.0, v0.1.1 and v0.1.2 resource URIs return current HTML on a fresh read.
+New descriptors point to v0.1.3 for a new cache key. Already-open or cached
 widgets may retain earlier code. Verify live host rendering separately.
 
 ## Verification boundaries
