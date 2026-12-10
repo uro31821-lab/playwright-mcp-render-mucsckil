@@ -2,7 +2,8 @@
 import {readFileSync} from 'node:fs';
 import {ownerSessionBinding} from '../bridge.mjs';
 import {buildHandoffModel,handoffContextBinding,resolveHandoffSelection,assertHandoffJson} from './model.mjs';
-import {createHandoffRequestSchema,createHandoffSelectionSchema} from './request-schema.mjs';
+import {createHandoffRequestSchema,createHandoffSelectionSchema,createStationProgressSnapshotSchema} from './request-schema.mjs';
+import {makeStationProgressSnapshot,stationProgressText} from './progress-readback.mjs';
 import {handoffText} from './presentation.mjs';
 import {buildHandoffSurface} from './surface.mjs';
 import {createHandoffOutputContract,createHandoffResolveOutputContract} from './output-schema.mjs';
@@ -83,14 +84,18 @@ export function createHandoffToolHandler({session,service,validateReady,now}={})
     const owner=ownerFor(session,extra);if(owner.failure)return owner.failure;
     try{
       assertHandoffJson(args);
-      if(Object.keys(args).length!==1||!Object.hasOwn(args,'request'))return failure('invalid_handoff_request','같은 업무의 원 기록을 확인해 주세요.');
+      if(!Object.hasOwn(args,'request')||Object.keys(args).some(k=>!['request','previousProgress'].includes(k)))return failure('invalid_handoff_request','같은 업무의 원 기록을 확인해 주세요.');
       const model=await buildHandoffModel(args.request,optionsFor(owner,service,extra,now));
+      const progressSnapshot=model.domain==='station'?makeStationProgressSnapshot(model,owner.digest):undefined;
+      const text=progressSnapshot?stationProgressText(model,progressSnapshot,args.previousProgress,owner.digest):
+        handoffText(model)+(args.previousProgress===undefined?'':'\n\nStation 진행 비교는 같은 Station 업무에만 적용합니다.');
       const structuredContent={status:'ready',model,a2ui:[buildHandoffSurface(model)],
+        ...(progressSnapshot?{progressSnapshot}:{}),
         contextBinding:handoffContextBinding(owner.digest,model),...flags,
         provenance:{renderer:'jh-a2ui-handoff-renderer@'+RENDERER_VERSION,adapter:'jh-a2ui-handoff-adapter@'+ADAPTER_VERSION,
           protocol:'A2UI 1.0',sourceRevision:model.sourceRevision}};
       if(validateReady)validateReady(structuredContent);
-      return {content:[{type:'text',text:handoffText(model)}],structuredContent,_meta:{'openai/widgetAccessible':false}};
+      return {content:[{type:'text',text}],structuredContent,_meta:{'openai/widgetAccessible':false}};
     }catch(e){return failure(errorCode(e),'같은 업무의 원 기록·조건·결과를 확인할 수 없습니다. 기존 결과를 확인한 뒤 이어가세요.');}
   };
 }
@@ -133,7 +138,8 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
   register(TOOL_NAME,{title:'Station·피클뮤즈 원 업무 이어가기',
     description:'현재 대화에 속한 기존 Station 작업 또는 피클뮤즈 원보고서를 연결합니다. '+
       '일반 설명과 결과 요약은 대화의 짧은 글·표를 우선하고, 원기록 펼침이나 업무 선택이 필요할 때 이 화면을 사용합니다. '+
-      'Station은 원 jobId와 선택적인 원 channelId만 받아 기존 checkout status·phone status·health를 읽습니다. '+
+      'Station 원자료는 원 jobId와 선택적인 원 channelId로 기존 checkout status·phone status·health를 읽습니다. 같은 대화의 직전 결과에 반환된 progressSnapshot 전체가 있으면 이전 진행 기록 비교용 previousProgress에 전달합니다. 비교는 현재 원 기록을 다시 읽은 뒤에만 합니다. '+
+      '연결 준비 복구는 실제 휴대폰 복귀·거래 성공이 아닙니다. 바뀐 조건과 새로운 번호 선택을 확인하며 이전 비교 자료를 승인이나 실행에 쓰지 않습니다. '+
       '준비 완료, 사용자 인증·직접 결제 창, 전달 접수와 실제 주문·결제 성공은 구분합니다. 기존 상태 읽기의 만료 정리는 유지됩니다. '+
       '피클뮤즈는 기존 supportFollow 또는 refundTrace의 출력 그대로와 원 출처·업무 정보를 받습니다. supplied_report는 현재 외부 상태 재검증이 아닙니다. '+
       '글은 해당 비서와 해골깃발, 선택과 바탕은 무채색이며 이미지 생성은 없습니다. 원문을 새 업무 번호로 바꾸거나 계산·초안 발송을 하지 않습니다. '+
@@ -141,7 +147,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
       '현재 원 기록을 다시 읽고 jh_a2ui_handoff_resolve로 선택을 대조한 후 기존 담당 절차에서 처리합니다. '+
       '미확인·중복 가능성은 기존 결과 확인부터, 변경 금액·옵션은 새 검토부터 진행합니다. '+
       '인증·PIN·OTP·카드 정보를 이 도구에 넣지 않습니다. 기존 사용자 인증·직접 결제·승인 경로를 유지합니다.',
-    inputSchema:z.object({request}).strict(),outputSchema:output.schema,annotations,
+    inputSchema:z.object({request,previousProgress:createStationProgressSnapshotSchema(z).optional()}).strict(),outputSchema:output.schema,annotations,
     _meta:{ui:{resourceUri:RESOURCE_URI,visibility:['model']},'openai/outputTemplate':RESOURCE_URI,'openai/widgetAccessible':false}
   },createHandoffToolHandler({session,service,validateReady:output.validateReady}));
   register(RESOLVE_TOOL_NAME,{title:'원 업무와 이어가기 선택 대조',
