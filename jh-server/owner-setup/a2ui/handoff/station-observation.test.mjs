@@ -1,0 +1,225 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, chmodSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {projectStationHandoff} from './station-observation.mjs';
+import {createStationBridge} from '../../station-web/bridge.mjs';
+import {openStationQueue} from '../../station-web/queue.mjs';
+import * as contract from '../../station-checkout/contract.mjs';
+
+const NOW = Date.parse('2026-12-10T08:00:00.000Z');
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const channelId = 'c'.repeat(64);
+const worker = {workerId: id(100), hostname: 'SYNTHETIC-STATION', adapter: contract.ADAPTER};
+const metadata = {'openai/session': 'synthetic-chat', 'openai/subject': 'synthetic-subject'};
+const session = () => ({synthetic: true});
+const request = {domain: 'station', jobId: id(1)};
+const clone = value => structuredClone(value);
+
+function job(n = 1, overrides = {}) {
+  return {status: 'completed', jobId: id(n), taskDigest: String(n).padStart(64, '0'), worker: {...worker},
+    result: {sessionId: id(50), actionId: id(200 + n), state: 'ready_for_payment', revision: n,
+      merchantId: 'synthetic-shop', url: 'https://example.invalid/checkout', title: '합성 주문 준비 기록', controls: [],
+      reason: 'checkout_payment_ready', summary: {merchant: '합성 판매처', purpose: '합성 상품', amount: 230000,
+        currency: 'KRW', selectedOptions: ['수량 1', '선택 색상 검정']},
+      finalControl: {label: '결제하기', observed: true, automatable: false},
+      execution: {...worker, startedAt: NOW - 10000 + n, finishedAt: NOW - 9000 + n}}, ...overrides};
+}
+function health() {
+  return {status: 'ready', worker: {...worker}, lastSeenAt: NOW - 100,
+    phoneControl: {status: 'ready', observedAt: NOW - 100, worker: {...worker}},
+    checkoutProfiles: {status: 'configured', observedAt: NOW - 100,
+      profiles: [{merchantId: 'synthetic-shop', reviewRevision: 'synthetic-profile-v1', entryCount: 1, profileDigest: 'f'.repeat(64)}]}};
+}
+function ports(jobs = [job()], {phone, receiver = health()} = {}) {
+  const calls = [];
+  const service = {checkout: {
+    status(args, suppliedSession, suppliedMeta) {
+      assert.equal(suppliedSession, session); assert.equal(suppliedMeta, metadata);
+      calls.push(['status', clone(args)]);
+      return clone(jobs.find(value => value.jobId === args.jobId) ?? {status: 'job_unavailable'});
+    },
+    health(args, suppliedSession, suppliedMeta) {
+      assert.equal(suppliedSession, session); assert.equal(suppliedMeta, metadata);
+      calls.push(['health', clone(args)]); return clone(receiver);
+    },
+    phone(args, suppliedSession, suppliedMeta) {
+      assert.equal(suppliedSession, session); assert.equal(suppliedMeta, metadata);
+      assert.deepEqual(args, {operation: 'status', channelId});
+      calls.push(['phone', clone(args)]); return clone(phone);
+    },
+    submit() {assert.fail('No Station action may be submitted by the projection');}
+  }};
+  return {service, calls, project(input = request, at = NOW) {return projectStationHandoff(input, {service, session, metadata, now: at});}};
+}
+
+test('projects exact original KRW/options and only prepares existing human-surface or record actions', async () => {
+  const raw = job(), before = clone(raw), f = ports([raw]);
+  const out = await f.project();
+  assert.deepEqual(raw, before);
+  assert.equal(out.source.kind, 'station_records');
+  assert.equal(out.source.recordedAt, new Date(raw.result.execution.finishedAt).toISOString());
+  assert.equal(out.source.observedAt, new Date(NOW).toISOString());
+  assert.ok(out.records[0].fields.some(value => value.value === '230,000원 (KRW)'));
+  assert.ok(out.records[0].fields.some(value => value.value === '선택 색상 검정'));
+  assert.deepEqual(out.records[0].sources, [{ref: raw.result.url, label: raw.result.title}]);
+  assert.deepEqual(out.actions.map(value => value.resolution), [
+    {kind: 'station_status', tool: 'jh_station_checkout_status', arguments: {jobId: id(1)}},
+    {kind: 'station_phone', tool: 'jh_station_phone', arguments: {operation: 'open', jobId: id(1)}}
+  ]);
+  assert.equal(out.safety.currentExternalResultVerified, false);
+  assert.equal(out.safety.automaticReplayAllowed, false);
+  assert.equal(out.records[0].state, 'waiting_user');
+  assert.deepEqual(f.calls.map(value => value[0]), ['status', 'health']);
+  assert.equal(JSON.stringify({source: out.source, subject: out.subject, records: out.records}).includes(id(1)), false);
+  assert.equal(Object.hasOwn(out, 'writesState'), false);
+});
+
+test('follows the original continuation, preserves both receipts, and binds an existing channel to that path', async () => {
+  const first = job(1, {phoneContinuationJobId: id(2)}), second = job(2);
+  const phone = {status: 'returned', channelId, jobId: id(2), jobStatus: 'completed', expiresAt: NOW + 10000};
+  const f = ports([first, second], {phone}), out = await f.project({...request, channelId});
+  assert.equal(out.records.length, 4);
+  assert.deepEqual(out.revisionInputs.jobs, [first, second]);
+  assert.equal(out.records[0].label, '원 작업 기록');
+  assert.equal(out.records[1].label, '후속 작업 기록 1');
+  assert.equal(out.records[2].statusLabel, '같은 작업으로 복귀');
+  assert.equal(out.actions.length, 1);
+  assert.equal(out.actions[0].resolution.arguments.jobId, id(2));
+  assert.deepEqual(f.calls.map(value => value[0]), ['status', 'status', 'phone', 'health']);
+});
+
+test('rejects foreign jobs, mismatched sessions/workers, cycles, overlong chains and unrelated channels', async () => {
+  const wrongIdPorts = ports();
+  wrongIdPorts.service.checkout.status = () => job(2);
+  await assert.rejects(wrongIdPorts.project(), {code: 'A2UI_HANDOFF_STATION_INVALID_SOURCE'});
+  for (const change of [value => {value.result.sessionId = id(51);}, value => {
+    value.worker.workerId = id(101); value.result.execution.workerId = id(101);
+  }, value => {value.result.merchantId = 'other-shop';}]) {
+    const next = job(2); change(next);
+    await assert.rejects(ports([job(1, {phoneContinuationJobId: id(2)}), next]).project(), {code: 'A2UI_HANDOFF_STATION_CONTINUATION_INVALID'});
+  }
+  await assert.rejects(ports([job(1, {phoneContinuationJobId: id(1)})]).project(), {code: 'A2UI_HANDOFF_STATION_CONTINUATION_INVALID'});
+  const chain = Array.from({length: 9}, (_, i) => job(i + 1, i < 8 ? {phoneContinuationJobId: id(i + 2)} : {}));
+  const long = ports(chain);
+  await assert.rejects(long.project(), {code: 'A2UI_HANDOFF_STATION_CONTINUATION_INVALID'});
+  assert.equal(long.calls.length, 8);
+  const phone = {status: 'returned', channelId, jobId: id(9), jobStatus: 'completed', expiresAt: NOW + 10000};
+  await assert.rejects(ports([job()], {phone}).project({...request, channelId}), {code: 'A2UI_HANDOFF_STATION_CHANNEL_MISMATCH'});
+});
+
+test('native response validation rejects forged authority, invalid amounts, execution identities and unsupported statuses', async () => {
+  const changes = [
+    raw => {raw.verifiedByHost = true;},
+    raw => {raw.status = 'paid';},
+    raw => {raw.result.summary.amount = '230000';},
+    raw => {raw.result.summary.amount = Number.MAX_SAFE_INTEGER + 1;},
+    raw => {raw.result.summary.currency = 'USD';},
+    raw => {raw.result.execution.workerId = id(101);},
+    raw => {raw.result.execution.finishedAt = NOW + 30001;},
+    raw => {raw.result.execution.approved = true;},
+    raw => {raw.result.state = 'paid';},
+    raw => {delete raw.result.execution;},
+    raw => {raw.status = 'failed';}
+  ];
+  for (const change of changes) {
+    const raw = job(); change(raw);
+    await assert.rejects(ports([raw]).project(), {code: 'A2UI_HANDOFF_STATION_INVALID_SOURCE'});
+  }
+  await assert.rejects(ports().project({...request, result: job().result}), {code: 'A2UI_HANDOFF_STATION_INVALID_REQUEST'});
+});
+
+test('changed terms, uncertain/expired/failed/closed records and unknown channels never acquire payment authority', async () => {
+  const changed = job(); changed.result.reason = 'checkout_review_changed';
+  const changedOut = await ports([changed]).project();
+  assert.equal(changedOut.safety.requiresNewReview, true);
+  assert.equal(changedOut.actions.length, 1);
+  assert.equal(changedOut.actions[0].intent, 'review_changed_terms');
+  assert.equal(changedOut.actions[0].resolution.kind, 'station_status');
+  const cases = [
+    ...['queued', 'claimed', 'failed', 'outcome_unknown', 'expired', 'cancelled'].map(status =>
+      ({status, jobId: id(1), taskDigest: '1'.repeat(64), worker: {...worker}})),
+    {status: 'result_expired', jobId: id(1), taskDigest: '1'.repeat(64), outcome: 'completed'}
+  ];
+  for (const raw of cases) {
+    const out = await ports([raw]).project();
+    assert.equal(out.safety.requiresResultInspection, true);
+    assert.equal(out.actions.length, 1);
+    assert.equal(out.actions[0].resolution.kind, 'station_status');
+  }
+  const closed = job();
+  closed.result = {sessionId: id(50), actionId: id(201), state: 'closed', revision: 2,
+    merchantId: 'synthetic-shop', url: '', title: '', controls: [], execution: closed.result.execution};
+  const closedOut = await ports([closed]).project();
+  assert.equal(closedOut.records[0].statusLabel, 'Station 작업창 닫힘');
+  assert.equal(closedOut.actions.length, 1);
+  for (const phone of [{status: 'unavailable', reason: 'phone_session_changed'},
+    {status: 'user_control', channelId, jobId: id(1), jobStatus: 'completed', expiresAt: NOW - 1}]) {
+    const out = await ports([job()], {phone}).project({...request, channelId});
+    assert.equal(out.actions.length, 1);
+    assert.equal(out.safety.requiresResultInspection, true);
+  }
+});
+
+test('revision conditions retain full options and profile binding but exclude read/heartbeat clocks', async () => {
+  const first = await ports().project();
+  const shifted = health(); shifted.lastSeenAt += 200; shifted.phoneControl.observedAt += 200; shifted.checkoutProfiles.observedAt += 200;
+  const second = await ports([job()], {receiver: shifted}).project(request, NOW + 1000);
+  assert.deepEqual(first.revisionInputs, second.revisionInputs);
+  for (const edit of [raw => {raw.result.summary.amount += 1;}, raw => {raw.result.summary.selectedOptions[0] = '수량 2';}]) {
+    const raw = job(); edit(raw);
+    assert.notDeepEqual((await ports([raw]).project()).revisionInputs, first.revisionInputs);
+  }
+  const changedProfile = health(); changedProfile.checkoutProfiles.profiles[0].profileDigest = 'e'.repeat(64);
+  assert.notDeepEqual((await ports([job()], {receiver: changedProfile}).project()).revisionInputs, first.revisionInputs);
+  const unavailable = health(); unavailable.phoneControl = {status: 'receiver_update_required'};
+  assert.equal((await ports([job()], {receiver: unavailable}).project()).actions.length, 1);
+  const many = job(); many.result.summary.amount = Number.MAX_SAFE_INTEGER;
+  many.result.summary.selectedOptions = Array.from({length: 30}, (_, i) => `원 선택 조건 ${i + 1}`);
+  const out = await ports([many]).project();
+  assert.equal(out.records[0].fields.length, 20);
+  assert.match(out.records[0].detail, /선택 조건 14개를 생략/);
+  assert.ok(out.records[0].fields.some(value => value.value === '9,007,199,254,740,991원 (KRW)'));
+  assert.deepEqual(out.revisionInputs.jobs[0].result.summary.selectedOptions, many.result.summary.selectedOptions);
+});
+
+test('real Station bridge and encrypted queue preserve owner/chat binding without a new job or external call', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'jh-a2ui-station-observation-'));
+  chmodSync(dir, 0o700);
+  const config = {stateDir: dir, accountDigest: 'a'.repeat(64), serverOrigin: 'https://station.example.invalid'};
+  const key = Buffer.alloc(32, 7), workerHash = 'b'.repeat(64);
+  let at = NOW - 1000;
+  const queue = openStationQueue(config, key, {clock: () => at, queueKind: 'checkout', protocol: contract});
+  t.after(() => {queue.close(); key.fill(0); rmSync(dir, {recursive: true, force: true});});
+  const claims = {owner: config.accountDigest, aud: config.serverOrigin, resource: config.serverOrigin + '/mcp',
+    client: 'synthetic-client', notebookGrant: 'synthetic-grant'};
+  const binding = JSON.stringify([JSON.stringify([claims.owner, claims.client, claims.resource, claims.notebookGrant]),
+    metadata['openai/session'], metadata['openai/subject']]);
+  const native = createStationBridge({config, queueFor: () => queue, protocol: contract,
+    workerPath: '/station/checkout/worker', enableVerification: false,
+    registration: () => ({workerHash, ...worker})});
+  queue.heartbeat(workerHash, worker);
+  const task = {kind: 'checkout', operation: 'open', sessionId: id(50), actionId: id(201),
+    merchantId: 'synthetic-shop', url: 'https://example.invalid/checkout',
+    profileBinding: {reviewRevision: 'synthetic-profile-v1', profileDigest: 'f'.repeat(64)}};
+  const queued = queue.enqueue(binding, 'synthetic-station-request-0001', task, workerHash, worker.hostname);
+  assert.equal(queued.status, 'queued');
+  const claim = queue.claim(workerHash, worker);
+  at += 10;
+  const result = {...job().result, execution: {...worker, startedAt: claim.claimedAt, finishedAt: at}};
+  assert.equal(queue.complete({jobId: claim.jobId, lease: claim.lease, taskDigest: claim.taskDigest,
+    outcome: 'completed', result}, workerHash, worker).status, 'completed');
+  const service = {checkout: native}, input = {domain: 'station', jobId: claim.jobId};
+  const out = await projectStationHandoff(input, {service, session: () => claims, metadata, now: NOW});
+  assert.equal(out.records[0].statusLabel, '결제 내용 확인 단계');
+  assert.equal(out.actions.length, 1); // No real phone receiver has been observed.
+  await assert.rejects(projectStationHandoff(input, {service, session: () => ({...claims, owner: 'd'.repeat(64)}), metadata, now: NOW}),
+    {code: 'A2UI_HANDOFF_STATION_AUTH_REQUIRED'});
+  await assert.rejects(projectStationHandoff(input, {service, session: () => claims, metadata: {}, now: NOW}),
+    {code: 'A2UI_HANDOFF_STATION_CHAT_REQUIRED'});
+  await assert.rejects(projectStationHandoff(input, {service, session: () => claims,
+    metadata: {...metadata, 'openai/session': 'other-synthetic-chat'}, now: NOW}), {code: 'A2UI_HANDOFF_STATION_SOURCE_UNAVAILABLE'});
+  assert.equal(queue.claim(workerHash, worker).status, 'idle');
+  assert.equal(queue.enqueue(binding, 'synthetic-station-request-0001', task, workerHash, worker.hostname).jobId, queued.jobId);
+});

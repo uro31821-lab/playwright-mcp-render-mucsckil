@@ -28,16 +28,17 @@ const ENVIRONMENT = {
   JH_PEER_PREPARATION_NOTICE_JSON: '{"event":"Synthetic A2UI event","pickup":"Synthetic A2UI counter"}'
 };
 
-// Retain the eight prior combinations; add device alone and all five pilots.
-for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled = false] of [
+// Retain all ten prior combinations; add handoff alone and all six pilots.
+for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled = false, handoffEnabled = false] of [
   [false, false, false, false], [true, false, false, false], [false, true, false, false],
   [true, true, false, false], [false, false, true, false], [true, true, true, false],
   [false, false, false, true], [true, true, true, true],
-  [false, false, false, false, true], [true, true, true, true, true]
+  [false, false, false, false, true], [true, true, true, true, true],
+  [false, false, false, false, false, true], [true, true, true, true, true, true]
 ]) {
   test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
     ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF') +
-    ', choices ' + (choicesEnabled ? 'ON' : 'OFF') + ', device ' + (deviceEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
+    ', choices ' + (choicesEnabled ? 'ON' : 'OFF') + ', device ' + (deviceEnabled ? 'ON' : 'OFF') + ', handoff ' + (handoffEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'jh-a2ui-runtime-'));
     try {
       const host = path.join(directory, 'jh-server');
@@ -72,7 +73,8 @@ for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled 
           ...(tropicalEnabled ? {JH_A2UI_TROPICAL_PILOT: '1'} : {}),
           ...(opsEnabled ? {JH_A2UI_OPS_PILOT: '1'} : {}),
           ...(choicesEnabled ? {JH_A2UI_CHOICES_PILOT: '1'} : {}),
-          ...(deviceEnabled ? {JH_A2UI_DEVICE_PILOT: '1'} : {})}
+          ...(deviceEnabled ? {JH_A2UI_DEVICE_PILOT: '1'} : {}),
+          ...(handoffEnabled ? {JH_A2UI_HANDOFF_PILOT: '1'} : {})}
       });
       assert.equal(run.status, 0, String(run.error || '') + '\n' + run.stderr + '\n' + run.stdout);
       const line = run.stdout.split('\n').find(value => value.startsWith(LABEL));
@@ -83,6 +85,7 @@ for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled 
       assert.equal(receipt.opsEnabled, opsEnabled);
       assert.equal(receipt.choicesEnabled, choicesEnabled);
       assert.equal(receipt.deviceEnabled, deviceEnabled);
+      assert.equal(receipt.handoffEnabled, handoffEnabled);
       assert.equal(receipt.generatedRuntime, true);
       assert.equal(receipt.noAuth, 401);
       assert.equal(receipt.wrongBearer, 401);
@@ -104,6 +107,8 @@ for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled 
       assert.equal(receipt.choicesOwnerResult, choicesEnabled);
       assert.equal(receipt.deviceCatalogues, deviceEnabled ? 2 : 0);
       assert.equal(receipt.deviceOwnerResult, deviceEnabled);
+      assert.equal(receipt.handoffCatalogues, handoffEnabled ? 2 : 0);
+      assert.equal(receipt.handoffOwnerResult, handoffEnabled);
       assert.equal(receipt.externalFetchAttempts, 0);
       assert.equal(receipt.phoneJobs, 0);
       assert.equal(receipt.production, false);
