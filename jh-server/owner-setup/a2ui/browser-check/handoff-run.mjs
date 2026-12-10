@@ -126,10 +126,19 @@ async function layout(page, data) {
     buttons: [...node.querySelectorAll('button')].map(button => {
       const bounds = button.getBoundingClientRect(); return {width: bounds.width, height: bounds.height,
         left: bounds.left, right: bounds.right, background: getComputedStyle(button).backgroundColor};
-    }).filter(button => button.height > 0)}));
+    }).filter(button => button.height > 0),
+    groupedPanels: [...node.querySelectorAll('.jh-handoff-snapshot,.jh-handoff-records,.jh-handoff-table,.jh-handoff-sources')]
+      .map(panel => ({className: panel.className, background: getComputedStyle(panel).backgroundColor,
+        borderRadius: parseFloat(getComputedStyle(panel).borderTopLeftRadius), padding: parseFloat(getComputedStyle(panel).paddingLeft)}))}));
   const neutral = value => {const channels = value.match(/[\d.]+/g)?.slice(0, 3).map(Number);
     return channels?.length === 3 && channels.every(channel => Math.abs(channel - channels[0]) < 0.5);};
   assert(measured.scrollWidth <= measured.width + 1); assert(neutral(measured.canvas));
+  assert(measured.groupedPanels.length >= 4, 'Semantic source, records, choices and evidence groups are separate');
+  for (const panel of measured.groupedPanels) {
+    assert(neutral(panel.background) && panel.background !== measured.canvas,
+      'Every related group uses a neutral, softly tinted panel rather than bare white');
+    assert(panel.borderRadius >= 8 && panel.padding >= 10, 'Groups have a visibly bounded, compact card surface');
+  }
   for (const button of measured.buttons) {assert(neutral(button.background)); assert(button.width >= 48 && button.height >= 48);
     assert(button.left >= -1 && button.right <= measured.width + 1);}
   const visible = await root(page).innerText();
@@ -227,7 +236,7 @@ async function mobileTypography(page, data, scale) {
         widths: [...row.cells].map(cell => cell.getBoundingClientRect().width)})), amounts,
       longLabelProbe: {text: '장기 환급 확인이 필요한 포인트 원결제 3', labelWidth, wordBreak, words, scope: 'synthetic DOM typography only'}};
   }, values);
-  assert(measured.fontSize >= 18 * scale - 0.1, 'Readability must not be achieved by shrinking the base text');
+  assert(measured.fontSize >= 15.9 * scale && measured.fontSize <= 16.1 * scale, 'User-requested 16px base typography must survive proportional accessibility enlargement');
   assert(measured.scrollWidth <= measured.width + 1, 'No document horizontal scroll');
   assert(measured.tableWidth <= measured.recordAreaWidth + 1, 'Summary table itself fits, without a nested horizontal scroller');
   for (const row of measured.rows) {assert.equal(row.cells, 2); assert(row.widths[1] > row.widths[0], 'Result column gets more space than the label');}
