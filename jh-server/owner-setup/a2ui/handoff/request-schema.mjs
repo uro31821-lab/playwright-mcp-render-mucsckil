@@ -36,6 +36,18 @@ export function createHandoffRequestSchema(z) {
   ]).describe('Existing Station job reference or the unchanged output of supportFollow/refundTrace. No credentials, payment instructions, receipt overrides or execution grant.');
 }
 
+/** Compact, earlier server-issued comparison evidence; never a selection. */
+export function createStationProgressSnapshotSchema(z) {
+  const t=handoffTypes(z);
+  return z.object({schema:z.literal('jh.a2ui.station-progress.v1'),
+    taskId:z.string().regex(/^handoff-[a-f0-9]{64}$/),sourceRevision:t.digest,
+    observedAt:t.timestamp,connectionConfirmed:z.boolean(),
+    records:z.array(z.object({id:t.id,label:t.text(300),state:z.enum(HANDOFF_STATES),
+      statusLabel:t.text(300),recordedAt:t.timestamp.nullable(),recordDigest:t.digest}).strict()).min(1).max(20),
+    signature:t.digest}).strict()
+    .describe('이전에 반환된 같은 대화의 Station 진행 기록 비교 자료. 인증이나 실행 승인이 아닙니다.');
+}
+
 export function createHandoffModelSchema(z) {
   const t = handoffTypes(z);
   return z.object({schema:z.literal(HANDOFF_MODEL_SCHEMA),taskId:z.string().regex(/^handoff-[a-f0-9]{64}$/),sourceRevision:t.digest,
