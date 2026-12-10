@@ -14,8 +14,9 @@ const ui = {
 };
 
 test('default chat mode changes only A2UI display metadata, not the tool contract or source', () => {
-  assert.equal(DEFAULT_PRESENTATION, 'chat');
-  assert.equal(a2uiPresentation({}), 'chat');
+  assert.equal(DEFAULT_PRESENTATION, 'text');
+  assert.equal(a2uiPresentation({}), 'text');
+  assert.equal(a2uiPresentation({JH_A2UI_PRESENTATION:'chat'}),'chat');
   const before = structuredClone(ui);
   for (const name of ['jh_a2ui_revenue', 'jh_a2ui_tropical', 'jh_a2ui_ops',
     'jh_a2ui_choices', 'jh_a2ui_device', 'jh_a2ui_handoff']) {
@@ -137,4 +138,38 @@ test('read wrapper calls original handler exactly once with the actual owner con
   assert.strictEqual(chatFirstToolHandler('jh_a2ui_handoff_resolve',handler,{}),handler);
   const error=new Error('original failure');
   await assert.rejects(chatFirstToolHandler('jh_a2ui_handoff',async()=>{throw error;},{})(args,extra),e=>e===error);
+});
+
+test('문자 기본 모드는 여섯 화면의 중복 카드만 제외하고 원자료와 결속을 유지한다',()=>{
+  for(const [name,list] of displays){
+    const source=ready(list),p=source.structuredContent;
+    p.model.taskId='synthetic-task';p.model.sourceRevision='synthetic-v1';
+    p.contextBinding='a'.repeat(64);
+    p.a2ui=[{version:'1.0',createSurface:{surfaceId:'synthetic',dataModel:{}}}];
+    p.provenance={sourceRevision:p.model.sourceRevision};
+    const before=structuredClone(source),actual=chatFirstToolResult(name,source,{});
+    const {a2ui,...expected}=p;
+    assert.deepEqual(actual.structuredContent,expected);
+    assert.strictEqual(actual.structuredContent.model,p.model);
+    assert.match(actual.content[0].text,/목록 구분값: /);
+    assert.deepEqual(source,before);
+    assert.strictEqual(chatFirstToolResult(name,actual,{}),actual);
+    assert.strictEqual(chatFirstToolResult(name,source,{JH_A2UI_PRESENTATION:'chat'}).structuredContent,p);
+    assert.strictEqual(chatFirstToolResult(name,source,{JH_A2UI_PRESENTATION:'widget'}),source);
+  }
+});
+test('카드 없는 기존 결과·결속 미확인·실패를 정상 카드 결과로 바꾸지 않는다',()=>{
+  const source=ready('actions'),p=source.structuredContent;
+  p.a2ui=[{version:'1.0',createSurface:{surfaceId:'synthetic'}}];
+  assert.strictEqual(chatFirstToolResult('jh_a2ui_handoff',source,{}).structuredContent,p);
+  p.model.taskId='synthetic';p.model.sourceRevision='v1';p.contextBinding='a'.repeat(64);
+  const failed={...source,isError:true};
+  assert.strictEqual(chatFirstToolResult('jh_a2ui_handoff',failed,{}),failed);
+  const empty={...source,structuredContent:{...p,model:{...p.model,actions:[]}}};
+  const stripped=chatFirstToolResult('jh_a2ui_handoff',empty,{});
+  assert.equal(stripped.structuredContent.a2ui,undefined);
+  assert.strictEqual(stripped.content,empty.content);
+  assert.equal(stripped.structuredContent.model.actions.length,0);
+  const noText={...source,content:[{type:'text',text:' '}]};
+  assert.strictEqual(chatFirstToolResult('jh_a2ui_handoff',noText,{}),noText);
 });
