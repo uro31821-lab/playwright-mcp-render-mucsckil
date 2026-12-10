@@ -89,6 +89,30 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.equal(continued.structuredContent.model.selectedTaskId,'synthetic-waiting');
   assert.equal(continued.structuredContent.authorizesExecution,false);
   assert.equal(continued.structuredContent.dispatchesTools,false);
+  const previous={request:current,taskId:continued.structuredContent.model.taskId,
+    sourceRevision:continued.structuredContent.model.sourceRevision,contextBinding:continued.structuredContent.contextBinding};
+  const refreshed=structuredClone(current);
+  delete refreshed.selectedTaskId;
+  refreshed.view.scope.taskRevision++;
+  refreshed.source.storeRevision++;
+  refreshed.source.latestStoreRevision=refreshed.source.storeRevision;
+  refreshed.source.observedAt='2026-12-10T10:05:00+09:00';
+  refreshed.source.latestObservedAt=refreshed.source.observedAt;
+  for(const row of refreshed.view.tasks)row.card.binding.storeRevision=refreshed.source.storeRevision;
+  refreshed.view.tasks[1].card.nextActionLabel='추가 자료 확인 필요';
+  const delta=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous},_meta:syntheticMetadata});
+  assert.notEqual(delta.isError,true,JSON.stringify(delta));
+  assert.match(delta.content[0].text,/추가 표시 0건 · 변경 1건 · 표시 제외 0건/);
+  assert.match(delta.content[0].text,/상세 선택 유지: 가상 작업 B/);
+  assert.match(delta.content[0].text,/변경: 가상 작업 B/);
+  assert.equal(delta.structuredContent.model.selectedTaskId,'synthetic-waiting');
+  assert.equal(delta.structuredContent.authorizesExecution,false);
+  assert.equal(delta.structuredContent.dispatchesTools,false);
+  const wrongPrevious={...previous,contextBinding:'f'.repeat(64)};
+  const fallback=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous:wrongPrevious},_meta:syntheticMetadata});
+  assert.notEqual(fallback.isError,true,JSON.stringify(fallback));
+  assert.match(fallback.content[0].text,/부분 갱신 보류: 같은 대화·업무의 이전 기록을 대조할 수 없습니다/);
+  assert.equal(fallback.structuredContent.authorizesExecution,false);
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);
