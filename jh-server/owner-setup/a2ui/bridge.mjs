@@ -7,9 +7,11 @@ import {formatMetric, formatComparison, comparisonBasisLabel} from './presentati
 import {createRevenueRequestSchema} from './request-schema.mjs';
 import {buildRevenueRequestFromCalendar} from './request-builder.mjs';
 import {createRevenueOutputContract} from './output-schema.mjs';
+import {RENDERER_VERSION} from './renderer.js';
 
-// Style revisions have their own URI without changing the data/renderer contract.
-export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1-sea-1.html';
+// New renderer delivery, with previous URI aliases retained for older descriptors.
+export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.2-native-1.html';
+export const SEA_RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1-sea-1.html';
 export const LEGACY_RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.1.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_revenue';
@@ -53,7 +55,7 @@ export function getRevenueWidgetHtml() {
 
 export function revenueText(model) {
   const period = model.periods.find(row => row.id === model.selectedPeriod);
-  const lines = ['🏴‍☠️ 매출비서 · ' + period.label, '기준일 ' + model.asOf + ' · 자료 마감 ' + period.through];
+  const lines = ['🏴‍☠️ 매출비서: ' + period.label, '기준일 ' + model.asOf + ' · 자료 마감 ' + period.through];
   for (const metric of period.metrics) {
     lines.push(metric.label + ': ' + formatMetric(metric) + (metric.kind === 'estimate' ? ' (추정)' : ''));
   }
@@ -78,7 +80,7 @@ export function ownerSessionBinding(claims, meta) {
 }
 
 const failure = (code, message) => ({isError: true,
-  content: [{type: 'text', text: message}],
+  content: [{type: 'text', text: '🏴‍☠️ 매출비서: ' + message}],
   structuredContent: {status: code, readOnly: true, writesState: false, dispatchesTools: false}});
 
 export function createRevenueToolHandler({session, validateReady}) {
@@ -98,7 +100,7 @@ export function createRevenueToolHandler({session, validateReady}) {
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       const structuredContent = {model, a2ui: [buildRevenueSurface(model)], contextBinding,
           status: 'ready', readOnly: true, writesState: false, dispatchesTools: false,
-          provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@0.1.1',
+          provenance: {calculator: 'JH revenue 466', renderer: 'jh-a2ui-renderer@' + RENDERER_VERSION,
             adapter: 'jh-a2ui-revenue-adapter@' + ADAPTER_VERSION,
             protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}};
       // SDK 1.25.2 needs an object at the output-schema root. Its client also
@@ -121,14 +123,15 @@ export function registerA2uiTools({z, register, server, session, env = process.e
   const output = createRevenueOutputContract(z, {adapterVersion: ADAPTER_VERSION});
   for (const [resourceName, resourceUri] of [
     ['jh-a2ui-revenue', RESOURCE_URI],
+    ['jh-a2ui-revenue-sea-1', SEA_RESOURCE_URI],
     ['jh-a2ui-revenue-legacy', LEGACY_RESOURCE_URI]
   ]) server.registerResource(resourceName, resourceUri, {
     title: '매출비서 기간 선택 화면', description: '선택한 기간의 확인된 매출과 추정치를 보여주는 읽기 전용 화면',
     mimeType: RESOURCE_MIME
   }, async () => ({contents: [{uri: resourceUri, mimeType: RESOURCE_MIME, text: getRevenueWidgetHtml(),
-    _meta: {ui: {prefersBorder: true, csp: {connectDomains: [], resourceDomains: []}},
-      'openai/widgetDescription': '매출비서의 같은 원자료를 기간 버튼, 큰 숫자, 표와 그래프로 확인합니다.',
-      'openai/widgetPrefersBorder': true,
+    _meta: {ui: {prefersBorder: false, csp: {connectDomains: [], resourceDomains: []}},
+      'openai/widgetDescription': '매출비서 본문은 대화에 유지하고 같은 원자료의 수치·전년 비교 표, 그래프와 근거를 표시합니다.',
+      'openai/widgetPrefersBorder': false,
       'openai/widgetCSP': {connect_domains: [], resource_domains: []}}}]}));
   register(TOOL_NAME, {
     title: '매출비서 A2UI 기간 선택 화면',

@@ -10,7 +10,7 @@ import {tropicalFixture} from './fixtures.mjs';
 import {tropicalText} from './presentation.mjs';
 import {createTropicalOutputContract} from './output-schema.mjs';
 import {registerTropicalA2uiTools, tropicalPilotEnabled, getTropicalWidgetHtml,
-  TOOL_NAME, RESOURCE_URI, RESOURCE_MIME, PILOT_FLAG, ADAPTER_VERSION} from './bridge.mjs';
+  TOOL_NAME, RESOURCE_URI, LEGACY_RESOURCE_URI, RESOURCE_MIME, PILOT_FLAG, ADAPTER_VERSION} from './bridge.mjs';
 
 function variants(schema, root) {
   assert.ok(schema && typeof schema === 'object');
@@ -90,7 +90,7 @@ test('SDK advertises independent UI metadata and concrete input/output objects',
   const surface = props(envelope.createSurface, output);
   assert.equal(variants(items(surface.components, output), output).length, 11);
   assert.ok(props(surface.dataModel, output).selectedInstrumentId);
-  assert.deepEqual((await client.listResources()).resources.map(resource => resource.uri), [RESOURCE_URI]);
+  assert.deepEqual((await client.listResources()).resources.map(resource => resource.uri), [RESOURCE_URI, LEGACY_RESOURCE_URI]);
 });
 
 test('independent resource bundles real host code without external modules or shared auto-mount', async t => {
@@ -110,12 +110,18 @@ test('independent resource bundles real host code without external modules or sh
   assert.doesNotThrow(() => new Script(scripts[0][1]), 'Bundled lexical scopes must form valid JavaScript');
   assert.match(scripts[0][1], /name:\s*['"]jh-a2ui-tropical['"]/);
   assert.deepEqual(resource._meta.ui.csp, {connectDomains: [], resourceDomains: []});
+  assert.equal(resource._meta.ui.prefersBorder, false);
+  assert.equal(resource._meta['openai/widgetPrefersBorder'], false);
+  const legacy = (await client.readResource({uri: LEGACY_RESOURCE_URI})).contents[0];
+  assert.equal(legacy.uri, LEGACY_RESOURCE_URI); assert.equal(legacy.mimeType, RESOURCE_MIME);
+  assert.equal(legacy.text, resource.text);
 });
 
 test('authorized SDK result preserves exact values, source evidence and non-execution states', async t => {
   const {call} = await fixture(t);
   const request = tropicalFixture(), before = structuredClone(request), result = await call(request);
   assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.ok(result.content[0].text.startsWith('🏴‍☠️ 열비서: '));
   const output = result.structuredContent;
   assert.equal(output.status, 'ready'); assert.equal(output.ordersEnabled, false);
   assert.equal(output.writesState, false); assert.equal(output.dispatchesTools, false);

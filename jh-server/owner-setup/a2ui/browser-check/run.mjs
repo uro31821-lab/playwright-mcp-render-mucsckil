@@ -1,4 +1,4 @@
-/** Independent GitHub CI browser acceptance. Run against synthetic loopback HTTP. */
+/** Synthetic loopback DOM/contrast acceptance. Success writes JSON only. */
 import assert from 'node:assert/strict';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
@@ -9,10 +9,11 @@ import {startHarness} from './server.mjs';
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--output')) throw Error('Usage: node browser-check/run.mjs [--output DIRECTORY]');
 const output = path.resolve(args[1] || 'artifacts/jh-a2ui-browser');
-mkdirSync(path.join(output, 'screenshots'), {recursive: true});
+mkdirSync(output, {recursive: true});
 const report = {schema: 'JH_A2UI_SYNTHETIC_BROWSER_V1', startedAt: new Date().toISOString(),
   synthetic: true, realClinicData: false, chatgptAcceptance: 'not_run', phoneAcceptance: 'not_run',
   productionChanged: false, externalNetworkRequests: 0, hostToolCalls: 0,
+  theme: 'native-1', screenshotsByDefault: false,
   contrastThresholds: {text: 4.5, chart: 3, focus: 3}, themeReviews: [], cases: [], screenshots: []};
 let server, browser;
 
@@ -107,6 +108,7 @@ async function layout(page, width) {
   return dimensions;
 }
 async function capture(page, file, metadata = {}, fullPage = true) {
+  mkdirSync(path.dirname(path.join(output, file)), {recursive: true});
   const bytes = await page.screenshot({path: path.join(output, file), fullPage, animations: 'disabled'});
   const record = {file, ...metadata, sha256: createHash('sha256').update(bytes).digest('hex')};
   const existing = report.screenshots.findIndex(item => item.file === file);
@@ -157,11 +159,11 @@ function contrastSamples(root, {focusSelector} = {}) {
       foreground: style.outlineColor, background: backdrop, ratio: ratio(color(style.outlineColor), backdrop)};
   }
   const selectors = {
-    heading: 'h1, h2, h3', label: '.jh-metric-label', actualValue: '.jh-card:has(.jh-badge-actual) .jh-metric-value',
-    estimateValue: '.jh-card:has(.jh-badge-estimate) .jh-metric-value', actualBadge: '.jh-badge-actual',
+    heading: 'h1, h2, h3', label: '.jh-metric-label', actualValue: 'tr[data-kind="actual"] .jh-metric-value',
+    estimateValue: 'tr[data-kind="estimate"] .jh-metric-value', actualBadge: '.jh-badge-actual',
     estimateBadge: '.jh-badge-estimate', unavailableBadge: '.jh-badge-unavailable',
     selectedButton: 'button[aria-pressed="true"]', otherButton: 'button[aria-pressed="false"]',
-    link: 'a[href]', muted: '.jh-caption, .jh-notes p, .jh-live', comparison: '.jh-comparison > p',
+    link: 'a[href]', muted: '.jh-caption, .jh-notes summary, .jh-live', comparison: '.jh-comparison td',
     table: 'th, td', chartLabel: '.jh-chart-label > *'
   };
   const text = Object.entries(selectors).flatMap(([role, selector]) => [...root.querySelectorAll(selector)].map(element => {
@@ -198,12 +200,17 @@ async function keyboardFocus(page, selector, link = false) {
 async function reviewThemes(page, id, width, hasEstimate) {
   const reviews = [];
   for (const theme of ['light', 'dark']) {
-    const review = {case: id, width, theme, screenshot: 'screenshots/' + id + (theme === 'dark' ? '-dark' : '') + '.png'};
+    const review = {case: id, width, theme};
     report.themeReviews.push(review); reviews.push(review);
     await applyTheme(page, theme);
     review.layout = await layout(page, width);
     review.contrast = await widget(page).locator('#jh-a2ui-root').evaluate(contrastSamples, {});
     assert.equal(review.contrast.mediaDark, theme === 'dark');
+    const gray = rgba => rgba.slice(0, 3).every(channel => Math.abs(channel - rgba[0]) < 0.5);
+    assert(gray(review.contrast.canvas), 'Native canvas must remain neutral');
+    for (const sample of review.contrast.text.filter(sample => ['selectedButton', 'otherButton'].includes(sample.role)))
+      assert(gray(sample.background), 'Selection controls must remain neutral');
+    review.neutralCanvasAndControls = true;
     for (const role of ['actualValue', 'actualBadge', 'selectedButton', 'otherButton', 'link',
       ...(hasEstimate ? ['estimateValue', 'estimateBadge'] : [])])
       assert(review.contrast.text.some(sample => sample.role === role), 'Missing contrast sample: ' + role);
@@ -221,7 +228,6 @@ async function reviewThemes(page, id, width, hasEstimate) {
       chart: Math.min(...review.contrast.charts.map(sample => sample.ratio)),
       focus: Math.min(review.focus.button.ratio, review.focus.link.ratio)};
     await widget(page).locator('button[aria-pressed="true"]').focus();
-    await capture(page, review.screenshot, {case: id, theme, viewportWidth: width});
     review.passed = true;
   }
   assert.notDeepEqual(reviews[0].contrast.canvas, reviews[1].contrast.canvas, 'Light and dark must render different canvases');
@@ -246,24 +252,23 @@ async function assertSourceAction(page, transport) {
 const cases = [
   {id: 'mcp-360-immediate', width: 360, params: {immediate: '1'}, run: async page => {
     await shown(page, '2026-12');
-    assert.match(await widget(page).locator('table').innerText(), /12,000,000원/);
-    assert.match(await widget(page).locator('table').innerText(), /44,000,000원/);
+    assert.match(await widget(page).locator('[data-component-id="table"] table').innerText(), /12,000,000원/);
+    assert.match(await widget(page).locator('[data-component-id="table"] table').innerText(), /44,000,000원/);
     const themes = await reviewThemes(page, 'mcp-360-immediate', 360, true);
     return {layout: themes[0].layout, themes: themes.map(review => review.theme), initialization: 'intentional robustness boundary: tool-input and tool-result immediately follow initialize response, before initialized notification'};
   }},
   {id: 'mcp-390-select', width: 390, run: async page => {
     await shown(page, '2026-12'); await choose(page, '2026-11');
-    const text = await widget(page).locator('table').innerText();
+    const text = await widget(page).locator('[data-component-id="table"] table').innerText();
     assert.match(text, /42,000,000원/); assert(!text.includes('44,000,000원'));
-    const cards = await widget(page).locator('.jh-metrics').innerText();
     const graph = await widget(page).locator('.jh-figure').innerText();
-    for (const [view, rendered] of [['cards', cards], ['graph', graph]]) {
+    for (const [view, rendered] of [['table', text], ['graph', graph]]) {
       assert.match(rendered, /42,000,000원/, view + ' must use the selected month');
       assert(!rendered.includes('44,000,000원'), view + ' must remove the previous forecast');
     }
     const themes = await reviewThemes(page, 'mcp-390-select', 390, false);
     return {layout: themes[0].layout, themes: themes.map(review => review.theme), selectedPeriod: '2026-11', confirmedRevenue: 42000000,
-      synchronizedViews: ['table', 'cards', 'graph']};
+      synchronizedViews: ['table', 'graph']};
   }},
   {id: 'mcp-1280-source', width: 1280, run: async page => {
     await shown(page, '2026-12');
@@ -276,7 +281,7 @@ const cases = [
     const source = await assertSourceAction(page, 'openai');
     await page.getByRole('button', {name: '검증 화면 다시 열기', exact: true}).click();
     await shown(page, '2026-10');
-    assert.match(await widget(page).locator('table').innerText(), /38,000,000원/);
+    assert.match(await widget(page).locator('[data-component-id="table"] table').innerText(), /38,000,000원/);
     return {restoredPeriod: '2026-10', mechanism: 'window.openai.widgetState synthetic compatibility', source};
   }},
   {id: 'mcp-rapid-last-choice', width: 390, params: {delay: '200'}, run: async page => {
@@ -371,15 +376,10 @@ try {
       result.elapsedMs = Date.now() - started;
       result.externalRequests = external; result.browserErrors = errors;
       report.externalNetworkRequests += external.length;
-      try {
+      if (result.status === 'failed') try {
         const theme = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        const file = 'screenshots/' + scenario.id + (theme === 'dark' ? '-dark' : '') + '.png';
-        result.screenshot = await capture(page, file, {case: scenario.id, theme, viewportWidth: scenario.width});
-        if (scenario.id === 'mcp-1280-source' && theme === 'light') {
-          await page.evaluate(() => window.scrollTo(0, 0));
-          result.overviewScreenshot = await capture(page, 'screenshots/' + scenario.id + '-overview.png',
-            {case: scenario.id, theme: 'light', viewportWidth: scenario.width, viewportOnly: true}, false);
-        }
+        const file = 'screenshots/' + scenario.id + (theme === 'dark' ? '-dark' : '') + '-failure.png';
+        result.screenshot = await capture(page, file, {case: scenario.id, theme, viewportWidth: scenario.width, diagnostic: true}, false);
       } catch (error) {result.screenshotError = String(error);}
       report.cases.push(result);
       console.log(result.status.toUpperCase() + ' ' + scenario.id + ' ' + result.elapsedMs + 'ms');

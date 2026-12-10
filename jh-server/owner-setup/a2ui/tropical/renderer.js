@@ -3,7 +3,7 @@ import {createHostBridge, safeSourceHref} from '../renderer.js';
 import {formatTropicalMetric, tropicalText} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
-export const RENDERER_VERSION = '0.1.0';
+export const RENDERER_VERSION = '0.1.1';
 export const CATALOG_ID = 'urn:jh:a2ui:tropical:0.1.0';
 const MODEL_SCHEMA = 'jh.a2ui.tropical.v1';
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -187,58 +187,65 @@ function element(doc, tag, text, className) {
 const quoteText = instrument => formatTropicalMetric({value: instrument.quote.value, unit: 'KRW', kind: instrument.quote.value === null ? 'unavailable' : 'observed'});
 const kindLabel = kind => ({observed: '제공 원자료', calculated: '기존 규칙 계산', theoretical: '이론 수량 · 실행 아님', unavailable: '자료 없음'})[kind];
 const executionStateLabel = state => ({unfilled: '미체결', partial: '부분 체결', completed: '체결 완료', unknown: '체결 상태 미확인'})[state];
-function eventText(event) {
-  return [event.date || '시각 미확인', event.stage === null ? '' : `${event.stage}일선 단계`, executionStateLabel(event.state),
-    event.quantity === null ? '수량 미확인' : formatTropicalMetric({value: event.quantity, unit: 'shares', kind: 'observed'}),
-    event.verification === 'broker_verified' ? '증권사 기록' : '사용자 제공 기록'].filter(Boolean).join(' · ');
-}
-
 function renderCard(doc, instrument, target) {
-  target.className = 'jh-card jh-tropical-card'; target.dataset.instrumentId = instrument.id;
-  target.replaceChildren(element(doc, 'p', `${instrument.label} · ${instrument.market}`, 'jh-metric-label'),
-    element(doc, 'p', quoteText(instrument), 'jh-metric-value'),
-    element(doc, 'p', instrument.quote.date ? `제공 가격 기준 ${instrument.quote.date}` : '가격 기준일 미확인', 'jh-caption'));
+  // Older surfaces may still request TropicalCard; render its data without a card.
+  target.className = 'jh-table-wrap jh-tropical-card'; target.dataset.instrumentId = instrument.id;
+  const table = element(doc, 'table'), body = element(doc, 'tbody');
+  for (const [name, value] of [['종목', `${instrument.label} · ${instrument.market}`], ['제공 가격', quoteText(instrument)], ['가격 기준일', instrument.quote.date || '미확인']]) {
+    const row = element(doc, 'tr'), label = element(doc, 'th', name); label.scope = 'row';
+    row.append(label, element(doc, 'td', value)); body.append(row);
+  }
+  table.append(body); target.replaceChildren(table);
 }
 
 function renderSignals(doc, instrument, target) {
-  target.className = 'jh-tropical-signals'; target.dataset.instrumentId = instrument.id; target.replaceChildren();
+  target.className = 'jh-table-wrap jh-tropical-signals'; target.dataset.instrumentId = instrument.id; target.replaceChildren();
+  const table = element(doc, 'table'), head = element(doc, 'thead'), header = element(doc, 'tr'), body = element(doc, 'tbody');
+  table.append(element(doc, 'caption', '신호·체결 근거'));
+  for (const title of ['항목', '상태', '기준']) {const th = element(doc, 'th', title); th.scope = 'col'; header.append(th);}
+  head.append(header);
   const signals = instrument.profit.status === 'signal'
     ? [['profit', '익절 신호'], ['alignment', '정배열'], ['execution', '실제 실행']]
     : [['alignment', '정배열'], ['profit', '익절 신호'], ['execution', '실제 실행']];
   for (const [kind, label] of signals) {
-    const value = instrument[kind], section = element(doc, 'section', undefined, 'jh-card');
-    section.dataset.signalKind = kind; section.dataset.status = value.status;
-    section.append(element(doc, 'h3', label), element(doc, 'p', value.label, `jh-badge ${signalClass(kind, value.status)}`));
-    if (kind === 'alignment' && value.formedOn) section.append(element(doc, 'p', `정배열 형성 기준 ${value.formedOn}`, 'jh-caption'));
-    if (kind === 'profit') {
-      if (value.signalDate) section.append(element(doc, 'p', `신호 기준 ${value.signalDate}`, 'jh-caption'));
-      section.append(element(doc, 'p', '신호와 이론 수량은 주문·체결 사실을 뜻하지 않습니다.', 'jh-caption'));
-    }
-    if (kind === 'execution') {
-      const list = element(doc, 'ul');
-      if (!value.events.length) list.append(element(doc, 'li', '실행 근거 기록 없음 · 실행 여부 미확인'));
-      for (const event of value.events) list.append(element(doc, 'li', eventText(event)));
-      section.append(list);
-    }
-    target.append(section);
+    const value = instrument[kind], row = element(doc, 'tr'), name = element(doc, 'th', label), status = element(doc, 'td'); name.scope = 'row';
+    row.dataset.signalKind = kind; row.dataset.status = value.status;
+    status.append(element(doc, 'span', value.label, `jh-badge ${signalClass(kind, value.status)}`));
+    const basis = kind === 'alignment' ? value.formedOn || '—'
+      : kind === 'profit' ? [value.signalDate, ...value.stages.map(stage => `${stage}일선`)].filter(Boolean).join(' · ') || '—'
+      : value.events.length ? `기록 ${value.events.length}건` : '실행 근거 미확인';
+    row.append(name, status, element(doc, 'td', basis)); body.append(row);
   }
+  table.append(head, body); target.append(table);
+  if (instrument.execution.events.length) {
+    const executions = element(doc, 'table'), executionHead = element(doc, 'thead'), executionHeader = element(doc, 'tr'), executionBody = element(doc, 'tbody');
+    executions.className = 'jh-execution-table'; executions.append(element(doc, 'caption', '제공된 체결 기록'));
+    for (const title of ['일자·단계', '체결·수량', '확인 근거']) {const th = element(doc, 'th', title); th.scope = 'col'; executionHeader.append(th);}
+    executionHead.append(executionHeader);
+    for (const event of instrument.execution.events) {
+      const row = element(doc, 'tr'), date = element(doc, 'th', event.date || '일자 미확인'); date.scope = 'row';
+      if (event.stage !== null) date.append(element(doc, 'span', `${event.stage}일선`, 'jh-cell-detail'));
+      const execution = element(doc, 'td', executionStateLabel(event.state));
+      execution.append(element(doc, 'span', event.quantity === null ? '수량 미확인' : formatTropicalMetric({value: event.quantity, unit: 'shares', kind: 'observed'}), 'jh-cell-detail'));
+      row.dataset.sourceRef = event.sourceRef;
+      row.append(date, execution, element(doc, 'td', event.verification === 'broker_verified' ? '증권사 기록' : '사용자 제공 기록')); executionBody.append(row);
+    }
+    executions.append(executionHead, executionBody); target.append(executions);
+  }
+  target.append(element(doc, 'p', '신호·이론 수량·체결 기록은 별도입니다.', 'jh-caption'));
 }
 
 function renderTable(doc, instrument, target) {
   target.className = 'jh-table-wrap jh-tropical-table'; target.dataset.instrumentId = instrument.id;
-  const table = element(doc, 'table'); table.append(element(doc, 'caption', `${instrument.label} · 제공 수치와 기존 규칙 결과`));
+  const table = element(doc, 'table'); table.append(element(doc, 'caption', `${instrument.label} · ${instrument.market} · 제공 수치와 기존 규칙 결과`));
   const header = element(doc, 'tr');
-  for (const title of ['항목', '수치·상태']) {const th = element(doc, 'th', title); th.scope = 'col'; header.append(th);}
+  for (const title of ['항목', '수치', '구분']) {const th = element(doc, 'th', title); th.scope = 'col'; header.append(th);}
   const head = element(doc, 'thead'); head.append(header); const body = element(doc, 'tbody');
   for (const metric of instrument.metrics) {
     const row = element(doc, 'tr'), label = element(doc, 'th', metric.label), value = element(doc, 'td'); label.scope = 'row';
     row.dataset.metricId = metric.id;
-    value.append(element(doc, 'span', formatTropicalMetric(metric), 'jh-quote-number'), element(doc, 'p', kindLabel(metric.kind), 'jh-caption'));
-    row.append(label, value); body.append(row);
-  }
-  for (const [kind, label] of [['alignment', '정배열'], ['profit', '익절 신호'], ['execution', '실제 실행']]) {
-    const row = element(doc, 'tr'), th = element(doc, 'th', label); th.scope = 'row'; row.dataset.signalKind = kind;
-    row.append(th, element(doc, 'td', instrument[kind].label)); body.append(row);
+    value.append(element(doc, 'span', formatTropicalMetric(metric), 'jh-quote-number'));
+    row.append(label, value, element(doc, 'td', kindLabel(metric.kind), 'jh-caption')); body.append(row);
   }
   table.append(head, body); target.replaceChildren(table);
 }
@@ -271,7 +278,7 @@ function renderChart(doc, instrument, target) {
     row.dataset.date = point.date; row.dataset.close = point.close; row.dataset.sourceRef = point.sourceRef; list.append(row);
   }
   details.append(summary, list);
-  target.append(svg, element(doc, 'p', '제공된 날짜와 종가만 연결한 그림입니다. 신호·주문·체결을 새로 계산하지 않습니다.', 'jh-caption'), details);
+  target.append(svg, element(doc, 'p', '제공 종가 · 정확한 날짜와 원값은 아래 목록에서 확인하세요.', 'jh-caption'), details);
 }
 
 function renderSources(doc, sources, target, openSource) {
@@ -341,7 +348,11 @@ export function mountTropicalWidget(win, doc, root) {
           else if (component.component === 'TropicalTable') renderTable(doc, resolveBinding(component.instrument, state.dataModel), node);
           else if (component.component === 'TropicalChart') renderChart(doc, resolveBinding(component.instrument, state.dataModel), node);
           else if (component.component === 'SourceLinks') renderSources(doc, resolveBinding(component.links, state.dataModel), node, openSource);
-          else {node.className = 'jh-notes'; node.replaceChildren(...resolveBinding(component.notes, state.dataModel).map(note => element(doc, 'p', note)));}
+          else {
+            node.className = 'jh-notes';
+            const details = element(doc, 'details'); details.append(element(doc, 'summary', '자료 기준·미확인 항목'));
+            details.append(...resolveBinding(component.notes, state.dataModel).map(note => element(doc, 'p', note))); node.replaceChildren(details);
+          }
         });
       }
       node.dataset.componentId = id; return node;

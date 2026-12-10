@@ -1,0 +1,135 @@
+/** Owner-scoped, read-only display of an existing manager.view projection. */
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {ownerSessionBinding} from '../bridge.mjs';
+import {buildOpsModel} from './model.mjs';
+import {createOpsRequestSchema} from './request-schema.mjs';
+import {opsText} from './presentation.mjs';
+import {buildOpsSurface} from './surface.mjs';
+import {createOpsOutputContract} from './output-schema.mjs';
+import {RENDERER_VERSION} from './renderer.js';
+
+export const RESOURCE_URI = 'ui://jh-a2ui/ops-v0.1.0.html';
+export const RESOURCE_MIME = 'text/html;profile=mcp-app';
+export const TOOL_NAME = 'jh_a2ui_ops';
+export const PILOT_FLAG = 'JH_A2UI_OPS_PILOT';
+export const ADAPTER_VERSION = '0.1.0';
+const hash = value => createHash('sha256').update(value).digest('hex');
+const read = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
+
+export function opsPilotEnabled(env = process.env) {
+  const flag = env[PILOT_FLAG];
+  if (flag === undefined || flag === '' || flag === '0') return false;
+  if (flag !== '1') throw new Error('A2UI_OPS_PILOT_FLAG_INVALID');
+  return true;
+}
+
+function removeOne(source, pattern, code) {
+  if ([...source.matchAll(pattern)].length !== 1) throw new Error(code);
+  return source.replace(pattern, '');
+}
+function declarations(source) {
+  return source.replace(/^export (?=(?:const|let|function|class|async function)\s)/gm, '');
+}
+function noModuleRequests(source) {
+  if (/^\s*(?:import\s|export\s)|\bimport\s*\(/m.test(source))
+    throw new Error('A2UI_OPS_WIDGET_EXTERNAL_MODULE');
+  return source;
+}
+
+/** The same checked host transport is isolated from each app's display code.
+ * Widget HTML contains code only; task data arrives through the host result.
+ */
+export function getOpsWidgetHtml() {
+  let html = read('./widget.html');
+  if (!/\bid=["']jh-a2ui-ops-root["']/.test(html) || /\bid=["']jh-a2ui-root["']/.test(html))
+    throw new Error('A2UI_OPS_WIDGET_ROOT');
+  let shared = read('../renderer.js');
+  shared = removeOne(shared,
+    /^import\s*\{\s*formatMetric\s*,\s*formatComparison\s*,\s*comparisonBasisLabel\s*\}\s*from\s*['"]\.\/presentation\.mjs['"];\s*$/gm,
+    'A2UI_OPS_SHARED_IMPORT');
+  shared = removeOne(shared,
+    /^export\s*\{\s*formatMetric\s*,\s*formatComparison\s*,\s*comparisonBasisLabel\s*\};\s*$/gm,
+    'A2UI_OPS_SHARED_EXPORT');
+  const sharedBody = noModuleRequests(declarations(read('../presentation.mjs')) + '\n' + declarations(shared));
+  let renderer = read('./renderer.js');
+  renderer = removeOne(renderer,
+    /^import\s*\{\s*createHostBridge\s*,\s*safeSourceHref\s*\}\s*from\s*['"]\.\.\/renderer\.js['"];\s*$/gm,
+    'A2UI_OPS_HOST_IMPORT');
+  renderer = removeOne(renderer,
+    /^import\s*\{\s*(?:formatOpsTime\s*,\s*opsText|opsText\s*,\s*formatOpsTime)\s*\}\s*from\s*['"]\.\/presentation\.mjs['"];\s*$/gm,
+    'A2UI_OPS_PRESENTATION_IMPORT');
+  const presentation = noModuleRequests(declarations(read('./presentation.mjs')));
+  const js = 'const {createHostBridge, safeSourceHref} = (() => {\n' + sharedBody +
+    '\nreturn {createHostBridge, safeSourceHref};\n})();\n' +
+    'const {formatOpsTime, opsText} = (() => {\n' + presentation +
+    '\nreturn {formatOpsTime, opsText};\n})();\n' + noModuleRequests(declarations(renderer));
+  for (const [marker, value] of [
+    ['<!-- JH_A2UI_STYLE -->', '<style>' + read('./widget.css').replace(/<\/style/gi, '<\\/style') + '</style>'],
+    ['<!-- JH_A2UI_SCRIPT -->', '<script type="module">' + js.replace(/<\/script/gi, '<\\/script') + '</script>']
+  ]) {
+    if (html.split(marker).length !== 2) throw new Error('A2UI_OPS_WIDGET_BUILD_ANCHOR');
+    html = html.replace(marker, () => value);
+  }
+  return html;
+}
+
+const failure = (status, text) => ({isError: true,
+  content: [{type: 'text', text: '🏴‍☠️ 비서관리비서: ' + text}],
+  structuredContent: {status, readOnly: true, writesState: false,
+    dispatchesTools: false, authorizesExecution: false}});
+
+export function createOpsToolHandler({session, validateReady}) {
+  return (args, extra = {}) => {
+    const owner = ownerSessionBinding(session(), extra._meta);
+    if (owner.error) return failure(owner.error, owner.error === 'chat_session_required'
+      ? '현재 대화 연결을 확인한 뒤 같은 작업 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
+    try {
+      if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'request'))
+        return failure('invalid_ops_request', '기존 작업 원장의 관리 조회 결과와 자료 시각을 확인해 주세요.');
+      const model = buildOpsModel(args.request, {bindingKey: owner.digest});
+      const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
+      const structuredContent = {status: 'ready', model, a2ui: [buildOpsSurface(model)], contextBinding,
+        readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false,
+        provenance: {renderer: 'jh-a2ui-ops-renderer@' + RENDERER_VERSION,
+          adapter: 'jh-a2ui-ops-adapter@' + ADAPTER_VERSION, protocol: 'A2UI 1.0',
+          sourceRevision: model.sourceRevision}};
+      if (validateReady) validateReady(structuredContent);
+      return {content: [{type: 'text', text: opsText(model)}], structuredContent,
+        _meta: {'openai/widgetAccessible': false}};
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^A2UI_OPS_[A-Z0-9_]{1,64}$/.test(error.code)
+        ? error.code : 'invalid_ops_request';
+      return failure(code, '기록된 작업 상태·근거·원본 시각을 확인해 주세요. 원장 조회 실패를 빈 작업 목록이나 완료 상태로 바꾸지 않았습니다.');
+    }
+  };
+}
+
+export function registerOpsA2uiTools({z, register, server, session, env = process.env}) {
+  if (!opsPilotEnabled(env)) return false;
+  const output = createOpsOutputContract(z, {adapterVersion: ADAPTER_VERSION});
+  server.registerResource('jh-a2ui-ops', RESOURCE_URI, {
+    title: '비서관리비서 작업 진행표',
+    description: '기존 관리 조회의 작업 기록·마지막 확인·미확정 결과를 보여주는 읽기 전용 표',
+    mimeType: RESOURCE_MIME
+  }, async () => ({contents: [{uri: RESOURCE_URI, mimeType: RESOURCE_MIME, text: getOpsWidgetHtml(),
+    _meta: {ui: {prefersBorder: false, csp: {connectDomains: [], resourceDomains: []}},
+      'openai/widgetDescription': '무채색 표와 건수 도형으로 작업 기록과 선택 상세를 확인합니다. 실행·재개·승인은 수행하지 않습니다.',
+      'openai/widgetPrefersBorder': false,
+      'openai/widgetCSP': {connect_domains: [], resource_domains: []}}}]}));
+  register(TOOL_NAME, {
+    title: '비서관리비서 A2UI 작업 진행표',
+    description: '실제 기존 원장을 읽은 manager.view 결과와 원본 참조·시각으로 작업 표와 같은 내용의 문자 대안을 만듭니다. ' +
+      '기존 비서의 글 답변은 해당 비서 이름과 해골깃발 형식을 유지하며 이 도구는 표·건수·선택 상세만 표시합니다. ' +
+      '원장을 조회하지 못했으면 호출하지 말고 조회 불가를 알려주세요. 가상 작업·예시 상태를 실제 원장으로 넣지 않습니다. ' +
+      '진행 준비와 도구 실행, 사용자 응답 대기와 승인, 작업 완료와 비서 기능 검증을 구분합니다. ' +
+      '원자료의 상태를 그대로 보여주며 오늘 파일을 읽었다는 이유로 외부 결과 확인 시각을 갱신하지 않습니다. ' +
+      '작업 선택은 상세 보기만 바꾸며 기존 번호 메뉴 소비·원장 저장·재개·승인·도구 실행을 수행하지 않습니다. ' +
+      '인증된 서버가 표시 식별자를 생성하므로 사용자에게 내부 ID나 JSON 작성을 요구하지 않습니다.',
+    inputSchema: {request: createOpsRequestSchema(z)}, outputSchema: output.schema,
+    annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
+    _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
+      'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
+  }, createOpsToolHandler({session, validateReady: output.validateReady}));
+  return true;
+}

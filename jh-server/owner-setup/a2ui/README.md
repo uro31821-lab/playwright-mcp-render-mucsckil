@@ -1,10 +1,10 @@
-# JH A2UI — revenue adapter 0.1.3 / renderer 0.1.1
+# JH A2UI — revenue adapter 0.1.3 / renderer 0.1.2
 
 Implements the first development unit of integrated plan edition 25 §12.8: a read-only revenue screen with period selection, exact figures, an estimate label, prior-year comparison and a text/number fallback. This is a development candidate. Passing local checks does not establish ChatGPT rendering or Android acceptance.
 
 ## Boundaries
 
-- A2UI wire format: **1.0**. Input/output adapter: **JH 0.1.3**. Renderer: **JH 0.1.1**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
+- A2UI wire format: **1.0**. Input/output adapter: **JH 0.1.3**. Renderer: **JH 0.1.2**. The unchanged **0.1.0** custom catalog remains a documented narrow subset, not the full standard component library.
 - Existing MCP SDK **1.25.2** and Zod **3.25.76** remain pinned by the parent lockfile. No new dependency, hosted asset, font service, paid AI call or API key is introduced.
 - The existing 466th-release revenue calculator is copied byte-for-byte; `vendor/source.json` pins its origin and digest. The adapter calls `chatMonthCalendar` and `comparePriorYear` instead of reproducing their formulas in the browser.
 - Each supplied period is computed once from its own confirmed aggregates. The browser selects those existing results locally; it never turns a cumulative sum into invented daily records.
@@ -17,9 +17,11 @@ Implements the first development unit of integrated plan edition 25 §12.8: a re
 
 The current JH service enters through `gemini-media/gemini-owner-entry.mjs`, which retains the existing peer runtime composition. The repository-root Playwright service configuration is a different service and is not an A2UI entry point. An MCP catalog query parameter refreshes metadata; it does not create a separate environment or change the OAuth audience.
 
-The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.1-sea-1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
+The development flag `JH_A2UI_REVENUE_PILOT=1` registers `jh_a2ui_revenue` and the static resource `ui://jh-a2ui/revenue-v0.1.2-native-1.html`. It is **off by default**. It also requires the already-configured owner peer layer; it does not enable or reconfigure that layer. No production flag is changed by this branch.
 
-The One Piece-inspired `sea-1` palette uses parchment ivory, ocean navy, straw gold and a restrained red for the selected period, with separate light/dark colors. The palette revision does not alter renderer 0.1.1, adapter 0.1.3 or either structured schema. The previous `ui://jh-a2ui/revenue-v0.1.1.html` remains a registered alias serving the same current HTML under its own requested URI, so old descriptors do not lose their resource. A new URI distinguishes refreshed style metadata from an older cached UI; it cannot force an already-open host iframe to reload.
+The `native-1` view uses white, black and gray for its canvas and period controls in both light and dark themes. New surfaces present the original figures, prior-year comparison, chart and sources without duplicate metric cards or a decorative introduction. The explanatory answer remains in tool `content` under `🏴‍☠️ 매출비서:`; expandable source limitations remain available in the UI. Estimates retain a text label and a dashed bar. Calculation and input contracts are unchanged.
+
+The earlier `ui://jh-a2ui/revenue-v0.1.1-sea-1.html` and `ui://jh-a2ui/revenue-v0.1.1.html` remain aliases that serve the current HTML under the URI requested by the host. The earlier sea-1 decoration is no longer used. Renderer provenance and metadata advance to 0.1.2 while the adapter and custom catalog versions stay unchanged. Refresh the connection metadata after this release; a new resource URI cannot force an already-open iframe to reload.
 
 Tool results contain:
 
@@ -77,7 +79,7 @@ The emitted surface also passed the official A2UI 1.0 agent-to-renderer JSON sch
 
 Adapter 0.1.3 adds the missing structured output schema and regression checks for known source metadata and nonfinal prior figures. Tests inspect the SDK's actual input/output JSON Schema, exercise success and structured errors through an MCP client, reject malformed successful output, and cover the generated HTTP runtime. These contract checks do not establish why a particular ChatGPT connection has not yet exposed the new tool.
 
-The initial 0.1.0 visual checks were blocked by unavailable local/connected browsers and a cloud-browser local-file URL policy. Version 0.1.1 adds an independent GitHub CI browser job: it starts a synthetic HTTP host on loopback, uses the existing root Playwright lockfile, and writes screenshots plus an explicit receipt. It does not access the user's browser, files, sessions or devices. See `browser-check/README.md` for the exact command and the distinction between synthetic host checks and live acceptance.
+The initial 0.1.0 visual checks were blocked by unavailable local/connected browsers and a cloud-browser local-file URL policy. Version 0.1.1 added an independent GitHub CI browser job using a synthetic loopback host and the existing root Playwright lockfile. The current native-1 runner writes a DOM/contrast receipt on success and captures only failure diagnostics. It does not access the user's browser, files, sessions or devices. See `browser-check/README.md` for the command and the distinction between synthetic host checks and live acceptance.
 
 ## Version 0.1.1 behavior
 
@@ -87,7 +89,7 @@ The initial 0.1.0 visual checks were blocked by unavailable local/connected brow
 - Initial connection failure and missing initial results lead to a readable fallback instead of an indefinite loading message. A last valid result remains readable after a later error.
 - A clicked HTTPS source uses the host's link-opening capability. A denied host action is not retried through another transport. Unsupported environments retain the URL and explanatory text.
 
-Browser screenshots and the receipt are test artifacts from a synthetic host. Passing them does not establish ChatGPT rendering or acceptance on an actual phone.
+Browser receipts and any failure screenshots are test artifacts from a synthetic host. Passing them does not establish ChatGPT rendering or acceptance on an actual phone.
 
 ## Remaining acceptance
 

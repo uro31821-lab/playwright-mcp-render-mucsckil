@@ -42,6 +42,9 @@ test('the live model fixture builds a pinned A2UI surface including null compari
   assert.equal(state.dataModel.selected.id, '2026-12');
   assert.equal(model.periods[1].comparison.basis, null);
   assert.notEqual(buildRevenueSurface(model).createSurface.surfaceId, a2ui[0].createSurface.surfaceId);
+  assert.deepEqual(state.surface.components[0].children,
+    ['title', 'periods', 'period_title', 'through', 'table', 'comparison', 'chart', 'sources', 'notes']);
+  assert(!state.surface.components.some(component => ['Card', 'RevenueMetrics'].includes(component.component)));
 });
 
 test('selection and restoration retain only exact task and source revision', () => {
@@ -356,6 +359,9 @@ test('resource metadata, renderer and catalog version pins agree', async () => {
   assert.equal(catalog.protocolVersion, '1.0');
   assert.deepEqual(catalog.$defs.anyComponent.oneOf.map(r => r.$ref.split('/').at(-1)), Object.keys(catalog.components));
   assert.equal(protocol.mcpAppsProtocolVersion, MCP_APPS_PROTOCOL_VERSION);
-  assert.equal(protocol.resourceUri, 'ui://jh-a2ui/revenue-v0.1.1.html');
+  assert.equal(catalog.metadata.extensions.jh_rendererVersion, RENDERER_VERSION);
+  assert.equal(protocol.resourceUri, 'ui://jh-a2ui/revenue-v0.1.2-native-1.html');
+  assert.deepEqual(protocol.resourceAliases, ['ui://jh-a2ui/revenue-v0.1.1-sea-1.html', 'ui://jh-a2ui/revenue-v0.1.1.html']);
+  assert.equal(protocol.theme, 'native-1');
   assert.equal(protocol.mimeType, 'text/html;profile=mcp-app');
 });

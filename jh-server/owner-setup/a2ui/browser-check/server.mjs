@@ -7,12 +7,21 @@ import {createRevenueToolHandler, getRevenueWidgetHtml} from '../bridge.mjs';
 import {revenueFixture, syntheticMetadata, syntheticSession} from '../fixtures.mjs';
 import {createTropicalToolHandler, getTropicalWidgetHtml} from '../tropical/bridge.mjs';
 import {tropicalFixture} from '../tropical/fixtures.mjs';
+import {createOpsToolHandler, getOpsWidgetHtml} from '../ops/bridge.mjs';
+import {opsFixture} from '../ops/fixtures.mjs';
 
 const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
 const jsonForScript = value => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 
 export function syntheticFixture({invalidCatalog = false, view = 'revenue'} = {}) {
+  if (view === 'ops') {
+    const request = opsFixture();
+    const result = createOpsToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
+    if (result.isError || result.structuredContent?.status !== 'ready') throw Error('SYNTHETIC_OPS_RESULT_UNAVAILABLE');
+    if (invalidCatalog) result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:jh:a2ui:synthetic-unsupported-catalog';
+    return {toolInput: {arguments: {request}}, result};
+  }
   if (view === 'tropical') {
     const request = tropicalFixture();
     const result = createTropicalToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
@@ -56,7 +65,7 @@ function hostPage(fixture) {
 }
 
 function widgetPage(mode, view) {
-  const html = view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
+  const html = view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
   if (mode !== 'openai') return html;
   // This deliberately emulates only the documented compatibility API. Pure MCP
   // mode receives no window.openai object and no invented state-recovery field.
@@ -82,7 +91,7 @@ export async function startHarness() {
     if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
     try {
       const view = url.searchParams.get('view') || 'revenue';
-      if (!['revenue', 'tropical'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      if (!['revenue', 'tropical', 'ops'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
       if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({view,
         invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
       if (url.pathname === '/host.js') return send(response, 200, 'text/javascript', readFileSync(path.join(DIRECTORY, 'host.js'), 'utf8'));

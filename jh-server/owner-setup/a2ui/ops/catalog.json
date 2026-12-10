@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:jh:a2ui:ops:0.1.0",
+  "protocolVersion": "1.0",
+  "catalogId": "urn:jh:a2ui:ops:0.1.0",
+  "title": "JH 읽기 전용 비서관리 진행판 catalog 0.1.0",
+  "description": "A2UI v1.0의 JH 자체 catalog. 기본 catalog 전체 또는 임의 A2UI 입력 지원을 선언하지 않습니다.",
+  "instructions": "표·기록 상태별 건수·선택 상세만 표시합니다. 행 선택은 같은 taskId/sourceRevision의 자료만 바꿉니다. 원 메뉴 소비·작업 재개·승인·실행·원장 저장은 지원하지 않습니다. @path 외 동적 함수는 없습니다.",
+  "metadata": {
+    "extensions": {
+      "jh_rendererVersion": "0.1.1",
+      "jh_readOnly": true
+    }
+  },
+  "components": {
+    "Column": {
+      "type": "object",
+      "description": "세로 배치",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "description": "HTML과 Markdown을 실행하지 않는 일반 텍스트",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4000
+            },
+            {
+              "$ref": "#/$defs/DataBinding"
+            }
+          ]
+        },
+        "variant": {
+          "enum": [
+            "heading",
+            "subheading",
+            "body",
+            "caption"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "OpsSnapshot": {
+      "type": "object",
+      "description": "원장 기록 시각과 조회·현재 확인 범위를 구분",
+      "properties": {
+        "component": {
+          "const": "OpsSnapshot"
+        },
+        "snapshot": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/snapshot"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "snapshot"
+      ]
+    },
+    "OpsCounts": {
+      "type": "object",
+      "description": "표시된 작업의 기록 상태별 건수. 퍼센트 진행률 아님",
+      "properties": {
+        "component": {
+          "const": "OpsCounts"
+        },
+        "summary": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/summary"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "summary"
+      ]
+    },
+    "OpsTaskTable": {
+      "type": "object",
+      "description": "기록된 작업 표. 행 선택은 같은 원자료의 상세만 변경",
+      "properties": {
+        "component": {
+          "const": "OpsTaskTable"
+        },
+        "tasks": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/tasks"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "tasks"
+      ]
+    },
+    "OpsTaskDetail": {
+      "type": "object",
+      "description": "선택 작업의 원래 상태·근거·재검토·미확정 효과를 표시",
+      "properties": {
+        "component": {
+          "const": "OpsTaskDetail"
+        },
+        "task": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "task"
+      ]
+    },
+    "SourceLinks": {
+      "type": "object",
+      "description": "안전한 원본 링크 또는 일반 참조",
+      "properties": {
+        "component": {
+          "const": "SourceLinks"
+        },
+        "links": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/sources"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "links"
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/OpsSnapshot"
+        },
+        {
+          "$ref": "#/components/OpsCounts"
+        },
+        {
+          "$ref": "#/components/OpsTaskTable"
+        },
+        {
+          "$ref": "#/components/OpsTaskDetail"
+        },
+        {
+          "$ref": "#/components/SourceLinks"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "ComponentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"
+    },
+    "DataBinding": {
+      "type": "object",
+      "properties": {
+        "@path": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "required": [
+        "@path"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

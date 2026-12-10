@@ -5,7 +5,7 @@ import {buildTropicalModel} from './model.mjs';
 import {tropicalFixture} from './fixtures.mjs';
 import {formatTropicalMetric} from './presentation.mjs';
 import {buildTropicalSurface} from './surface.mjs';
-import {CATALOG_ID, ingestResult, selectInstrument, selectionSnapshot, signalClass, textFallback,
+import {CATALOG_ID, RENDERER_VERSION, ingestResult, selectInstrument, selectionSnapshot, signalClass, textFallback,
   validateSurface, validateTropicalModel, resolveBinding} from './renderer.js';
 
 const payload = () => {
@@ -24,6 +24,15 @@ test('actual normalized fixture builds only the pinned tropical catalog and exac
   assert.deepEqual(catalog.functions, {});
   assert(state.surface.components.every(component => Object.hasOwn(catalog.components, component.component)));
   assert.notEqual(buildTropicalSurface(state.model).createSurface.surfaceId, state.surface.surfaceId);
+  assert.deepEqual(state.surface.components[0].children,
+    ['title', 'instruments', 'instrument_title', 'as_of', 'table', 'signals', 'chart', 'sources', 'notes']);
+  assert(!state.surface.components.some(component => ['Card', 'TropicalCard'].includes(component.component)));
+  const protocol = JSON.parse(readFileSync(new URL('./protocol.json', import.meta.url), 'utf8'));
+  assert.equal(protocol.rendererVersion, RENDERER_VERSION);
+  assert.equal(catalog.metadata.extensions.jh_rendererVersion, RENDERER_VERSION);
+  assert.equal(protocol.resourceUri, 'ui://jh-a2ui/tropical-v0.1.1-native-1.html');
+  assert.deepEqual(protocol.resourceAliases, ['ui://jh-a2ui/tropical-v0.1.0.html']);
+  assert.equal(protocol.theme, 'native-1');
 });
 
 test('selection, recovery and replay are bound to task, revision and explicit new surface choice', () => {

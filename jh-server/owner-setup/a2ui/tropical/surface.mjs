@@ -5,13 +5,11 @@ import {A2UI_VERSION, CATALOG_ID, makeDataModel, validateTropicalModel} from './
 export function buildTropicalSurface(model) {
   validateTropicalModel(model);
   const components = [
-    {id: 'root', component: 'Column', children: ['title', 'description', 'instruments', 'instrument_title', 'as_of', 'card', 'signals', 'table', 'chart', 'sources', 'notes']},
-    {id: 'title', component: 'Text', text: '열비서', variant: 'heading'},
-    {id: 'description', component: 'Text', text: '같은 원자료에서 종목을 선택합니다. 신호와 실제 실행 기록은 따로 확인하세요.', variant: 'caption'},
+    {id: 'root', component: 'Column', children: ['title', 'instruments', 'instrument_title', 'as_of', 'table', 'signals', 'chart', 'sources', 'notes']},
+    {id: 'title', component: 'Text', text: '종목 자료', variant: 'heading'},
     {id: 'instruments', component: 'Row', children: model.instruments.map((_, index) => `instrument_${index}`)},
     {id: 'instrument_title', component: 'Text', text: {'@path': '/selected/label'}, variant: 'subheading'},
     {id: 'as_of', component: 'Text', text: {'@path': '/asOf'}, variant: 'caption'},
-    {id: 'card', component: 'TropicalCard', instrument: {'@path': '/selected'}},
     {id: 'signals', component: 'TropicalSignals', instrument: {'@path': '/selected'}},
     {id: 'table', component: 'TropicalTable', instrument: {'@path': '/selected'}},
     {id: 'chart', component: 'TropicalChart', instrument: {'@path': '/selected'}},

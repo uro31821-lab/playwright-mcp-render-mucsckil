@@ -8,6 +8,7 @@ import {createRevenueOutputContract} from './output-schema.mjs';
 import {buildRevenueModel} from './revenue-model.mjs';
 import {buildRevenueSurface} from './surface.mjs';
 import {revenueFixture} from './fixtures.mjs';
+import {RENDERER_VERSION} from './renderer.js';
 
 const adapterVersion = '0.1.3';
 const {schema, validateReady} = createRevenueOutputContract(z, {adapterVersion});
@@ -16,7 +17,7 @@ function ready(request = revenueFixture()) {
   const model = buildRevenueModel(request);
   return {status: 'ready', ...common, model, a2ui: [buildRevenueSurface(model)],
     contextBinding: 'c'.repeat(64), provenance: {calculator: 'JH revenue 466',
-      renderer: 'jh-a2ui-renderer@0.1.1', adapter: 'jh-a2ui-revenue-adapter@' + adapterVersion,
+      renderer: 'jh-a2ui-renderer@' + RENDERER_VERSION, adapter: 'jh-a2ui-revenue-adapter@' + adapterVersion,
       protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}};
 }
 function variants(schema, root) {
@@ -123,7 +124,7 @@ test('nested schema rejects malformed values and unknown fields instead of expos
     output => { output.a2ui[0].version = '0.9'; },
     output => { output.a2ui[0].createSurface.catalogId = 'urn:untrusted:catalog'; },
     output => { output.a2ui[0].createSurface.components[0].component = 'Unknown'; },
-    output => { output.a2ui[0].createSurface.components.find(row => row.component === 'RevenueMetrics').metrics['@path'] = '/private'; },
+    output => { output.a2ui[0].createSurface.components.find(row => row.component === 'RevenueTable').metrics['@path'] = '/private'; },
     output => { output.provenance.adapter = 'jh-a2ui-revenue-adapter@0.0.0'; }
   ];
   for (const mutate of mutations) {

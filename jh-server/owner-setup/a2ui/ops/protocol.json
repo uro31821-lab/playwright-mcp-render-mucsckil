@@ -1,0 +1,31 @@
+{
+  "name": "jh-a2ui-ops",
+  "adapterVersion": "0.1.0",
+  "rendererVersion": "0.1.0",
+  "a2uiVersion": "1.0",
+  "mcpAppsProtocolVersion": "2026-01-26",
+  "catalogId": "urn:jh:a2ui:ops:0.1.0",
+  "resourceUri": "ui://jh-a2ui/ops-v0.1.0.html",
+  "mimeType": "text/html;profile=mcp-app",
+  "modelSchema": "jh.a2ui.ops.v1",
+  "sourceSchema": "jh.assistant-management-view.v1",
+  "readOnly": true,
+  "defaultEnabled": false,
+  "pilotFlag": "JH_A2UI_OPS_PILOT",
+  "capabilities": {
+    "createSurface": true,
+    "localTaskDetailSelection": true,
+    "fullA2uiConformance": false,
+    "externalNetwork": false,
+    "toolCalls": false,
+    "consumesMenu": false,
+    "continuesTask": false,
+    "writesTask": false
+  },
+  "sources": [
+    "https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/json/agent_to_renderer.json",
+    "https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx",
+    "https://developers.openai.com/plugins/build/chatgpt-ui",
+    "https://developers.openai.com/plugins/reference"
+  ]
+}
