@@ -135,6 +135,22 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.match(personalDelta.content[0].text,/추가 표시 0건 · 변경 1건 · 표시 제외 0건/);
   assert.match(personalDelta.content[0].text,/변경·복구 안내 우선 유지/);
   assert.deepEqual(withoutSurfaceId(personalDelta.structuredContent),withoutSurfaceId(delta.structuredContent));
+  const interfaceFeedback={taskId:payload.model.taskId,sourceRevision:payload.model.sourceRevision,
+    contextBinding:payload.contextBinding,events:[
+      {id:'synthetic-1',taskRef:payload.model.tasks[0].id,stage:'selection',kind:'reselection',reason:'lost_selection'},
+      {id:'synthetic-2',taskRef:payload.model.tasks[0].id,stage:'selection',kind:'reselection',reason:'lost_selection'},
+      {id:'synthetic-3',taskRef:payload.model.tasks[0].id,stage:'approval',kind:'repeat_input',reason:'required_confirmation'}
+    ]};
+  const reviewed=await owner.callTool({name:TOOL_NAME,arguments:{request,interfaceFeedback,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(reviewed.isError,true,JSON.stringify(reviewed));
+  assert.match(reviewed.content[0].text,/작업 진행표 · 요약/);
+  assert.match(reviewed.content[0].text,/항목 선택 \/ 재선택 \/ 기존 선택 유실 2건/);
+  assert.match(reviewed.content[0].text,/필수 확인 유지 1건/);
+  assert.deepEqual(withoutSurfaceId(reviewed.structuredContent),withoutSurfaceId(payload));
+  const rejectedFeedback=await owner.callTool({name:TOOL_NAME,arguments:{request,interfaceFeedback:{...interfaceFeedback,contextBinding:'f'.repeat(64)}},_meta:syntheticMetadata});
+  assert.notEqual(rejectedFeedback.isError,true,JSON.stringify(rejectedFeedback));
+  assert.match(rejectedFeedback.content[0].text,/인터페이스 개선 검토 보류/);
+  assert.deepEqual(withoutSurfaceId(rejectedFeedback.structuredContent),withoutSurfaceId(payload));
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);
