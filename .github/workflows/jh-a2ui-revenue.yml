@@ -26,8 +26,8 @@ jobs:
         run: |
           npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
           npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
-      - name: Verify revenue, tropical, work board and choice handoff contracts
-        run: node --test jh-server/owner-setup/a2ui/*.test.mjs jh-server/owner-setup/a2ui/tropical/*.test.mjs jh-server/owner-setup/a2ui/ops/*.test.mjs jh-server/owner-setup/a2ui/choices/*.test.mjs
+      - name: Verify revenue, tropical, work board, choice and device contracts
+        run: node --test jh-server/owner-setup/a2ui/*.test.mjs jh-server/owner-setup/a2ui/tropical/*.test.mjs jh-server/owner-setup/a2ui/ops/*.test.mjs jh-server/owner-setup/a2ui/choices/*.test.mjs jh-server/owner-setup/a2ui/device/*.test.mjs
 
   browser-contract:
     runs-on: ubuntu-24.04
@@ -51,6 +51,8 @@ jobs:
         run: node jh-server/owner-setup/a2ui/browser-check/ops-run.mjs --output artifacts/jh-a2ui-browser/ops
       - name: Verify menu choices and explicit conversation handoff without image export
         run: node jh-server/owner-setup/a2ui/browser-check/choices-run.mjs --output artifacts/jh-a2ui-browser/choices
+      - name: Verify device request handoff and independent response updates without image export
+        run: node jh-server/owner-setup/a2ui/browser-check/device-run.mjs --output artifacts/jh-a2ui-browser/device
       - name: Preserve verification receipts and failure diagnostics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

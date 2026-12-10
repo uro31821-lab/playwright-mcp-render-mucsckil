@@ -364,7 +364,14 @@ test('invalid inputs return a bounded explanation without echoing input or perfo
 
 test('the existing runtime composition connects A2UI to owner session and preserves prior registrations', () => {
   // The exact composition function used by the published host is exercised; no live listener or owner setup is started.
+  // Include the original authenticated job anchors now required by the passive
+  // device observer. The generated-owner HTTP suite exercises the full host.
   const base = [
+    '  jobs.set(id,j);',
+    'if(!eqHex56(mac,hmac56(a.secret,"complete|"+sid+"|"+j.id+"|"+dev+"|"+nonce+"|"+exp+"|"+rd)))return;',
+    'durableNativeHooks56?.acceptedCompletion(j,body.result);',
+    '    j.status="complete";j.result=body.result;j.completedAt=new Date().toISOString();',
+    '    for(const k of ["secureMac","secureNonce","securePayloadDigest"])delete j[k];',
     'function createMcp(){', '  jhAudioHost56.register({z,registerOAuthTool});', '}',
     'const server=createMcp();', '  const url=new URL(req.url||"/","http://localhost");',
     '    const html=\'<!doctype html><meta charset="utf-8">\';',
@@ -383,4 +390,10 @@ test('the existing runtime composition connects A2UI to owner session and preser
   assert.ok(source.includes('registerStationTools({z,register,'));
   assert.ok(source.includes('securitySchemes:oauthSchemes56'));
   assert.ok(source.includes('createMcp(req)'));
+  assert.ok(source.includes('registerDeviceA2uiTools({z,register,server,'));
+  assert.ok(source.indexOf('jobs.set(id,j);') < source.indexOf('jhDeviceObservations56?.recordJob(j)'));
+  assert.ok(source.indexOf('durableNativeHooks56?.acceptedCompletion(') < source.indexOf('jhDeviceObservations56?.recordCompletion(j)'));
+  assert.ok(source.indexOf('jhDeviceObservations56?.recordCompletion(j)') < source.indexOf('delete j[k]'));
+  assert.throws(() => composePeer(base.replace('durableNativeHooks56?.acceptedCompletion(j,body.result);', '')),
+    /A2UI_DEVICE_AUTHENTICATED_COMPLETION_REQUIRED/);
 });

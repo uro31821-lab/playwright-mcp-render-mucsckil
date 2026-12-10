@@ -1,0 +1,27 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"urn:jh:a2ui:device:0.1.0",
+  "protocolVersion":"1.0",
+  "catalogId":"urn:jh:a2ui:device:0.1.0",
+  "title":"JH 설정 선택·기기 응답 catalog 0.1.0",
+  "description":"제공된 카메라·EQ 설정과 마지막 기기 응답 기록을 별도로 표시하는 한정 catalog.",
+  "instructions":"선택과 검토는 로컬 표시입니다. 명시적인 적용 요청은 문맥 ACK 뒤 사용자 대화로 전달하며 직접 도구나 기기를 실행하지 않습니다. 대화 전달 상태와 원 기기 응답을 합치지 않습니다. @path 외 동적 함수는 없습니다.",
+  "metadata":{"extensions":{"jh_rendererVersion":"0.1.0","jh_readOnly":true}},
+  "components":{
+    "Column":{"type":"object","properties":{"component":{"const":"Column"},"children":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/ComponentId"}}},"required":["component","children"]},
+    "Text":{"type":"object","properties":{"component":{"const":"Text"},"text":{"oneOf":[{"type":"string","maxLength":4000},{"$ref":"#/$defs/DataBinding"}]},"variant":{"enum":["heading","subheading","body","caption"]}},"required":["component","text"]},
+    "DeviceSnapshot":{"type":"object","properties":{"component":{"const":"DeviceSnapshot"},"snapshot":{"type":"object","properties":{"@path":{"const":"/snapshot"}},"required":["@path"],"additionalProperties":false},"target":{"type":"object","properties":{"@path":{"const":"/target"}},"required":["@path"],"additionalProperties":false}},"required":["component","snapshot","target"]},
+    "DeviceOptions":{"type":"object","properties":{"component":{"const":"DeviceOptions"},"options":{"type":"object","properties":{"@path":{"const":"/options"}},"required":["@path"],"additionalProperties":false}},"required":["component","options"]},
+    "DeviceDetail":{"type":"object","properties":{"component":{"const":"DeviceDetail"},"option":{"type":"object","properties":{"@path":{"const":"/selected"}},"required":["@path"],"additionalProperties":false}},"required":["component","option"]},
+    "DeviceReview":{"type":"object","properties":{"component":{"const":"DeviceReview"},"option":{"type":"object","properties":{"@path":{"const":"/selected"}},"required":["@path"],"additionalProperties":false}},"required":["component","option"]},
+    "DeviceObservation":{"type":"object","properties":{"component":{"const":"DeviceObservation"},"observation":{"type":"object","properties":{"@path":{"const":"/observation"}},"required":["@path"],"additionalProperties":false}},"required":["component","observation"]},
+    "SourceLinks":{"type":"object","properties":{"component":{"const":"SourceLinks"},"links":{"type":"object","properties":{"@path":{"const":"/sources"}},"required":["@path"],"additionalProperties":false}},"required":["component","links"]}
+  },
+  "functions":{},
+  "$defs":{
+    "anyComponent":{"oneOf":[{"$ref":"#/components/Column"},{"$ref":"#/components/Text"},{"$ref":"#/components/DeviceSnapshot"},{"$ref":"#/components/DeviceOptions"},{"$ref":"#/components/DeviceDetail"},{"$ref":"#/components/DeviceReview"},{"$ref":"#/components/DeviceObservation"},{"$ref":"#/components/SourceLinks"}],"discriminator":{"propertyName":"component"}},
+    "anyFunction":{"not":{}},
+    "ComponentId":{"type":"string","pattern":"^[A-Za-z_][A-Za-z_0-9]*$"},
+    "DataBinding":{"type":"object","properties":{"@path":{"type":"string","pattern":"^/"}},"required":["@path"],"additionalProperties":false}
+  }
+}

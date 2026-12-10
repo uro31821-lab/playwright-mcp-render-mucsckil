@@ -11,12 +11,34 @@ import {createOpsToolHandler, getOpsWidgetHtml} from '../ops/bridge.mjs';
 import {opsFixture} from '../ops/fixtures.mjs';
 import {createChoicesToolHandler, getChoicesWidgetHtml} from '../choices/bridge.mjs';
 import {choicesFixture} from '../choices/fixtures.mjs';
+import {createDeviceToolHandler, getDeviceWidgetHtml} from '../device/bridge.mjs';
+import {deviceFixture, syntheticDeviceObservation} from '../device/fixtures.mjs';
 
 const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
 const jsonForScript = value => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 
 export function syntheticFixture({invalidCatalog = false, view = 'revenue', domain = 'food'} = {}) {
+  if (view === 'device') {
+    const request = deviceFixture(domain);
+    const now = () => Date.parse('2026-12-10T01:01:02.000Z');
+    const handler = createDeviceToolHandler({session:syntheticSession,now});
+    const result = handler({request},{_meta:syntheticMetadata});
+    if (result.isError || result.structuredContent?.status !== 'ready') throw Error('SYNTHETIC_DEVICE_RESULT_UNAVAILABLE');
+    const variants = {};
+    for (const optionId of ['option-a','option-b']) for (const name of ['applied','waiting','unknown','next-source']) {
+      const updated = structuredClone(request);
+      updated.execution = {commandId:'a'.repeat(32),optionId};
+      if (name === 'next-source') updated.options[0].label += ' · 변경된 원자료';
+      const changed = createDeviceToolHandler({session:syntheticSession,now:()=>Date.parse('2026-12-10T01:01:06.000Z'),
+        readObservation:()=>syntheticDeviceObservation(name === 'next-source' ? 'unknown' : name,optionId)})
+        ({request:updated},{_meta:syntheticMetadata});
+      if (changed.isError) throw Error('SYNTHETIC_DEVICE_VARIANT_UNAVAILABLE');
+      variants[name+':'+optionId] = {toolInput:{arguments:{request:updated}},result:changed};
+    }
+    if (invalidCatalog) result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:jh:a2ui:synthetic-unsupported-catalog';
+    return {toolInput:{arguments:{request}},result,variants};
+  }
   if (view === 'choices') {
     const request = choicesFixture(domain);
     const result = createChoicesToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
@@ -74,7 +96,7 @@ function hostPage(fixture) {
 }
 
 function widgetPage(mode, view, widgetState = false) {
-  const html = view === 'choices' ? getChoicesWidgetHtml() : view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
+  const html = view === 'device' ? getDeviceWidgetHtml() : view === 'choices' ? getChoicesWidgetHtml() : view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
   if (mode !== 'openai' && !widgetState) return html;
   // This deliberately emulates only the documented compatibility API. Pure MCP
   // mode receives no window.openai object and no invented state-recovery field.
@@ -103,9 +125,9 @@ export async function startHarness() {
     if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
     try {
       const view = url.searchParams.get('view') || 'revenue';
-      if (!['revenue', 'tropical', 'ops', 'choices'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
-      const domain = url.searchParams.get('domain') || 'food';
-      if (!['food', 'shopping', 'reservation'].includes(domain)) return send(response, 400, 'text/plain', 'Invalid synthetic domain');
+      if (!['revenue', 'tropical', 'ops', 'choices', 'device'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      const domain = url.searchParams.get('domain') || (view === 'device' ? 'camera' : 'food');
+      if (!(view === 'device' ? ['camera','audio'] : ['food','shopping','reservation']).includes(domain)) return send(response, 400, 'text/plain', 'Invalid synthetic domain');
       if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({view,
         domain,
         invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));

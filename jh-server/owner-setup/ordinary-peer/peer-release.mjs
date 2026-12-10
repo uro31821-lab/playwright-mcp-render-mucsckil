@@ -3,6 +3,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {selectAudioCandidateRuntime} from '../ebiseo-audio-v05/audio-current-selector.mjs';
 import {selectCameraCandidateRuntime} from '../kabiseo-camera-v0256/camera-current-selector.mjs';
+import {composeDeviceObservationRuntime} from '../a2ui/device/runtime.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 function one(source,original,replacement){
@@ -19,6 +20,7 @@ export function composePeer(source){
     'import {registerTropicalA2uiTools} from "../a2ui/tropical/bridge.mjs";\n'+
     'import {registerOpsA2uiTools} from "../a2ui/ops/bridge.mjs";\n'+
     'import {registerChoicesA2uiTools} from "../a2ui/choices/bridge.mjs";\n'+
+    'import {registerDeviceA2uiTools} from "../a2ui/device/bridge.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
@@ -60,6 +62,9 @@ export function composePeer(source){
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
     registerChoicesA2uiTools({z,register,server,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
+    registerDeviceA2uiTools({z,register,server,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56),
+      readObservation:request=>jhDeviceObservations56?.read(request)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
   out=one(out,html,'    if(peerChannel){peerChannel.page(res,p,validChatGptRedirect56);return;}\n'+html);
@@ -83,7 +88,7 @@ export function composePeer(source){
     if(!refresh)response='const issued=oauthTokenResponse56(rec.peer59);\n      if(rec.peer59)console.info("JH_PEER_OWNER_OAUTH CODE_EXCHANGED");\n      '+issue.replace('oauthTokenResponse56()','issued');
     out=one(out,block,'if(peerChannel&&!peerChannel.accepted(rec.peer59,p,'+refresh+')){res.writeHead(400).end(JSON.stringify({error:"invalid_grant"}));return;}\n      '+removal+'\n      '+response);
   }
-  return out;
+  return composeDeviceObservationRuntime(out);
 }
 function sources(root,env){
   const camera=!!env.JH_KABISEO_CAMERA_ENABLE;

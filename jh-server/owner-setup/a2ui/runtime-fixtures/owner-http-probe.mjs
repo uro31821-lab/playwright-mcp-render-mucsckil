@@ -14,12 +14,15 @@ import {TOOL_NAME as OPS_TOOL_NAME} from '../ops/bridge.mjs';
 import {checkOpsCatalog, checkOpsOwner} from './ops-http-checks.mjs';
 import {TOOL_NAME as CHOICES_TOOL_NAME, RESOLVE_TOOL_NAME} from '../choices/bridge.mjs';
 import {checkChoicesCatalog, checkChoicesOwner} from './choices-http-checks.mjs';
+import {TOOL_NAME as DEVICE_TOOL_NAME, RESOLVE_TOOL_NAME as DEVICE_RESOLVE_TOOL_NAME} from '../device/bridge.mjs';
+import {checkDeviceCatalog, checkDeviceOwner} from './device-http-checks.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
 const tropicalEnabled = process.env.JH_A2UI_TROPICAL_PILOT === '1';
 const opsEnabled = process.env.JH_A2UI_OPS_PILOT === '1';
 const choicesEnabled = process.env.JH_A2UI_CHOICES_PILOT === '1';
+const deviceEnabled = process.env.JH_A2UI_DEVICE_PILOT === '1';
 const imp = relative => import(pathToFileURL(ROOT + '/' + relative).href);
 const originalFetch = globalThis.fetch;
 let externalFetchAttempts = 0;
@@ -112,17 +115,19 @@ try {
   assert.equal(noAuth.status, 401); assert.equal(wrongBearer.status, 401);
   await noAuth.body?.cancel(); await wrongBearer.body?.cancel();
   const contract = JSON.parse(readFileSync(ROOT + '/catalog-diagnostics/catalog-contract.fixture.json', 'utf8'));
-  let a2uiTools = 0, outputSchemaCatalogues = 0, tropicalCatalogues = 0, opsCatalogues = 0, choicesCatalogues = 0;
+  let a2uiTools = 0, outputSchemaCatalogues = 0, tropicalCatalogues = 0, opsCatalogues = 0, choicesCatalogues = 0, deviceCatalogues = 0;
   for (const suffix of ['', '?catalog=103']) {
     const client = await connect(base, suffix, process.env.LIFE_HUB_TOKEN);
     const {tools} = await client.listTools();
-    assert.deepEqual(tools.filter(tool => ![TOOL_NAME, TROPICAL_TOOL_NAME, OPS_TOOL_NAME, CHOICES_TOOL_NAME, RESOLVE_TOOL_NAME].includes(tool.name))
+    assert.deepEqual(tools.filter(tool => ![TOOL_NAME, TROPICAL_TOOL_NAME, OPS_TOOL_NAME, CHOICES_TOOL_NAME, RESOLVE_TOOL_NAME, DEVICE_TOOL_NAME, DEVICE_RESOLVE_TOOL_NAME].includes(tool.name))
       .map(tool => tool.name).sort(), contract.fullPeerToolNames);
     tropicalCatalogues += await checkTropicalCatalog({client, tools, enabled: tropicalEnabled,
       base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
     opsCatalogues += await checkOpsCatalog({client, tools, enabled: opsEnabled,
       base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
     choicesCatalogues += await checkChoicesCatalog({client, tools, enabled: choicesEnabled,
+      base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
+    deviceCatalogues += await checkDeviceCatalog({client, tools, enabled: deviceEnabled,
       base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
     const selected = tools.filter(tool => tool.name === TOOL_NAME);
     assert.equal(selected.length, enabled ? 1 : 0);
@@ -181,8 +186,8 @@ try {
       readOnly: true, writesState: false, dispatchesTools: false});
   }
   let calendarSourceResult = false, ownerOutputValidation = false, structuredErrorResult = false;
-  let tropicalOwnerResult = false, opsOwnerResult = false, choicesOwnerResult = false;
-  if (enabled || tropicalEnabled || opsEnabled || choicesEnabled) {
+  let tropicalOwnerResult = false, opsOwnerResult = false, choicesOwnerResult = false, deviceOwnerResult = false;
+  if (enabled || tropicalEnabled || opsEnabled || choicesEnabled || deviceEnabled) {
     const token = await ownerToken(base);
     const owner = await connect(base, '?catalog=103', token);
     // tools/list installs the SDK's output validator; without it the following
@@ -193,6 +198,8 @@ try {
     if (opsEnabled) opsOwnerResult = await checkOpsOwner({owner, tools: ownerTools,
       token, ownerSubject: config.ownerSubject});
     if (choicesEnabled) choicesOwnerResult = await checkChoicesOwner({owner, tools: ownerTools,
+      token, ownerSubject: config.ownerSubject});
+    if (deviceEnabled) deviceOwnerResult = await checkDeviceOwner({owner, tools: ownerTools,
       token, ownerSubject: config.ownerSubject});
     if (enabled) {
       const ownerTool = ownerTools.find(tool => tool.name === TOOL_NAME);
@@ -251,12 +258,12 @@ try {
   assert.equal(externalFetchAttempts, 0);
   assert.equal(running.trustCreated, false);
   assert.equal(running.sessionCreated, false);
-  console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, tropicalEnabled, opsEnabled, choicesEnabled, generatedRuntime: true,
+  console.log('JH_A2UI_GENERATED_HTTP ' + JSON.stringify({pilotEnabled: enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled, generatedRuntime: true,
     runtimeSha256: built.candidateSha256, noAuth: noAuth.status, wrongBearer: wrongBearer.status,
     cataloguesChecked: 2, a2uiTools, resourceRead: enabled, ownerAuthorizationChecked: enabled,
     chatMetadataChecked: enabled, structuredResult: enabled, calendarSourceResult,
     outputSchemaCatalogues, ownerOutputValidation, structuredErrorResult, tropicalCatalogues, tropicalOwnerResult,
-    opsCatalogues, opsOwnerResult, choicesCatalogues, choicesOwnerResult,
+    opsCatalogues, opsOwnerResult, choicesCatalogues, choicesOwnerResult, deviceCatalogues, deviceOwnerResult,
     originalCatalogPreserved: true,
     externalFetchAttempts, phoneJobs: 0, production: false}));
 } finally {
