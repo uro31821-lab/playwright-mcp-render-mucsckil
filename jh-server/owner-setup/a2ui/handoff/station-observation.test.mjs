@@ -4,6 +4,8 @@ import {mkdtempSync, chmodSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {projectStationHandoff} from './station-observation.mjs';
+import {buildHandoffModel,resolveHandoffSelection,handoffContextBinding} from './model.mjs';
+import {handoffText} from './presentation.mjs';
 import {createStationBridge} from '../../station-web/bridge.mjs';
 import {openStationQueue} from '../../station-web/queue.mjs';
 import * as contract from '../../station-checkout/contract.mjs';
@@ -345,4 +347,92 @@ test('real Station bridge and encrypted queue preserve owner/chat binding withou
     metadata: {...metadata, 'openai/session': 'other-synthetic-chat'}, now: NOW}), {code: 'A2UI_HANDOFF_STATION_SOURCE_UNAVAILABLE'});
   assert.equal(queue.claim(workerHash, worker).status, 'idle');
   assert.equal(queue.enqueue(binding, 'synthetic-station-request-0001', task, workerHash, worker.hostname).jobId, queued.jobId);
+});
+
+test('보조 응답 단절 시 마지막 원 결과 기록을 보존하고 현재 단계와 분리한다',async()=>{
+  const raw=job(),before=clone(raw);
+  const f=ports([raw],{receiver:{status:'service_unavailable'}});
+  const out=await f.project();
+  const gap=out.records.find(r=>r.id==='station-progress-gap');
+  const record=out.records.find(r=>r.id==='station-record-0');
+  assert.equal(gap.state,'unconfirmed');
+  assert.equal(gap.statusLabel,'현재 단계 미확인');
+  assert.equal(gap.recordedAt,new Date(raw.result.execution.finishedAt).toISOString());
+  assert.equal(gap.checkedAt,new Date(NOW).toISOString());
+  assert.equal(gap.fields[0].value,'결제 내용 확인 단계');
+  assert.equal(gap.fields[1].value,gap.recordedAt);
+  assert.ok(record.fields.some(x=>x.value==='230,000원 (KRW)'));
+  assert.equal(out.records.find(r=>r.id==='station-receiver').recordedAt,null);
+  assert.deepEqual(out.actions.map(a=>a.id),['inspect-record']);
+  assert.equal(out.safety.requiresResultInspection,true);
+  assert.equal(out.safety.userControlsRequired,false);
+  assert.equal(out.safety.currentExternalResultVerified,false);
+  assert.equal(out.safety.automaticReplayAllowed,false);
+  assert.deepEqual(raw,before);
+  assert.deepEqual(f.calls.map(x=>x[0]),['status','health']);
+});
+test('휴대폰 조회 타임아웃과 실행기 재연결 상태는 기존 작업 재실행으로 연결하지 않는다',async()=>{
+  const timeout=ports();
+  timeout.service.checkout.phone=()=>{throw Object.assign(Error('synthetic timeout'),{code:'ETIMEDOUT'});};
+  const disconnected=await timeout.project({...request,channelId});
+  assert.equal(disconnected.records.find(r=>r.id==='station-phone').statusLabel,'휴대폰 응답 미확인');
+  assert.equal(disconnected.records.find(r=>r.id==='station-progress-gap').statusLabel,'현재 단계 미확인');
+  assert.deepEqual(disconnected.actions.map(a=>a.id),['inspect-record']);
+  const receiver={...health(),status:'worker_reconnecting'};
+  const reconnecting=await ports([job()],{receiver}).project();
+  assert.equal(reconnecting.records.find(r=>r.id==='station-progress-gap').state,'unconfirmed');
+  assert.equal(reconnecting.records.find(r=>r.id==='station-receiver').recordedAt,new Date(receiver.lastSeenAt).toISOString());
+  assert.deepEqual(reconnecting.actions.map(a=>a.id),['inspect-record']);
+});
+test('접수 후 결과가 없는 작업에는 마지막 실행기 확인 시각을 만들지 않는다',async()=>{
+  const raw={status:'queued',jobId:id(1),taskDigest:'1'.repeat(64)};
+  const f=ports([raw],{receiver:{status:'service_unavailable'}});
+  const out=await f.project();
+  const gap=out.records.find(r=>r.id==='station-progress-gap');
+  assert.equal(gap.recordedAt,null);
+  assert.equal(gap.fields[0].value,null);
+  assert.equal(gap.fields[1].value,null);
+  assert.equal(out.source.recordedAt,null);
+  const previous=job(1,{phoneContinuationJobId:id(2)});
+  const next={status:'claimed',jobId:id(2),taskDigest:'2'.repeat(64),worker:{...worker}};
+  const continued=await ports([previous,next],{receiver:{status:'service_unavailable'}}).project();
+  assert.equal(continued.records.find(r=>r.id==='station-progress-gap').recordedAt,new Date(previous.result.execution.finishedAt).toISOString());
+  assert.deepEqual(continued.actions[0].resolution.arguments,{jobId:id(2)});
+});
+test('보조 조회의 접근 거절·위조 응답·원 작업 실패는 단절 복구로 숨기지 않는다',async()=>{
+  for(const [receiver,code] of [
+    [{status:'owner_authorization_required'},'A2UI_HANDOFF_STATION_AUTH_REQUIRED'],
+    [{status:'chat_session_required'},'A2UI_HANDOFF_STATION_CHAT_REQUIRED'],
+    [{status:'service_unavailable',forged:true},'A2UI_HANDOFF_STATION_SOURCE_UNAVAILABLE'],
+    [{status:'ready'},'A2UI_HANDOFF_STATION_INVALID_SOURCE']]){
+    await assert.rejects(ports([job()],{receiver}).project(),{code});
+  }
+  const broken=ports();
+  broken.service.checkout.health=()=>{throw Error('unexpected internal failure');};
+  await assert.rejects(broken.project(),{code:'A2UI_HANDOFF_STATION_UNAVAILABLE'});
+  const absent=ports([]);
+  await assert.rejects(absent.project(),{code:'A2UI_HANDOFF_STATION_SOURCE_UNAVAILABLE'});
+});
+test('연결 중단과 복구는 기존 선택 결속을 무효화하며 결과 재확인만 허용한다',async()=>{
+  const f=ports(),key='a'.repeat(64);
+  const options={bindingKey:key,service:f.service,session,metadata,now:NOW};
+  const old=await buildHandoffModel(request,options);
+  const choice=(model,actionId)=>({schema:'jh.a2ui.handoff-selection.v1',taskId:model.taskId,
+    sourceRevision:model.sourceRevision,contextBinding:handoffContextBinding(key,model),actionId});
+  const oldHealth=f.service.checkout.health;
+  f.service.checkout.health=()=>({status:'service_unavailable'});
+  const interrupted=await buildHandoffModel(request,options);
+  assert.equal(interrupted.taskId,old.taskId);
+  assert.notEqual(interrupted.sourceRevision,old.sourceRevision);
+  assert.match(handoffText(interrupted),/현재 단계 미확인/);
+  assert.match(handoffText(interrupted),/마지막 실행기 결과 기록: 결제 내용 확인 단계/);
+  await assert.rejects(resolveHandoffSelection(request,choice(old,'open-user-surface'),options),/SELECTION_BINDING_MISMATCH/);
+  const checked=await resolveHandoffSelection(request,choice(interrupted,'inspect-record'),options);
+  assert.equal(checked.requiresResultInspection,true);
+  assert.equal(checked.externalExecutionAllowed,false);
+  await assert.rejects(resolveHandoffSelection(request,choice(interrupted,'open-user-surface'),options),/ACTION_NOT_FOUND/);
+  f.service.checkout.health=oldHealth;
+  const recovered=await buildHandoffModel(request,options);
+  assert.notEqual(recovered.sourceRevision,interrupted.sourceRevision);
+  await assert.rejects(resolveHandoffSelection(request,choice(interrupted,'inspect-record'),options),/SELECTION_BINDING_MISMATCH/);
 });
