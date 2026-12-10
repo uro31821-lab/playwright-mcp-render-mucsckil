@@ -11,6 +11,7 @@ on:
       - 'jh-server/owner-setup/station-checkout/**'
       - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
+      - 'jh-server/owner-setup/ordinary-peer/owner-pin*.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
@@ -26,6 +27,7 @@ on:
       - 'jh-server/owner-setup/station-checkout/**'
       - 'jh-server/owner-setup/station-web-worker/**'
       - 'jh-server/owner-setup/ordinary-peer/owner-channel.mjs'
+      - 'jh-server/owner-setup/ordinary-peer/owner-pin*.mjs'
       - 'jh-server/owner-setup/ordinary-peer/peer-release.mjs'
       - 'jh-server/owner-setup/station-readonly/**'
       - 'jh-server/owner-setup/server-continuation/life-checkpoint-store.mjs'
@@ -86,7 +88,7 @@ jobs:
         env:
           CI: 'true'
         run: |
-          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/*.test.mjs jh-server/owner-setup/notebooklm-worker/*.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/*.test.mjs jh-server/owner-setup/notebooklm-worker/*.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs jh-server/owner-setup/ordinary-peer/owner-pin.test.mjs
   station-windows-installer:
     runs-on: windows-2022
     timeout-minutes: 15
