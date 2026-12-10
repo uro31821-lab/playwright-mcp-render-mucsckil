@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME, RESOLVE_TOOL_NAME} from '../choices/bridge.mjs';
 import {choicesFixture} from '../choices/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
+import {checkPilotPresentation} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false});
 const selectionFor = (payload, choiceId) => ({schema: 'jh.a2ui.choice-selection.v1',
@@ -40,7 +41,7 @@ export async function checkChoicesCatalog({client, tools, enabled, base, suffix,
     assert(wire.securitySchemes.some(s => s.type === 'oauth2'));
     assert.deepEqual(wire.outputSchema, tool.outputSchema);
   }
-  assert.equal(tools.find(t => t.name === TOOL_NAME)._meta['openai/outputTemplate'], RESOURCE_URI);
+  checkPilotPresentation(tools.find(t => t.name === TOOL_NAME), RESOURCE_URI);
   assert.equal(tools.find(t => t.name === RESOLVE_TOOL_NAME)._meta['openai/outputTemplate'], undefined);
   assert.equal((await client.listResources()).resources.filter(r => r.uri === RESOURCE_URI).length, 1);
   const {contents} = await client.readResource({uri: RESOURCE_URI});
