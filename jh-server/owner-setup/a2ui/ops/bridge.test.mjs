@@ -9,7 +9,7 @@ import {syntheticSession, syntheticMetadata} from '../fixtures.mjs';
 import {opsFixture} from './fixtures.mjs';
 import {opsText} from './presentation.mjs';
 import {createOpsOutputContract} from './output-schema.mjs';
-import {registerOpsA2uiTools, opsPilotEnabled, getOpsWidgetHtml,
+import {registerOpsA2uiTools, opsPilotEnabled, getOpsWidgetHtml, createOpsToolHandler,
   TOOL_NAME, RESOURCE_URI, RESOURCE_MIME, PILOT_FLAG, ADAPTER_VERSION} from './bridge.mjs';
 
 async function fixture(t, {enabled = true, session = syntheticSession, mutateResult} = {}) {
@@ -150,4 +150,44 @@ test('ready validation requires the complete matching result, and the actual cli
   const rejected = await malformed.call();
   assert.equal(rejected.isError, true);
   assert.match(rejected.content[0].text, /Output validation error/);
+});
+
+test('문자 전송에서도 원자료 거부 단계와 허용된 오류 분류를 확인한다', async t => {
+  const {call} = await fixture(t);
+  const cases = [
+    [request => {request.selectedTaskId = 'private-selection-sentinel';}, 'A2UI_OPS_SELECTION_INVALID'],
+    [request => {request.selectedTaskId = null;}, 'A2UI_OPS_SELECTION_INVALID'],
+    [request => {request.source.storeRevision++;}, 'A2UI_OPS_SOURCE_BINDING_MISMATCH']
+  ];
+  for (const [change, code] of cases) {
+    const request = opsFixture();
+    change(request);
+    const before = structuredClone(request);
+    const result = await call(request);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.structuredContent, failure(code));
+    assert.match(result.content[0].text, /확인 단계: 원자료·업무 상태 대조/);
+    assert.ok(result.content[0].text.includes('오류 분류: ' + code));
+    assert.doesNotMatch(result.content[0].text, /private-selection-sentinel/);
+    assert.deepEqual(request, before);
+  }
+});
+
+test('최종 검증 오류의 비공개 내용은 문자 진단에 노출하지 않는다', () => {
+  const handler = createOpsToolHandler({session: syntheticSession, validateReady() {
+    throw Object.assign(new Error('synthetic-private-error-sentinel'), {
+      code: 'A2UI_OPS_PRIVATE_TEST_SENTINEL'
+    });
+  }});
+  const request = opsFixture(), before = structuredClone(request);
+  const result = handler({request}, {_meta: syntheticMetadata});
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredContent, failure('A2UI_OPS_PRIVATE_TEST_SENTINEL'));
+  assert.match(result.content[0].text, /확인 단계: 최종 응답 검증/);
+  assert.match(result.content[0].text, /오류 분류: invalid_ops_request/);
+  assert.doesNotMatch(result.content[0].text, /synthetic-private-error-sentinel|PRIVATE_TEST_SENTINEL/);
+  assert.deepEqual(request, before);
+  const denied = createOpsToolHandler({session: () => null})({request}, {_meta: syntheticMetadata});
+  assert.deepEqual(denied.structuredContent, failure('owner_authorization_required'));
+  assert.doesNotMatch(denied.content[0].text, /확인 단계:|오류 분류:/);
 });
