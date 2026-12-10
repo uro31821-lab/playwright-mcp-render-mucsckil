@@ -8,7 +8,7 @@
 import {menuScope} from './menu-scope.mjs';
 
 export const PRESENTATION_FLAG = 'JH_A2UI_PRESENTATION';
-export const DEFAULT_PRESENTATION = 'chat';
+export const DEFAULT_PRESENTATION = 'text';
 
 const DISPLAY_LISTS = new Map([
   ['jh_a2ui_revenue', 'periods'],
@@ -20,7 +20,7 @@ const DISPLAY_LISTS = new Map([
 ]);
 const RESOLVERS = new Set(['jh_a2ui_choice_resolve', 'jh_a2ui_device_resolve', 'jh_a2ui_handoff_resolve']);
 export const CHAT_NUMBER_HINT = '화면이나 버튼이 없어도 위 목록의 번호 또는 정확한 항목명으로 같은 업무를 이어갈 수 있습니다. 선택은 자료 확인·검토 요청이며 실행이나 승인이 아닙니다.';
-const DISPLAY_GUIDANCE = ' 기본 표시는 ChatGPT 대화창의 짧은 요약·연한 배경의 내용별 묶음·번호 선택입니다. ' +
+const DISPLAY_GUIDANCE = ' 기본 표시는 ChatGPT 대화창의 짧은 한글 요약·연한 배경의 내용별 묶음·번호 선택입니다. 핵심 결과와 다음 선택을 먼저 표시하고 카드·그래프는 요청했거나 실제 도움이 될 때만 보조로 사용합니다. ' +
   '현재 선택한 GPT 모델과 사고 수준을 유지합니다. 화면 요소를 지원하지 않으면 일반 글자 번호 목록으로 표시하며 모델 변경을 요구하지 않습니다. ' +
   '클라이언트에서 플러그인 도구를 직접 호출하지 말고 사용자의 선택을 이 대화에 전달한 후 담당 비서가 같은 소유자·대화의 원자료를 다시 확인합니다. ' +
   '직전 표시 목록의 담당 비서와 업무 구분, 번호, 정확한 항목 및 원자료 버전을 함께 보존합니다. 여러 목록이 열려 번호가 모호하면 어느 업무인지 먼저 확인합니다. ' +
@@ -37,7 +37,7 @@ const RESOLVE_GUIDANCE = ' 대화창 모드에서는 직전 실제 표시 메뉴
 
 export function a2uiPresentation(env = process.env) {
   const value = env[PRESENTATION_FLAG] ?? DEFAULT_PRESENTATION;
-  if (value !== 'chat' && value !== 'widget') throw Error('JH_A2UI_PRESENTATION_INVALID');
+  if (value !== 'text' && value !== 'chat' && value !== 'widget') throw Error('JH_A2UI_PRESENTATION_INVALID');
   return value;
 }
 
@@ -58,25 +58,39 @@ export function chatFirstToolRegistration(name, options, env = process.env) {
   return {...options, description, _meta: meta};
 }
 
-/** Append plain-text guidance to an existing ready read, never fabricate data. */
+/** 읽기 전용 원결과를 유지하면서 문자·번호를 우선한다.
+ * text 모드는 원 도구가 구성·검증한 카드 데이터의 중복 전송만 제거한다.
+ * chat 및 widget 호환 모드와 원자료 모델·권한·선택 결속은 유지한다. */
 export function chatFirstToolResult(name, result, env = process.env) {
   const list = DISPLAY_LISTS.get(name);
-  if (!list || a2uiPresentation(env) !== 'chat') return result;
+  if (!list) return result;
+  const mode=a2uiPresentation(env);
+  if (mode==='widget') return result;
   const payload = result?.structuredContent;
   if (result?.isError || payload?.status !== 'ready' || payload?.readOnly !== true ||
       payload?.dispatchesTools !== false || !Array.isArray(payload?.model?.[list]) ||
-      !payload.model[list].length || !Array.isArray(result.content)) return result;
-  const index = result.content.findIndex(part => part?.type === 'text' && typeof part.text === 'string');
-  if (index === -1 || result.content[index].text.endsWith(CHAT_NUMBER_HINT)) return result;
+      !Array.isArray(result.content)) return result;
+  const index = result.content.findIndex(part => part?.type === 'text' && typeof part.text === 'string' && part.text.trim().length);
+  if (index === -1) return result;
   const scope=menuScope(name,payload.model,payload.contextBinding);
-  const routing=scope ? '업무 구분: '+scope.label+'\n목록 구분값: '+scope.ref+'\n' : '';
-  const content = result.content.map((part, i) => i === index
-    ? {...part, text: part.text + '\n\n' + routing + CHAT_NUMBER_HINT} : part);
-  return {...result, content};
+  let next=result;
+  if(payload.model[list].length&&!result.content[index].text.endsWith(CHAT_NUMBER_HINT)){
+    const routing=scope ? '업무 구분: '+scope.label+'\n목록 구분값: '+scope.ref+'\n' : '';
+    const content=result.content.map((part,i)=>i===index?{...part,text:part.text+'\n\n'+routing+CHAT_NUMBER_HINT}:part);
+    next={...result,content};
+  }
+  // 원 핸들러의 엄격한 ready 검증은 이 래퍼 전에 수행된다.
+  // 원자료 결속·카드 구조가 없는 비정상 결과는 추측하여 축소하지 않는다.
+  if(mode==='text'&&scope&&Array.isArray(payload.a2ui)&&payload.a2ui.length===1&&
+    payload.a2ui[0]?.version==='1.0'&&payload.a2ui[0]?.createSurface){
+    const {a2ui:_surface,...retained}=payload;
+    next={...next,structuredContent:retained};
+  }
+  return next;
 }
 
 /** Install only on the six read-only presentation tools, not their resolvers. */
 export function chatFirstToolHandler(name, handler, env = process.env) {
-  if (!DISPLAY_LISTS.has(name) || a2uiPresentation(env) !== 'chat') return handler;
+  if (!DISPLAY_LISTS.has(name) || a2uiPresentation(env) === 'widget') return handler;
   return async (args, extra) => chatFirstToolResult(name, await handler(args, extra), env);
 }
