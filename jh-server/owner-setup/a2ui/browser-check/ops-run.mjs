@@ -94,7 +94,11 @@ async function reviewBoard(page, data) {
     const rendered = table.locator('tbody tr[data-task-id="' + row.id + '"]');
     assert.equal(await rendered.getAttribute('data-status'), row.status);
     const text = await rendered.innerText();
-    for (const field of [row.card.title, row.card.owner, row.card.statusLabel, row.card.resultNotice, row.card.reviewNotice].filter(Boolean)) assert(text.includes(field));
+    for (const field of [row.card.title, row.card.owner, row.card.statusLabel, row.card.resultNotice].filter(Boolean))
+      assert(text.includes(field), 'Task table field missing: ' + field);
+    // The table uses a short review label; the selected detail below checks
+    // the complete original reviewNotice without shortening its meaning.
+    if (row.card.reviewNotice) assert(text.includes('재검토 필요'), 'Task table review marker missing');
   }
   const observed = await widget(page).locator('.jh-ops-snapshot').evaluate(node => ({freshness: node.dataset.freshness,
     text: node.textContent, dates: Object.fromEntries([...node.querySelectorAll('dt')].map(term => [term.textContent, term.nextElementSibling.textContent]))}));
