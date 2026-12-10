@@ -37,15 +37,20 @@ it has no effect on non-A2UI tools.
 3. Use a `pressable` with an explicit foreground text color and at least a
    comfortable 44–48px touch target, or a supported choice input. Do not rely
    on a black filled default button. Include **"reply 1"** text fallback.
+   Keep the owner’s chosen model and reasoning level; plain numbered text is
+   the default whenever visual controls are unavailable.
 4. Clicking a card sends only a **clear, short user choice** to the same chat
    through ChatGPT's native `GenUI.issueNewTurn` action. Do **not** attempt
    `GenUI.runAction('mcp__Developer_mode_MCP__...')` from DIL; this host can
    report "plugin tool not enabled" even when the assistant itself can call it.
-5. On the follow-up assistant turn, retrieve/inspect the **current original**
-   record through the JH connected tool again. Use returned taskId,
-   sourceRevision, contextBinding and selected action when invoking any
-   source-bound resolver. Never invent or send these hashes from a static
-   DIL button; stale/revised/conflicting sources require fresh review.
+5. Keep the exact numbered menu that was actually shown, including its
+   original task, source revision, context binding and selected item. On the
+   follow-up turn, read the current original record again. Submit the prior
+   selection binding and the current source request to the existing resolver
+   for comparison. Never replace an old selection with a new binding, map an
+   old number to a different item, or infer a missing selection. If the source,
+   menu, order, or conditions change, or the choice is ambiguous, present the
+   current options for fresh review without executing anything.
 6. The same owner and actual ChatGPT chat are still authenticated by the
    underlying connector. A chat message is **not** consent to run payments,
    bookings, refunds, account modifications, orders or authentication steps.
