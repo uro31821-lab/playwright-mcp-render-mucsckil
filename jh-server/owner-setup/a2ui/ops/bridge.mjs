@@ -2,9 +2,8 @@
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {ownerSessionBinding} from '../bridge.mjs';
-import {buildOpsModel} from './model.mjs';
-import {createOpsRequestSchema} from './request-schema.mjs';
-import {opsText} from './presentation.mjs';
+import {buildOpsChatUpdate} from './delta.mjs';
+import {createOpsRequestSchema,createOpsPreviousSchema} from './request-schema.mjs';
 import {buildOpsSurface} from './surface.mjs';
 import {createOpsOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
@@ -85,9 +84,9 @@ export function createOpsToolHandler({session, validateReady}) {
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required'
       ? '현재 대화 연결을 확인한 뒤 같은 작업 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
     try {
-      if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'request'))
+      if (!args || !Object.hasOwn(args,'request') || Object.keys(args).some(key=>!['request','previous'].includes(key)))
         return failure('invalid_ops_request', '기존 작업 원장의 관리 조회 결과와 자료 시각을 확인해 주세요.');
-      const model = buildOpsModel(args.request, {bindingKey: owner.digest});
+      const {model,text} = buildOpsChatUpdate(args.request,args.previous,owner.digest);
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       const structuredContent = {status: 'ready', model, a2ui: [buildOpsSurface(model)], contextBinding,
         readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false,
@@ -95,7 +94,7 @@ export function createOpsToolHandler({session, validateReady}) {
           adapter: 'jh-a2ui-ops-adapter@' + ADAPTER_VERSION, protocol: 'A2UI 1.0',
           sourceRevision: model.sourceRevision}};
       if (validateReady) validateReady(structuredContent);
-      return {content: [{type: 'text', text: opsText(model)}], structuredContent,
+      return {content: [{type: 'text', text}], structuredContent,
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
       const code = typeof error?.code === 'string' && /^A2UI_OPS_[A-Z0-9_]{1,64}$/.test(error.code)
@@ -123,11 +122,12 @@ export function registerOpsA2uiTools({z, register, server, session, env = proces
       '기존 비서의 글 답변은 해당 비서 이름과 해골깃발 형식을 유지하며 이 도구는 표·건수·선택 상세만 표시합니다. ' +
       '하던 일 또는 계속 요청은 원장에서 현재 대화에 등록된 업무만 이어보기 후보로 사용합니다. 마지막 수정일·첫 항목·상세 선택으로 업무를 추측하지 않으며 최신 원장 확인 전 자동 재개하지 않습니다. ' +
       '원장을 조회하지 못했으면 호출하지 말고 조회 불가를 알려주세요. 가상 작업·예시 상태를 실제 원장으로 넣지 않습니다. ' +
+      '부분 갱신은 같은 대화의 이전 조회 요청과 당시 결과의 taskId/sourceRevision/contextBinding을 previous에 전달하고 현재 원장 요청을 새로 읽어 비교합니다. 이전 상세 선택이 남아 있고 새 선택이 없으면 상세를 유지합니다. 현재 원장 미확인·결속 불일치·이전 선택 누락이면 전체 목록에서 다시 확인합니다. 이 기능은 저장이나 재실행이 아닙니다. ' +
       '진행 준비와 도구 실행, 사용자 응답 대기와 승인, 작업 완료와 비서 기능 검증을 구분합니다. ' +
       '원자료의 상태를 그대로 보여주며 오늘 파일을 읽었다는 이유로 외부 결과 확인 시각을 갱신하지 않습니다. ' +
       '작업 선택은 상세 보기만 바꾸며 기존 번호 메뉴 소비·원장 저장·재개·승인·도구 실행을 수행하지 않습니다. ' +
       '인증된 서버가 표시 식별자를 생성하므로 사용자에게 내부 ID나 JSON 작성을 요구하지 않습니다.',
-    inputSchema: {request: createOpsRequestSchema(z)}, outputSchema: output.schema,
+    inputSchema: {request: createOpsRequestSchema(z),previous:createOpsPreviousSchema(z).optional()}, outputSchema: output.schema,
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
