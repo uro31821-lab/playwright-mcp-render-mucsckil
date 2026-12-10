@@ -115,6 +115,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
   if(!handoffPilotEnabled(env))return false;
   const output=createHandoffOutputContract(z,{adapterVersion:ADAPTER_VERSION}),resolved=createHandoffResolveOutputContract(z);
   for(const [name,uri] of [['jh-a2ui-handoff',RESOURCE_URI],['jh-a2ui-handoff-mobile',MOBILE_RESOURCE_URI],
+    ['jh-a2ui-handoff-compact','ui://jh-a2ui/handoff-v0.1.5.html'],
     ['jh-a2ui-handoff-delivery','ui://jh-a2ui/handoff-v0.1.4.html'],
     ['jh-a2ui-handoff-review','ui://jh-a2ui/handoff-v0.1.3.html'],
     ['jh-a2ui-handoff-cancel','ui://jh-a2ui/handoff-v0.1.2.html'],
