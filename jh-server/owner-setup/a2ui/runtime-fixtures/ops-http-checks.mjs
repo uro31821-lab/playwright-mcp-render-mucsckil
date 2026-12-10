@@ -119,12 +119,22 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.notEqual(personal.isError,true,JSON.stringify(personal));
   assert.match(personal.content[0].text,/작업 진행표 · 요약/);
   assert.match(personal.content[0].text,/개인 맞춤 표시 · 제공된 에비서 기록 기준/);
-  assert.deepEqual(personal.structuredContent,payload);
+  // 화면마다 새 식별자를 발급하되 원자료, 구성, 번호, 결속 및 권한은 동일해야 한다.
+  const withoutSurfaceId=value=>{
+    const copy=structuredClone(value);
+    for(const envelope of copy.a2ui){
+      assert.match(envelope.createSurface.surfaceId,/^ops_[0-9a-f_]+$/);
+      delete envelope.createSurface.surfaceId;
+    }
+    return copy;
+  };
+  assert.notEqual(personal.structuredContent.a2ui[0].createSurface.surfaceId,payload.a2ui[0].createSurface.surfaceId);
+  assert.deepEqual(withoutSurfaceId(personal.structuredContent),withoutSurfaceId(payload));
   const personalDelta=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous,displayPreferences},_meta:syntheticMetadata});
   assert.notEqual(personalDelta.isError,true,JSON.stringify(personalDelta));
   assert.match(personalDelta.content[0].text,/추가 표시 0건 · 변경 1건 · 표시 제외 0건/);
   assert.match(personalDelta.content[0].text,/변경·복구 안내 우선 유지/);
-  assert.deepEqual(personalDelta.structuredContent,delta.structuredContent);
+  assert.deepEqual(withoutSurfaceId(personalDelta.structuredContent),withoutSurfaceId(delta.structuredContent));
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);
