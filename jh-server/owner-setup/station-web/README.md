@@ -187,6 +187,34 @@ read private typed values, or operate the private input endpoint.
 | `outcome_unknown` | Do not repeat the effect. Refresh an available private frame or close; new input remains blocked. |
 | `returned` | Read the observed summary and continue in the original conversation. This state is not purchase confirmation. |
 
+### Product selection and phone order preparation
+
+An exact Samsung Korea Buds4 Pro product URL can resolve to a one-unit
+`draft`. This public choice carries no price or address. Resolve is read-only.
+Check `execution.status` independently. A draft cannot create a PC profile,
+authorize a new URL or constitute a merchant order. No merchant profile
+is enabled by this change.
+
+With a matching reviewed profile, open the selected URL with the returned
+profile binding, wait for its observed result, then attach `jh_station_phone`
+to that job. Only the authenticated phone owner can start preparation with
+the displayed button. The server uses the encrypted original choice and
+consumes at most one reviewed model, color, count or order-review control at
+a time. It never uses a product-page “구매하기” button. Private login and
+challenge steps pause preparation. After the owner resumes, keep the same
+phone channel and browser. Other checkout tasks retain their normal return
+behavior. Unknown controls, ambiguity, failed work or uncertainty stop the
+plan. Refreshing or reading a status cannot start a plan.
+
+The observed review must identify the exact merchant and product, SKU,
+color and quantity, with merchandise, shipping and discount amounts that
+reconcile to a positive KRW total. Missing evidence blocks payment handoff.
+An unchanged matching review can transition to the private user viewport.
+A changed matching review requires fresh owner confirmation. Only the user
+can submit payment. Test fixtures exercise this contract without a purchase.
+Live deployment still requires identifying and reviewing the actual merchant
+screens, allowed requests, entry URLs and summary fields on the receiver.
+
 Each new user action gets one request UUID. A transport retry keeps the identical
 UUID and body; private effects are not automatically executed a second time.
 The channel expires after at most ten minutes. Expiry or server restart revokes
