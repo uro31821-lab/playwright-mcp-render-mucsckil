@@ -17,7 +17,7 @@ function read(file){
 export function composePeer(source){
   let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
     'import {registerA2uiTools} from "../a2ui/bridge.mjs";\n'+
-    'import {chatFirstToolRegistration} from "../a2ui/chat-first.mjs";\n'+
+    'import {chatFirstToolRegistration,chatFirstToolHandler} from "../a2ui/chat-first.mjs";\n'+
     'import {registerTropicalA2uiTools} from "../a2ui/tropical/bridge.mjs";\n'+
     'import {registerOpsA2uiTools} from "../a2ui/ops/bridge.mjs";\n'+
     'import {registerChoicesA2uiTools} from "../a2ui/choices/bridge.mjs";\n'+
@@ -52,7 +52,7 @@ export function composePeer(source){
     },name==='jh_ask_peer'?(args,extra)=>{
       const handled=stationPeerCompat(args,extra);
       return handled===null?handler(args,extra):handled;
-    }:handler);
+    }:chatFirstToolHandler(name,handler,process.env));
     };
     peerChannel.register(z,register,()=>peerChannel.current(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56));
     registerNotebookTools({z,register,service:()=>notebookBridge,
