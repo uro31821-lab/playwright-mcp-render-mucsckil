@@ -80,30 +80,61 @@ const failure = (status, text) => ({isError: true,
   structuredContent: {status, readOnly: true, writesState: false,
     dispatchesTools: false, authorizesExecution: false}});
 
+// Report only bounded stage names and known classifications. The host may
+// discard structured error data, so retain safe diagnostics in the text.
+const OPS_FAILURE_STAGES = Object.freeze({
+  request: '요청 형식 확인',
+  source: '원자료·업무 상태 대조',
+  presentation: '문자 안내 구성',
+  surface: '화면 구성',
+  output: '최종 응답 검증'
+});
+const OPS_PUBLIC_ERRORS = new Set([
+  'AUTHENTICATED_BINDING_REQUIRED', 'CAPABILITY_MISMATCH', 'CARD_MISMATCH',
+  'CARD_SAFETY_MISMATCH', 'COMPLETION_MISMATCH', 'CONDITION_MISMATCH',
+  'DATA_LIMIT', 'DUPLICATE_CAPABILITY', 'DUPLICATE_EFFECT', 'DUPLICATE_ROLE',
+  'DUPLICATE_SOURCE', 'DUPLICATE_STEP', 'DUPLICATE_TASK',
+  'EFFECT_EVIDENCE_REQUIRED', 'INVALID_JSON', 'LATEST_OBSERVATION_INCOMPLETE',
+  'LATEST_OBSERVATION_MISMATCH', 'MENU_BINDING_MISMATCH',
+  'OPERATIONS_EVIDENCE_MISMATCH', 'REQUEST_INVALID', 'REVIEW_BINDING_MISMATCH',
+  'SELECTION_INVALID', 'SOURCE_BINDING_MISMATCH', 'SOURCE_INVALID',
+  'TASK_BINDING_MISMATCH', 'TASK_COUNT_MISMATCH', 'TIME_INVALID',
+  'TIME_MISMATCH'
+].map(code => 'A2UI_OPS_' + code));
+function failureDetail(stage, code) {
+  return '\n확인 단계: ' + OPS_FAILURE_STAGES[stage] +
+    '\n오류 분류: ' + (OPS_PUBLIC_ERRORS.has(code) ? code : 'invalid_ops_request');
+}
+
 export function createOpsToolHandler({session, validateReady}) {
   return (args, extra = {}) => {
     const owner = ownerSessionBinding(session(), extra._meta);
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required'
       ? '현재 대화 연결을 확인한 뒤 같은 작업 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
+    let stage = 'request';
     try {
       if (!args || !Object.hasOwn(args,'request') || Object.keys(args).some(key=>!['request','previous','displayPreferences','interfaceFeedback'].includes(key)))
-        return failure('invalid_ops_request', '기존 작업 원장의 관리 조회 결과와 자료 시각을 확인해 주세요.');
+        return failure('invalid_ops_request', '기존 작업 원장의 관리 조회 결과와 자료 시각을 확인해 주세요.' + failureDetail(stage, 'invalid_ops_request'));
+      stage = 'source';
       const {model,text} = buildOpsChatUpdate(args.request,args.previous,owner.digest);
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
+      stage = 'presentation';
       const personalizedText=applyOpsDisplayPreferences({model,text,preferences:args.displayPreferences,contextBinding,partialUpdate:args.previous!==undefined});
       const displayText=appendOpsInterfaceReview({model,text:personalizedText,contextBinding,feedback:args.interfaceFeedback});
+      stage = 'surface';
       const structuredContent = {status: 'ready', model, a2ui: [buildOpsSurface(model)], contextBinding,
         readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false,
         provenance: {renderer: 'jh-a2ui-ops-renderer@' + RENDERER_VERSION,
           adapter: 'jh-a2ui-ops-adapter@' + ADAPTER_VERSION, protocol: 'A2UI 1.0',
           sourceRevision: model.sourceRevision}};
+      stage = 'output';
       if (validateReady) validateReady(structuredContent);
       return {content: [{type: 'text', text:displayText}], structuredContent,
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
       const code = typeof error?.code === 'string' && /^A2UI_OPS_[A-Z0-9_]{1,64}$/.test(error.code)
         ? error.code : 'invalid_ops_request';
-      return failure(code, '기록된 작업 상태·근거·원본 시각을 확인해 주세요. 원장 조회 실패를 빈 작업 목록이나 완료 상태로 바꾸지 않았습니다.');
+      return failure(code, '기록된 작업 상태·근거·원본 시각을 확인해 주세요. 원장 조회 실패를 빈 작업 목록이나 완료 상태로 바꾸지 않았습니다.' + failureDetail(stage, code));
     }
   };
 }
