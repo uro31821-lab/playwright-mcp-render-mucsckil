@@ -184,6 +184,39 @@ test('owner-only preparation projects a bounded draft and accepts no choices fro
   assert.equal((await f.state(session)).value.frame,undefined,'a mismatched draft cannot expose a payment frame');
 });
 
+const optOuts = ['삼성케어플러스 신청 안 함','나눠서 결제 신청 안 함'].map((label,i) =>
+  ({ref:'r_' + (i ? 'e' : 'd').repeat(32),action:'click',label}));
+const optionView = (revision, preparation, controls = []) => ({
+  status:'ready',draft,canPrepare:preparation === 'options_confirmed',preparation,
+  job:{jobId,status:'completed',result:selected(snapshot({revision,controls}))}
+});
+
+test('option projection keeps only reviewed, distinct phone choices and a separate continuation', async t => {
+  const f = await fixture(t), session = await f.login(), options = optionView(1,'owner_options',optOuts);
+  const project = async view => {f.setView(view);return (await f.state(session)).value;};
+  assert.deepEqual((await project(options)).job.result.controls,optOuts);
+  assert.deepEqual((await project(optionView(2,'owner_options',[optOuts[1]]))).job.result.controls,[optOuts[1]]);
+  const confirmed = optionView(3,'options_confirmed');
+  assert.equal((await project(confirmed)).canPrepare,true);
+  const other = {...optOuts[1],label:'주문서 확인'};
+  for (const bad of [optionView(1,'owner_options'),optionView(1,'owner_options',[...optOuts,other]),
+    optionView(1,'owner_options',[{...other,label:'신청 안 함'}]),
+    optionView(1,'owner_options',[optOuts[0],{...other,label:optOuts[0].label}]),
+    optionView(1,'options_confirmed',[other]),{...confirmed,canPrepare:false},{...options,canPrepare:true},
+    {...options,job:{...options.job,result:{...options.job.result,url:'https://www.samsung.com/sec/'}}},
+    {...options,job:{...options.job,status:'claimed'}},{...options,status:'worker_unavailable'}])
+    assert.equal((await project(bad)).status,'unavailable');
+  for (const preparation of ['checking_options','options_blocked']) {
+    const held = await project({...options,preparation,frame:tinyFrame()});
+    assert.deepEqual(held.job.result.controls,[]);
+    assert.equal(held.canPrepare,false);
+    const blocked = await project({...options,preparation,frame:tinyFrame(),
+      job:{jobId,status:'needs_user',result:selected(manualSnapshot())}});
+    assert.equal(blocked.frame,undefined);
+  }
+  assert.equal(f.calls.act.length,0);
+});
+
 test('owner, audience and nonce mismatch consume proof without reflecting the ID token or verifier exception', async t => {
   const f = await fixture(t);
   for (const claims of [{sub:'different-owner'},{aud:'other.apps.googleusercontent.com'},{nonce:'9'.repeat(64)}]) {
@@ -620,6 +653,46 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert(await image.isHidden(),'a changed order cannot remain operable in manual mode');
   assert.deepEqual(f.calls.act.slice(actionsBefore).map(call => call.input.action),[{kind:'frame'}],
     'opening the verified phone view sends one frame read and never a payment or another command');
+  stage = 'owner-optional-services';
+  const countBeforeOptions = f.calls.act.length;
+  f.setView({...optionView(19,null),canPrepare:true});
+  await page.reload();
+  await prepare.waitFor();
+  assert(await page.locator('#resume').isHidden());
+  assert.equal(await page.locator('#controls button').count(),0);
+  const showOptions = async (view,message) => {
+    f.setView(view);
+    await page.getByRole('button',{name:'상태 다시 확인'}).click();
+    await page.waitForFunction(text => document.getElementById('status').textContent.includes(text),message);
+    assert(await page.locator('#resume').isHidden());
+    assert(await page.locator('#handoff').isHidden());
+    assert(await page.locator('#cancel').isEnabled());
+  };
+  await showOptions(optionView(20,'owner_options',optOuts),'자동으로 선택하지');
+  assert.equal(f.calls.act.length,countBeforeOptions);
+  assert.deepEqual(await page.locator('#controls button').allTextContents(),optOuts.map(item => item.label));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),true);
+  await page.getByRole('button',{name:optOuts[1].label}).tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert(await page.locator('#controls button').first().isDisabled(),'both controls lock on the sent revision');
+  await showOptions(optionView(20,'checking_options',optOuts),'선택한 항목을 확인');
+  assert.equal(await page.locator('#controls button').count(),0);
+  await showOptions(optionView(21,'owner_options',[optOuts[0]]),'자동으로 선택하지');
+  assert.equal(await page.locator('#controls button').count(),1);
+  await page.getByRole('button',{name:optOuts[0].label}).tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  await showOptions(optionView(22,'options_confirmed'),'선택한 내용을 확인');
+  assert.equal(f.calls.act.length,countBeforeOptions+2,'only the two explicit taps were sent');
+  const proceed = page.getByRole('button',{name:'주문서 준비 계속'});
+  await proceed.tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert(await proceed.isDisabled());
+  assert.deepEqual(f.calls.act.slice(countBeforeOptions).map(({input:{revision,action}}) => [revision,action]),[
+    [20,{kind:'control',ref:optOuts[1].ref,action:'click'}],[21,{kind:'control',ref:optOuts[0].ref,action:'click'}],
+    [22,{kind:'prepare'}]]);
+  await showOptions(optionView(23,'options_blocked',optOuts),'주문서 준비를 멈췄습니다');
+  assert(await page.locator('#prepare').isHidden());
+  assert.equal(await page.locator('#controls button').count(),0);
   assert.deepEqual(pageErrors,[]);
   } catch(error) {
     const screen = await page.evaluate(() => ({path:location.pathname,readyState:document.readyState,

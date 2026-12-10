@@ -7,7 +7,8 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256,
-  UPGRADE_PHONE_COMMIT,UPGRADE_PHONE_RUNTIME_ID} from './build-upgrade.mjs';
+  UPGRADE_PHONE_COMMIT,UPGRADE_PHONE_RUNTIME_ID,UPGRADE_CONTINUATION_COMMIT,UPGRADE_CONTINUATION_RUNTIME_ID,
+  UPGRADE_CONTINUATION_MANIFEST_SHA256,pinnedContinuationManifest,verifyContinuationManifest} from './build-upgrade.mjs';
 import {UPGRADE_REQUIRED_FILES,readUpgradeBundle} from './upgrade-station.mjs';
 
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
@@ -16,14 +17,51 @@ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(args,cwd=repository)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']});
 const rootFor=t=>{const root=mkdtempSync(join(tmpdir(),'jh-upgrade-build-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
 
-test('upgrade builder packages exact candidate Git bytes and all four pinned baselines without a new runtime',async t=>{
+test('continuation pins reconstruct the exact delivered 22 files and four predecessor sets',()=>{
+  const manifest=pinnedContinuationManifest();
+  const digest=hash(Buffer.from(JSON.stringify(manifest,null,2)+'\n'));
+  assert.equal(digest,'4861b399aacdc1e5686390768240e32341d10c62530bd6df3999c032e9a9d4dd');
+  assert.equal(UPGRADE_CONTINUATION_MANIFEST_SHA256,digest);
+  assert.equal(UPGRADE_CONTINUATION_RUNTIME_ID,'4861b399aacdc1e5');
+  assert.equal(UPGRADE_CONTINUATION_COMMIT,'0e244ae79223752e69736edda10141552d2b90e1');
+  assert.deepEqual(manifest.previous.map(item=>item.files.length),[9,9,16,22]);
+  assert.equal(manifest.files.length,22);
+  assert.deepEqual(manifest.files.map(file=>file.path),[...UPGRADE_REQUIRED_FILES].sort());
+  assert.doesNotThrow(()=>verifyContinuationManifest(manifest));
+});
+
+test('continuation rejects missing, added, reordered, substituted and partially updated files or history',()=>{
+  for(const mutate of [
+    data=>data.files.pop(),
+    data=>data.files.push({path:'station-web-worker/unapproved.mjs',sha256:'f'.repeat(64)}),
+    data=>data.files.reverse(),
+    data=>{data.files.find(file=>file.path.endsWith('/checkout-profiles.json')).sha256='0'.repeat(64);},
+    data=>{data.files[5]=data.previous[3].files[5];},
+    data=>data.previous.shift(),
+    data=>data.previous.reverse(),
+    data=>{data.previous[0].files[0].sha256='0'.repeat(64);},
+  ]) {
+    const data=pinnedContinuationManifest();
+    mutate(data);
+    assert.throws(()=>verifyContinuationManifest(data),/BUILD_UPGRADE_BASELINE_MISMATCH/);
+  }
+  assert.doesNotThrow(()=>verifyContinuationManifest(pinnedContinuationManifest()));
+});
+
+test('continuation pins cannot replace missing source history or produce an unverified bundle',async t=>{
+  const root=rootFor(t),output=join(root,'unverified');
+  await assert.rejects(buildUpgradeBundle({repositoryRoot:join(root,'missing-history'),output}),/BUILD_UPGRADE_GIT_UNAVAILABLE/);
+  assert.equal(existsSync(output),false);
+});
+
+test('upgrade builder packages exact candidate Git bytes and all five pinned baselines without a new runtime',async t=>{
   const root=rootFor(t),output=join(root,'delivery'),sourceCommit=git(['rev-parse','HEAD']).toString().trim();
   const result=await buildUpgradeBundle({output,expectedCommit:sourceCommit});
   const descriptor=readUpgradeBundle(output),source=JSON.parse(readFileSync(join(output,'BUILD-SOURCES.json')));
   assert.equal(result.sourceCommit,sourceCommit);assert.equal(result.candidateId,descriptor.candidateId);
   assert.equal(result.manifestSha256,descriptor.digest);assert.equal(result.runtimeIncluded,false);
   assert.equal(result.serverVerification,'NOT_RUN');assert.equal(result.pcExecution,'NOT_RUN');
-  assert.deepEqual(result.previousFileCounts,[9,9,16,22]);
+  assert.deepEqual(result.previousFileCounts,[9,9,16,22,22]);
   assert.deepEqual(readdirSync(output).sort(),['BUILD-SOURCES.json','data','install.mjs','managed-runtime.mjs',
     'repair-search.mjs','upgrade-manifest.json','upgrade-station.mjs','사용안내.txt','실행.cmd'].sort());
   const launcher=readFileSync(join(output,'실행.cmd'));
@@ -77,6 +115,19 @@ test('upgrade builder packages exact candidate Git bytes and all four pinned bas
     assert.equal(hash(git(['show',revision])),sha256,path+' phone Git bytes');
   }
   assert.notEqual(descriptor.candidateId,UPGRADE_PHONE_RUNTIME_ID,'the phone repair is a new exact delivery');
+  const continuation=descriptor.manifest.previous[4].files;
+  assert.equal(source.approvedBaseline.continuationCommit,UPGRADE_CONTINUATION_COMMIT);
+  assert.equal(source.approvedBaseline.continuationRuntimeId,UPGRADE_CONTINUATION_RUNTIME_ID);
+  assert.equal(source.approvedBaseline.continuationManifestSha256,UPGRADE_CONTINUATION_MANIFEST_SHA256);
+  assert.deepEqual(source.approvedBaseline.continuationFiles.map(({path,sha256})=>({path,sha256})),continuation);
+  assert.deepEqual({...deliveredManifest,previous:descriptor.manifest.previous.slice(0,4),files:continuation},
+    pinnedContinuationManifest());
+  for(const {path,blob,sha256} of source.approvedBaseline.continuationFiles) {
+    const revision=UPGRADE_CONTINUATION_COMMIT+':'+prefix+path;
+    assert.equal(git(['rev-parse',revision]).toString().trim(),blob,path+' continuation Git blob');
+    assert.equal(hash(git(['show',revision])),sha256,path+' continuation Git bytes');
+  }
+  assert.notEqual(descriptor.candidateId,UPGRADE_CONTINUATION_RUNTIME_ID);
   writeFileSync(join(output,'data','station-web-worker','worker.mjs'),'tampered candidate');
   assert.throws(()=>readUpgradeBundle(output),/UPGRADE_PAYLOAD_HASH_MISMATCH/);
 });

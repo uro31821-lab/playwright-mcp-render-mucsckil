@@ -8,7 +8,8 @@ import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {assertTaskMatches,taskXml,REQUIRED_PAYLOAD} from './install.mjs';
 import {UPGRADE_BASE_FILES,UPGRADE_REQUIRED_FILES,assertUpgradeTask,buildUpgradeManifest,readUpgradeBundle,upgradeStation} from './upgrade-station.mjs';
-import {buildUpgradeBundle,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
+import {buildUpgradeBundle,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256,UPGRADE_PHONE_COMMIT,
+  UPGRADE_CONTINUATION_COMMIT,UPGRADE_CONTINUATION_RUNTIME_ID,pinnedContinuationManifest} from './build-upgrade.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
@@ -160,6 +161,56 @@ test('a one-byte edit, missing file or added file in the released sixteen-file r
     assert.equal(existsSync(join(f.stationState,'upgrades')),false,mutation);
     assert.equal(existsSync(join(f.stationState,'public-web-runtime',readUpgradeBundle(f.bundleRoot).candidateId)),false,mutation);
   }
+});
+
+// Both phone releases have 22 paths. Even a file from an approved predecessor
+// must not be allowed to create an unreviewed hybrid of those two payloads.
+async function exerciseContinuationUpgrade(f,descriptor,readPredecessor) {
+  const files=descriptor.manifest.previous[4].files,before=protectedFiles(f);
+  assert.deepEqual(files,pinnedContinuationManifest().files);
+  assert.equal(files.length,22);assert.notEqual(descriptor.candidateId,UPGRADE_CONTINUATION_RUNTIME_ID);
+  rmSync(f.runtimeDirectory,{recursive:true});
+  for(const {path,sha256} of files) {
+    const bytes=readPredecessor(UPGRADE_CONTINUATION_COMMIT,path);
+    assert.equal(hash(bytes),sha256,path);
+    mkdirSync(dirname(join(f.runtimeDirectory,path)),{recursive:true});writeFileSync(join(f.runtimeDirectory,path),bytes);
+  }
+  f.state=4;
+  const path='station-web-worker/checkout-browser.mjs',control=join(f.runtimeDirectory,path),original=readFileSync(control);
+  const older=readPredecessor(UPGRADE_PHONE_COMMIT,path);
+  assert.equal(hash(older),descriptor.manifest.previous[3].files.find(item=>item.path===path).sha256);
+  assert.notEqual(hash(older),hash(original));
+  const candidate=join(f.stationState,'public-web-runtime',descriptor.candidateId);
+  const upgrade=()=>upgradeStation({bundleRoot:f.bundleRoot},f.deps);
+  for(const replacement of [older,Buffer.concat([original,Buffer.from(' ')])]) {
+    writeFileSync(control,replacement);
+    const result=await upgrade();
+    assert.equal(result.status,'blocked');assert.equal(result.stage,'existing_task');
+    assert.equal(result.reason,'EXISTING_PAYLOAD_HASH_MISMATCH');assert.deepEqual(f.calls,[]);
+    assert.equal(f.state,4);assert.equal(f.xml,f.originalXml);assert.deepEqual(protectedFiles(f),before);
+    assert.equal(existsSync(candidate),false);assert.equal(existsSync(join(f.stationState,'upgrades')),false);
+  }
+  writeFileSync(control,original);
+  const result=await upgrade();
+  assert.equal(result.status,'updated_start_requested');assert.equal(result.serverVerification,'NOT_RUN');
+  assert.equal(result.previousReceiverStopped,true);assert.equal(result.protectedStatePreserved,true);
+  assert.equal(result.nodeReused,true);assert.equal(result.candidateId,descriptor.candidateId);
+  for(const {path,sha256} of files) {
+    assert.equal(hash(readFileSync(join(f.runtimeDirectory,path))),sha256);
+    assert.equal(hash(readFileSync(join(f.stationState,'upgrades',result.backupId,'previous-runtime',path))),sha256);
+  }
+  for(const {path,sha256} of descriptor.manifest.files)assert.equal(hash(readFileSync(join(candidate,path))),sha256);
+  assert.equal((await upgrade()).status,'already_current_running');
+  assert.deepEqual(f.calls.map(call=>call.args[0]),['/End','/Create','/Run']);
+  assert.deepEqual(protectedFiles(f),before);
+}
+
+test('released 4861 receiver rejects mixed and modified bytes then upgrades exactly once with the Git-built delivery',async t=>{
+  const f=fixture(t,{runtimeId:UPGRADE_CONTINUATION_RUNTIME_ID});
+  f.bundleRoot=join(f.root,'built-delivery');
+  await buildUpgradeBundle({output:f.bundleRoot});
+  await exerciseContinuationUpgrade(f,readUpgradeBundle(f.bundleRoot),(revision,path)=>
+    execFileSync('git',['show',revision+':jh-server/owner-setup/'+path],{cwd:repository}));
 });
 
 test('unknown existing source hash or another owner blocks before any stop or registration',async t=>{

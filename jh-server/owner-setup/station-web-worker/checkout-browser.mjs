@@ -23,6 +23,12 @@ const exact = (value, required, optional = []) => object(value) && required.ever
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const types = new Set(['document', 'stylesheet', 'script', 'xhr', 'fetch', 'image', 'font']);
 const ACTION_MS = 25000, RESPONSE_MAX = 4 * 1024 * 1024, REQUEST_MAX = 64 * 1024;
+// Receiver payloads do not include the server's selection module. This exact
+// list only tightens the final gesture policy on an already reviewed entry.
+// It cannot admit a URL, create a profile or authorize a request.
+const phoneOnlyEntry = task => task.merchantId === 'samsung-kr' &&
+  ['SM-R640NZKAKOO','SM-R640NZWAKOO','SM-R640NZDAKOO'].some(sku =>
+    task.url === 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=' + sku);
 export const PHONE_FRAME_MAX_AGE_MS = 10000;
 const reasonSet = new Set(safeReasons);
 function stop(reason) {const error = Error(reasonSet.has(reason) ? reason : 'checkout_result_unverified'); throw error;}
@@ -296,7 +302,7 @@ async function uniqueElement(page, target) {
 // instructions. Locators originate in the reviewed profile; refs are random.
 function describeElement(node) {
   const clean = value => String(value ?? '').replace(/\s+/gu, ' ').trim().slice(0, 1000);
-  return {tag: node.tagName?.toLowerCase(), type: node.getAttribute('type')?.toLowerCase() ?? '',
+  return {id: node.id ?? '', checked: node.checked === true, tag: node.tagName?.toLowerCase(), type: node.getAttribute('type')?.toLowerCase() ?? '',
     label: clean(node.getAttribute('aria-label') || [...(node.labels ?? [])].map(label => label.innerText).join(' ') || node.innerText || node.getAttribute('placeholder')),
     text: clean(node.innerText), value: typeof node.value === 'string' ? node.value : '', href: node.href ?? '',
     autocomplete: node.getAttribute('autocomplete') ?? '', name: node.getAttribute('name') ?? '',
@@ -306,6 +312,21 @@ function describeElement(node) {
       .map(option => ({value: option.value, label: clean(option.label)})) : []};
 }
 const sensitive = value => /password|one.time.code|cc-|card.?number|\b(?:otp|cvv|cvc|pin)\b|비밀번호|인증번호|카드번호|보안코드/iu.test(value);
+// Only disambiguate the two reviewed opt-outs on the exact observed product.
+// The display string never substitutes for the original label in the action.
+// A checked radio is no longer a pending choice. No default is selected here.
+const declines = new Map([
+  ['option-mx-careplus-no', '삼성케어플러스 신청 안 함'],
+  ['option-divide-payment-no', '나눠서 결제 신청 안 함'],
+]);
+function displayChoice(session, control, descriptor) {
+  const {label, id, tag, type, checked} = descriptor;
+  if (!session.phoneOnly || label !== '신청 안 함') return label;
+  if (session.entry !== 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO' ||
+      session.page.url() !== session.entry || control.action !== 'click' || tag !== 'input' || type !== 'radio' ||
+      !declines.has(id) || control.target.selector !== '#' + id) stop('checkout_control_unavailable');
+  return checked ? null : declines.get(id);
+}
 function validControl(control, descriptor) {
   if (!descriptor.visible || descriptor.disabled || descriptor.label !== control.label ||
       sensitive([descriptor.type, descriptor.autocomplete, descriptor.name, descriptor.label].join(' '))) return false;
@@ -327,10 +348,13 @@ function displayUrl(raw) {const url = profileUrl(raw); return url ? url.origin +
 // Installed before merchant scripts. The nonce and captured native event
 // getters remain in this closure, not in DOM attributes or page globals. A
 // page-supplied `{trusted:true}` or synthetic HTMLElement.click() cannot arm it.
-function installHumanPaymentLatch({binding, nonce, pages}) {
+function installHumanPaymentLatch({binding, nonce, pages, phoneOnly}) {
   if (window.top !== window) return;
   const emit = globalThis[binding];
   const trusted = Object.getOwnPropertyDescriptor(new Event('jh-probe'), 'isTrusted')?.get;
+  const clientX = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'clientX')?.get;
+  const clientY = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'clientY')?.get;
+  const detail = Object.getOwnPropertyDescriptor(UIEvent.prototype, 'detail')?.get;
   const composed = Event.prototype.composedPath, listen = EventTarget.prototype.addEventListener;
   const matches = Element.prototype.matches, attribute = Element.prototype.getAttribute;
   const content = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent').get;
@@ -350,7 +374,12 @@ function installHumanPaymentLatch({binding, nonce, pages}) {
             target.role === 'button' && (node.tagName === 'BUTTON' || attribute.call(node, 'role') === 'button') && label === target.name;
         } catch {continue;}
         if (!same || label !== expected.label || node.disabled || attribute.call(node, 'aria-disabled') === 'true') continue;
-        void emit({nonce, trusted: true, pageId: current.id, url: location.href, label});
+        const data = {nonce, trusted: true, pageId: current.id, url: location.href, label};
+        if (phoneOnly) {
+          if (!clientX || !clientY || !detail || detail.call(event) !== 1) return;
+          data.x = clientX.call(event); data.y = clientY.call(event);
+        }
+        void emit(data);
         break;
       }
     }
@@ -543,9 +572,11 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     for (const control of current.controls) {
       const handle = await uniqueElement(session.page, control.target), descriptor = await handle.evaluate(describeElement);
       if (!validControl(control, descriptor)) stop(sensitive(JSON.stringify(descriptor)) ? 'checkout_sensitive_field_blocked' : 'checkout_control_unavailable');
+      const label = displayChoice(session, control, descriptor);
+      if (label === null) {await handle.dispose(); continue;}
       const ref = 'r_' + randomBytes(16).toString('hex');
       session.refs.set(ref, {control, handle, fingerprint: digest(descriptor)});
-      out.controls.push({ref, action: control.action, label: descriptor.label,
+      out.controls.push({ref, action: control.action, label,
         ...(['fill', 'select'].includes(control.action) ? {field: control.field} : {}),
         ...(control.action === 'select' ? {options: descriptor.options} : {})});
     }
@@ -577,10 +608,13 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     const pages = context.pages();
     const page = pages[0] ?? await context.newPage();
     for (const other of pages.slice(1)) await other.close();
-    const session = {context, page, profile, profileBinding, pins, revision: 0, refs: new Map(), budget: {requests: 0, bytes: 0},
+    // Bind to the original entry before any navigation. A payment handoff can
+    // occur well before the first phone frame request, or with no phone at all.
+    const phoneOnly = phoneOnlyEntry(task);
+    const session = {context, page, profile, profileBinding, pins, phoneOnly, entry: task.url, revision: 0, refs: new Map(), budget: {requests: 0, bytes: 0},
       rules: new Set(), pending: 0, signal, blocked: null, redirect: null, manual: null, last: null,
-      current: null, finalElement: null, handedOff: false, humanPayment: false,
-      phone: null, phoneClosed: new Set(), phoneReleased: new Map(), phoneInput: null, phonePayment: false, phonePaymentUntil: 0,
+      current: null, finalElement: null, handedOff: false, humanPayment: false, handoffReview: null, finalAttempt: null,
+      phone: null, phoneClosed: new Set(), phoneReleased: new Map(), phoneInput: null, phonePayment: phoneOnly, phonePaymentUntil: 0,
       navigationEpoch: 0, phoneFrameKey: '__jh_phone_frame_' + randomBytes(16).toString('hex')};
     sessions.set(task.sessionId, session);
     const binding = '__jh_user_payment_' + randomBytes(16).toString('hex'), nonce = randomBytes(32).toString('hex');
@@ -591,11 +625,21 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       if (session.phonePayment) {
         const lease = phoneLease(session), input = session.phoneInput;
         if (!lease || !input || input.channelId !== lease.channelId || clock() >= input.expiresAt) return;
+        if (phoneOnly) {
+          // A displayed frame, scroll, text or keyboard input cannot arm this
+          // click. Only the validated tap on this document may grant it once.
+          if (session.finalAttempt || lease.mode !== 'payment' || lease.revision !== session.revision || !input.tap || input.tap.used ||
+              input.phase !== 'review' || input.pageId !== data.pageId || input.url !== data.url ||
+              input.navigationEpoch !== session.navigationEpoch || input.tap.x !== data.x || input.tap.y !== data.y ||
+              clock() >= input.tap.expiresAt) return;
+          input.tap.used = true;
+        }
         session.phonePaymentUntil = Math.min(lease.expiresAt, input.expiresAt);
+        if (phoneOnly) session.phonePaymentUntil = Math.min(session.phonePaymentUntil, input.tap.expiresAt);
       }
       session.humanPayment = true; session.budget = {requests: 0, bytes: 0};
     });
-    await context.addInitScript(installHumanPaymentLatch, {binding, nonce, pages: profile.pages.filter(item => item.phase === 'review')});
+    await context.addInitScript(installHumanPaymentLatch, {binding, nonce, phoneOnly, pages: profile.pages.filter(item => item.phase === 'review')});
     await context.addInitScript(installPhoneFrameEpoch, {key: session.phoneFrameKey, documentId: randomBytes(16).toString('hex')});
     page.on('framenavigated', frame => {
       if (frame === page.mainFrame()) {++session.navigationEpoch; if (session.phone) session.phone.frame = null;}
@@ -608,7 +652,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     await context.route('**/*', async route => {
       const req = route.request(); let navigation = false, counted = false;
       try {
-        const frame = req.frame();
+        const frame = req.frame(), triggeringInput = session.phoneInput;
         navigation = req.isNavigationRequest() && frame === page.mainFrame();
         const authenticationAllowed = () => !!session.manual || phonePaymentAuthentication(session, frame);
         const headers = await req.allHeaders(), input = {url: req.url(), method: req.method(), type: req.resourceType(),
@@ -616,8 +660,13 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
         const matches = profile.network.filter(rule => requestMatches(rule, input));
         // A final endpoint/body is never allowed by a prepare request rule.
         const final = matches.filter(rule => rule.mode === 'final');
+        // A delayed request from an earlier input cannot borrow a later tap.
+        if (final.length && phoneOnly && (!triggeringInput?.tap || frame !== page.mainFrame())) {
+          await route.abort('blockedbyclient'); return;
+        }
         if (final.length && session.handedOff && !session.humanPayment) await pause(75);
         const permitted = final.length ? session.handedOff && session.humanPayment &&
+          (!phoneOnly || !session.finalAttempt && triggeringInput === session.phoneInput && triggeringInput.tap.used) &&
           (!session.phonePayment || phoneLease(session) && session.phoneInput && clock() < session.phonePaymentUntil) &&
           final.some(rule => session.current?.finalControl?.requestRules.includes(rule.id)) :
           matches.some(rule => rule.mode === 'read' || rule.mode === 'prepare' && session.rules.has(rule.id) ||
@@ -634,6 +683,12 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           if (!session.handedOff && (navigation || !['GET', 'HEAD'].includes(input.method))) session.blocked = final.length ? 'checkout_final_submission_blocked' : 'checkout_navigation_blocked';
           await route.abort('blockedbyclient'); return;
         }
+        if (phoneOnly && final.length) {
+          // Consume the session's only final attempt before any await. Neither
+          // a lost response nor returning from authentication restores it.
+          session.finalAttempt = 'unknown';
+          session.humanPayment = false; session.phonePaymentUntil = 0;
+        }
         ++session.pending; counted = true;
         const response = await broker(input, {pins, request, signal: session.signal, budget: session.budget});
         if (response.redirect) {
@@ -644,12 +699,16 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
             (['GET', 'HEAD'].includes(input.method) || [302, 303].includes(response.status)) && pageCandidates(profile, next.url).length &&
             profile.network.some(rule => requestMatches(rule, next) && (rule.mode === 'read' || rule.mode === 'authentication' && authenticationAllowed()));
           if (!permittedRedirect) {session.blocked = 'checkout_navigation_blocked'; await route.abort('blockedbyclient'); return;}
-          session.redirect = next.url; await route.fulfill({status: 204, headers: response.headers, body: ''}); return;
+          session.redirect = next.url; await route.fulfill({status: 204, headers: response.headers, body: ''});
+          if (phoneOnly && final.length) session.finalAttempt = 'forwarded';
+          return;
         }
         // Do not render an unreviewed document (or execute its scripts) when a
         // processing endpoint responds without the required reviewed redirect.
         if (!reviewedPage) {session.blocked = 'checkout_navigation_blocked'; await route.abort('blockedbyclient'); return;}
         await route.fulfill(response);
+        // This records delivery only, never whether a payment succeeded.
+        if (phoneOnly && final.length && response.status < 300) session.finalAttempt = 'forwarded';
       } catch (error) {
         if (!session.handedOff) session.blocked = safeError(error);
         await route.abort('blockedbyclient').catch(() => {});
@@ -675,6 +734,8 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     // This terminal marker commits BEFORE the local user can arm payment.
     // A crash before the completion receipt can never reopen automation.
     reserveManualSession(task, session, current);
+    if (session.phoneOnly) session.handoffReview = digest([session.current.id, session.page.url(),
+      digest([current.summary, current.finalControl, session.finalFingerprint])]);
     session.handedOff = true; session.rules.clear(); session.refs.clear(); session.manual = null;
     return session.last = {...current, state: 'user_control', reason: 'checkout_user_control',
       handoff: {surface: 'hospital_pc_window', reason: 'payment'}, controls: []};
@@ -796,6 +857,13 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       // an explicit release followed by the existing reviewed resume operation.
       if (!payment && command.mode === 'authentication' && screen.phase !== 'authentication') phoneStop('phone_not_in_user_control');
       if (payment && !['review', 'authentication'].includes(screen.phase) && input.kind !== 'scroll') phoneStop('phone_payment_manual_only');
+      if (session.phoneOnly && payment && screen.phase === 'review' && input.kind !== 'scroll') {
+        if (session.finalAttempt) phoneStop('phone_action_already_used');
+        // A new frame is not new authorization for a different order. Pin
+        // the exact page, summary and final control reviewed at handoff.
+        if (digest([screen.pageId, screen.state.url, screen.reviewDigest]) !== session.handoffReview)
+          stalePhone('handoff_review');
+      }
       if (digest(await phoneScreenState(session)) !== digest(screen.state)) stalePhone('screen_final');
       if (clock() < expected.capturedAt || clock() - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) stalePhone('frame_age_final');
       current(); reservePhoneInput(command.commandId);
@@ -803,12 +871,17 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       if (payment) {session.humanPayment = false; session.phonePaymentUntil = 0;}
       session.phoneInput = {channelId: lease.channelId, expiresAt: command.expiresAt,
         pageId: screen.pageId, phase: screen.phase, url: screen.state.url, navigationEpoch: screen.state.navigationEpoch};
+      if (session.phoneOnly && payment && input.kind === 'click' && screen.phase === 'review') {
+        session.phoneInput.tap = {x:input.x, y:input.y, used:false, expiresAt:expected.capturedAt + PHONE_FRAME_MAX_AGE_MS};
+      }
       if (input.kind === 'click') await session.page.mouse.click(input.x, input.y);
       else if (input.kind === 'text') await session.page.keyboard.insertText(input.text);
       else if (input.kind === 'key') await session.page.keyboard.press(input.key);
       else if (input.kind === 'scroll') await session.page.mouse.wheel(0, input.deltaY);
       current();
       const next = await stablePhoneFrame(session); current();
+      if (session.phoneOnly && payment && session.finalAttempt === 'unknown')
+        return {status:'outcome_unknown', reason:'phone_outcome_unknown'};
       return phoneFrame(session, next);
     } catch (error) {
       if (lease) lease.frame = null;
@@ -877,6 +950,8 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           await readText(session.page, current.identity.target, 240) !== current.identity.text) stop('checkout_stale_snapshot');
       const descriptor = await observed.handle.evaluate(describeElement);
       if (digest(descriptor) !== observed.fingerprint || !validControl(observed.control, descriptor)) stop('checkout_stale_snapshot');
+      if (displayChoice(session, observed.control, descriptor) !== session.last.controls.find(c => c.ref === task.ref)?.label)
+        stop('checkout_stale_snapshot');
       session.refs.clear(); ++session.revision; session.rules = new Set(observed.control.requestRules);
       dispatched = true;
       if (task.action === 'navigate') {
@@ -889,12 +964,15 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           const visible = node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
           const label = String(node.getAttribute('aria-label') || [...(node.labels ?? [])].map(label => label.innerText).join(' ') || node.innerText || node.getAttribute('placeholder')).replace(/\s+/gu, ' ').trim();
           if (!visible || node.disabled || node.getAttribute('aria-disabled') === 'true' || label !== payload.label) throw Error('checkout_stale_snapshot');
+          if (payload.decline && (node.id !== payload.decline || node.type !== 'radio' || node.checked ||
+              location.href !== payload.entry)) throw Error('checkout_stale_snapshot');
           if (payload.action === 'click') {HTMLElement.prototype.click.call(node); return;}
           const prototype = node.tagName === 'SELECT' ? HTMLSelectElement.prototype : node.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
           if (payload.action === 'select' && ![...node.options].some(option => option.value === payload.value && !option.disabled)) throw Error('checkout_stale_snapshot');
           Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, payload.value);
           node.dispatchEvent(new Event('input', {bubbles: true})); node.dispatchEvent(new Event('change', {bubbles: true}));
-        }, {action: task.action, value: task.value, label: observed.control.label});
+        }, {action: task.action, value: task.value, label: observed.control.label,
+          ...(session.phoneOnly && descriptor.label === '신청 안 함' ? {decline: descriptor.id, entry: session.entry} : {})});
       }
       return await snapshot(task, session);
     } catch (error) {

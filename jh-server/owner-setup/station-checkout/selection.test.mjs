@@ -138,3 +138,17 @@ test('no submission, personal fields, unbound snapshots or repeat steps can be p
     ['review'], ['color','review']])
     assert.equal(nextCheckoutDraftAction(draft, snapshot([color, review]), completed), null);
 });
+
+test('black radio text and quantity use exact labels and never decide optional services', () => {
+  const radio = click('갤럭시 버즈4 프로블랙 색상 블랙', 'b');
+  const count = {ref, action:'fill', field:'count', label:'구매수량'};
+  const s = snapshot([radio, count, review]);
+  assert.deepEqual(nextCheckoutDraftAction(draft, s), {kind:'color', action:'click', ref:radio.ref});
+  assert.deepEqual(nextCheckoutDraftAction(draft, s, ['color']), {kind:'count', action:'fill', ref, value:'1'});
+  assert.equal(nextCheckoutDraftAction(draft, snapshot([{...count, field:'option'}, review])), null);
+  assert.equal(nextCheckoutDraftAction(draft, snapshot([click('갤럭시 버즈4 프로블랙 색상 화이트')])), null);
+  for (const label of ['신청 안 함','삼성케어플러스 신청 안 함','나눠서 결제 신청 안 함']) {
+    assert.equal(nextCheckoutDraftAction(draft, snapshot([click(label, 'c'), review]), ['color','count']), null);
+  }
+  assert.deepEqual(nextCheckoutDraftAction(draft, s, ['color','count']), {kind:'review', action:'click', ref:review.ref});
+});
