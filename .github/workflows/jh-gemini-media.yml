@@ -133,3 +133,10 @@ jobs:
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/build-upgrade.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station.test.mjs jh-server/owner-setup/station-web-worker/upgrade-station-native.test.mjs jh-server/owner-setup/station-web-worker/receiver-health.test.mjs jh-server/owner-setup/station-web-worker/checkout-client.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve the verified existing-Node Station delivery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: station-existing-node-phone-update
+          path: ${{ env.JH_STATION_UPGRADE_TEST_ROOT }}/
+          if-no-files-found: error
+          retention-days: 7

@@ -16,7 +16,8 @@ import {executeInteractiveGoogle} from '../station-web-worker/interactive-google
 import {runOne} from '../station-web-worker/worker.mjs';
 import {searchUrl} from '../station-web-worker/browser.mjs';
 
-test('real queue, broker, private client, owner HTTP and Google fixture return one original task after explicit phone Resume',async t=>{
+for(const completionLoss of ['none','before acceptance','after acceptance'])
+test('real owner/queue/Google roundtrip keeps one task with Resume response loss: '+completionLoss,async t=>{
   const dir=mkdtempSync(join(tmpdir(),'jh-public-roundtrip-')),at=Date.now(),clock=()=>at;
   const config=validateOwnerConfiguration({version:1,serverOrigin:EXPECTED_ORIGIN,catalogDigest:EXPECTED_CATALOG,
     googleWebClientId:'synthetic-roundtrip.apps.googleusercontent.com',allowedPresenterClientIds:['synthetic-roundtrip.apps.googleusercontent.com'],
@@ -35,7 +36,17 @@ test('real queue, broker, private client, owner HTTP and Google fixture return o
   const meta={'openai/session':'synthetic-roundtrip-chat','openai/subject':'synthetic-subject'},task={kind:'search',query:'synthetic public information',provider:'google',limit:2};
   const privatePost=path=>async payload=>{const r=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},body:JSON.stringify(payload)});
     assert.equal(r.status,200);return r.json();};
-  const post=privatePost('/station/web/worker'),phonePost=privatePost(PUBLIC_PHONE_WORKER_PATH),client=createPublicPhoneClient({worker,post:phonePost,clock});
+  const post=privatePost('/station/web/worker'),phoneTransport=privatePost(PUBLIC_PHONE_WORKER_PATH),confirmations=[];
+  let dropped=false;
+  const phonePost=async payload=>{
+    if(payload.operation!=='complete'||payload.result.status!=='resumed')return phoneTransport(payload);
+    confirmations.push(structuredClone(payload));
+    if(!dropped&&completionLoss==='before acceptance'){dropped=true;throw Error('synthetic request loss');}
+    const reply=await phoneTransport(payload);
+    if(!dropped&&completionLoss==='after acceptance'){assert.equal(reply.status,'accepted');dropped=true;throw Error('synthetic ACK loss');}
+    return reply;
+  },client=createPublicPhoneClient({worker,post:phonePost,clock});
+  t.after(async()=>{await client.close();http.close();broker.close();queue.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));key.fill(0);rmSync(dir,{recursive:true,force:true});});
   queue.heartbeat(workerHash,worker);const first=bridge.submit({requestId:'synthetic_public_roundtrip_0001',task},()=>grant,meta);
   assert.equal(first.status,'queued');
   let challenge=true,url='about:blank',epoch=0,closed=false,visits=0,inputs=0;
@@ -51,9 +62,17 @@ test('real queue, broker, private client, owner HTTP and Google fixture return o
   const chromium={launch:async()=>({newContext:async()=>context,close:async()=>{closed=true;}})};
   const outboxEntries=new Map(),saved=[],outbox={list:()=>[...outboxEntries.values()],save:value=>{saved.push(structuredClone(value));outboxEntries.set(value.jobId,value);},settle:id=>outboxEntries.delete(id)};
   let step=0,link,cookie,csrf,frame;
-  async function ownerAction(action){const r=await fetch(base+PUBLIC_PHONE_PATH+'/action',{method:'POST',headers:{origin:config.serverOrigin,cookie,'content-type':'application/json'},
-    body:JSON.stringify({id:link.channelId,csrf,requestId:randomUUID(),revision:1,action})});assert.equal(r.status,200);assert.equal((await r.json()).status,'queued');
-    assert.equal((await client.one()).status,'accepted');}
+  async function ownerAction(action){const body=JSON.stringify({id:link.channelId,csrf,requestId:randomUUID(),revision:1,action});
+    const send=()=>fetch(base+PUBLIC_PHONE_PATH+'/action',{method:'POST',headers:{origin:config.serverOrigin,cookie,'content-type':'application/json'},body});
+    const r=await send();assert.equal(r.status,200);const queued=await r.json();assert.equal(queued.status,'queued');
+    if(action.kind==='resume')assert.deepEqual(await (await send()).json(),queued);
+    const completed=await client.one();
+    if(action.kind==='resume'&&completionLoss!=='none'){
+      assert.equal(completed.status,'outcome_unknown');
+      assert.equal(bridge.status({jobId:first.jobId},()=>grant,meta).status,completionLoss==='after acceptance'?'claimed':'needs_user');
+      assert.equal((await client.one()).status,'accepted');
+    } else assert.equal(completed.status,'accepted');
+  }
   async function state(){const r=await fetch(base+PUBLIC_PHONE_PATH+'/state?id='+link.channelId,{headers:{cookie}});assert.equal(r.status,200);return r.json();}
   async function ownerLogin(){const opened=await fetch(base+PUBLIC_PHONE_PATH+'?id='+link.channelId);const html=await opened.text();
     const pendingCookie=opened.headers.getSetCookie()[0].split(';')[0],loginCsrf=html.match(/name="csrf" value="([a-f0-9]{64})"/u)[1];
@@ -72,8 +91,9 @@ test('real queue, broker, private client, owner HTTP and Google fixture return o
         assert.equal(bridge.status({jobId:first.jobId},()=>grant,meta).status,'needs_user');}
       else await ownerAction({kind:'resume'});
     }})});
-  t.after(async()=>{await client.close();http.close();broker.close();queue.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));key.fill(0);rmSync(dir,{recursive:true,force:true});});
   assert.equal(result.status,'completed');assert.equal(result.jobId,first.jobId);assert.equal(visits,1);assert.equal(inputs,1);assert.equal(closed,true);
+  assert.equal(confirmations.length,completionLoss==='none'?1:2);
+  for(const receipt of confirmations)assert.deepEqual(receipt,confirmations[0]);
   const final=bridge.status({jobId:first.jobId},()=>grant,meta);assert.equal(final.status,'completed');
   const returnedUrl=new URL(final.result.pages[0].url);assert.equal(returnedUrl.origin,'https://www.google.com');
   assert.equal(returnedUrl.pathname,'/search');assert.equal(returnedUrl.searchParams.get('q'),task.query);

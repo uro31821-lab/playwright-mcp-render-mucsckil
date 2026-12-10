@@ -10,7 +10,7 @@ import {executeInteractiveGoogle} from './interactive-google.mjs';
 import {createPublicPhoneClient} from './public-phone-client.mjs';
 import {runOne} from './worker.mjs';
 
-function fixture(t,{challenge=true,lostResume=false,httpRedirects=false}={}) {
+function fixture(t,{challenge=true,emptyResults=false,lostResume=false,httpRedirects=false,browserChannel='chrome',gotoError}={}) {
   const now=1900000000000,clock=()=>now,dir=mkdtempSync(join(tmpdir(),'jh-google-flow-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const task={kind:'search',provider:'google',query:'제주 날씨',limit:2};
@@ -19,8 +19,8 @@ function fixture(t,{challenge=true,lostResume=false,httpRedirects=false}={}) {
     claimedAt:now,expiresAt:now+120000};
   let url='about:blank',closed=false,epoch=0,offered,privateResult,visits=0,front=0,proxyClosed=0,contextClosed=0;
   const controller=new AbortController(),pending=[],posts=[],inputs=[],routes=[],requests=[];
-  const observation=()=>({title:challenge?'Verify':'Search fixture',text:challenge?'':'Public fixture result',challenge,
-    links:challenge?[]:[{title:'Allowed',url:'https://www.naver.com/'},{title:'Filtered',url:'https://example.com/'}]});
+  const observation=()=>({title:challenge?'Verify':'Search fixture',text:challenge||emptyResults?'':'Public fixture result',challenge,
+    links:challenge||emptyResults?[]:[{title:'Allowed',url:'https://www.naver.com/'},{title:'Filtered',url:'https://example.com/'}]});
   const main={evaluate:async()=>({documentId:'fixture',epoch,url,sensitiveFocus:false,width:800,height:600,scrollX:0,scrollY:0,scale:1})};
   async function navigate(target,method,status,location) {
     requests.push({url:target,method});let result;
@@ -35,6 +35,7 @@ function fixture(t,{challenge=true,lostResume=false,httpRedirects=false}={}) {
   const page={on(){},off(){},mainFrame:()=>main,frames:()=>[main],isClosed:()=>closed,url:()=>url,
     bringToFront:async()=>{front++;},goto:async target=>{
       visits++;
+      if(gotoError)throw gotoError;
       if(httpRedirects) {
         const redirect=challenge&&target===searchUrl(task)?'/sorry/index':null;
         const result=await navigate(target,'GET',redirect?302:challenge?429:200,redirect);
@@ -48,7 +49,7 @@ function fixture(t,{challenge=true,lostResume=false,httpRedirects=false}={}) {
   const context={routeWebSocket:async()=>{},addInitScript:async()=>{},newPage:async()=>page,on(){},
     route:async(pattern,handler)=>{routes.push(handler);},close:async()=>{contextClosed++;closed=true;}};
   const chromium={launch:async options=>{
-    assert.equal(options.headless,false);assert.equal(options.channel,'chrome');
+    assert.equal(options.headless,false);assert.equal(options.channel,browserChannel);
     return {newContext:async()=>context,close:async()=>{closed=true;}};
   }};
   const post=async input=>{
@@ -63,7 +64,7 @@ function fixture(t,{challenge=true,lostResume=false,httpRedirects=false}={}) {
   const command=action=>({protocol:1,kind:'public_web',commandId:randomUUID(),channelId:'b'.repeat(64),jobId:job.jobId,
     taskDigest:job.taskDigest,sessionId:offered.sessionId,revision:1,expiresAt:now+20000,channelExpiresAt:offered.expiresAt,action});
   const owner=async action=>{pending.push({status:'command',command:command(action)});await client.one();return privateResult;};
-  const options={chromium,signal:controller.signal,job,deadlineAt:now+90000,settings:{dir},publicPhone:client,clock,
+  const options={chromium,signal:controller.signal,job,deadlineAt:now+90000,settings:{dir,browserChannel},publicPhone:client,clock,
     proxyFactory:async()=>({url:'http://127.0.0.1:1',close:()=>{proxyClosed++;}})};
   return {task,job,options,controller,owner,posts,inputs,routes,requests,
     get offered(){return offered;},get visits(){return visits;},get front(){return front;},get contextClosed(){return contextClosed;},get proxyClosed(){return proxyClosed;},
@@ -137,6 +138,72 @@ test('unchallenged original public query still returns without a phone channel',
   const f=fixture(t,{challenge:false});
   const result=await executeInteractiveGoogle(f.task,{...f.options,delayFn:async()=>assert.fail('no wait')});
   assert.equal(result.pages.length,1);assert.equal(f.posts.length,0);assert.equal(f.visits,1);
+});
+
+test('Google uses the configured Edge channel for the original search instead of requiring Chrome',async t=>{
+  const f=fixture(t,{challenge:false,browserChannel:'msedge'});
+  const result=await executeInteractiveGoogle(f.task,{...f.options,delayFn:async()=>assert.fail('no wait')});
+  assert.equal(result.pages[0].url,searchUrl(f.task));
+  assert.equal(f.visits,1);assert.equal(f.front,0);assert.equal(f.posts.length,0);
+});
+
+test('unsupported browser configuration is rejected before starting a proxy or browser',async t=>{
+  const f=fixture(t,{challenge:false});
+  await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,
+    settings:{...f.options.settings,browserChannel:'unsupported'},
+    chromium:{launch:async()=>assert.fail('must not launch')},
+    proxyFactory:async()=>assert.fail('must not open a proxy')}),{message:'browser_unavailable'});
+  assert.equal(f.visits,0);assert.equal(f.posts.length,0);
+});
+
+test('a failed browser launch returns a safe reason without a fallback launch or private exception data',async t=>{
+  const f=fixture(t,{challenge:false,browserChannel:'msedge'});let launches=0;
+  await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,chromium:{launch:async options=>{
+    launches++;assert.equal(options.channel,'msedge');throw Error('private executable path and account data');
+  }}}),error=>error.message==='browser_unavailable' && error.cause===undefined &&
+    !error.stack.includes('private executable path'));
+  assert.equal(launches,1);assert.equal(f.visits,0);assert.equal(f.proxyClosed,1);
+});
+
+test('missing browser isolation support is reported without opening the search page',async t=>{
+  const f=fixture(t,{challenge:false});let browserClosed=0,contextClosed=0;
+  await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,chromium:{launch:async()=>({
+    newContext:async()=>({close:async()=>{contextClosed++;}}),close:async()=>{browserClosed++;}
+  })}}),{message:'browser_policy_unavailable'});
+  assert.equal(f.visits,0);assert.equal(contextClosed,1);assert.equal(browserClosed,1);assert.equal(f.proxyClosed,1);
+});
+
+test('navigation failures retain safe timeout and policy reasons and hide raw page errors',async t=>{
+  for(const [error,reason] of [
+    [Error('private navigation address and account data'),'web_page_unavailable'],
+    [Object.assign(Error('private timed out URL'),{name:'TimeoutError'}),'web_timeout'],
+    [Error('web_navigation_blocked'),'web_navigation_blocked'],
+  ]){
+    const f=fixture(t,{challenge:false,gotoError:error});
+    await assert.rejects(executeInteractiveGoogle(f.task,f.options),{message:reason});
+    assert.equal(f.visits,1);assert.equal(f.contextClosed,1);assert.equal(f.proxyClosed,1);assert.equal(f.posts.length,0);
+  }
+});
+
+test('proxy startup and already cancelled work never launch a browser or create another search',async t=>{
+  const f=fixture(t,{challenge:false});
+  await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,
+    chromium:{launch:async()=>assert.fail('must not launch')},
+    proxyFactory:async()=>{throw Error('private local socket details');}}),{message:'web_page_unavailable'});
+  f.controller.abort();
+  await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,
+    proxyFactory:async()=>assert.fail('cancelled work must not open a proxy')}),{message:'web_cancelled'});
+  assert.equal(f.visits,0);assert.equal(f.posts.length,0);
+});
+
+test('the original job deadline is reported as timeout while waiting for results or an owner challenge',async t=>{
+  for(const challenge of [false,true]){
+    const f=fixture(t,{challenge,emptyResults:!challenge});let waits=0;
+    await assert.rejects(executeInteractiveGoogle(f.task,{...f.options,delayFn:async()=>{
+      waits++;f.controller.abort(Object.assign(Error('private timeout details'),{name:'TimeoutError'}));
+    }}),{message:'web_timeout'});
+    assert.equal(waits,1);assert.equal(f.visits,1);assert.equal(f.contextClosed,1);assert.equal(f.proxyClosed,1);
+  }
 });
 
 test('runOne passes the original claim and bounded deadline, then stores only public result evidence',async t=>{

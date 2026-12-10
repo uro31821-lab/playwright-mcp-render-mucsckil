@@ -122,6 +122,35 @@ test('same action request and completion acknowledgement cannot replay a phone i
   assert(!readFileSync(join(f.dir,'private-station-web.sqlite')).includes(Buffer.from(input.action.text)));
 });
 
+test('Resume ACK replay requires the same live original lease and cannot revive a completed job or revoked callback',async t=>{
+  for(const ending of ['completed','revoked']) {
+    const f=await fixture(t),link=await f.link(),requestId=randomUUID();
+    const queued=await f.act(link,{kind:'resume'},1,requestId);
+    assert.deepEqual(await f.act(link,{kind:'resume'},1,requestId),queued);
+    const {command}=await f.poll(),result={status:'resumed'};
+    assert.equal((await f.complete(command,result)).status,'accepted');
+    f.advance(25001);
+    assert.equal((await f.complete(command,result)).status,'accepted');
+    assert.equal((await f.poll()).status,'idle');
+    if(ending==='completed')assert.equal(f.finish().status,'completed');
+    else {const {expiresAt,...binding}=f.offer;await f.post({operation:'close',protocol:1,worker:f.worker,...binding});}
+    assert.equal((await f.complete(command,result)).status,'command_unavailable');
+    assert.equal(f.queue.claim(f.workerHash,f.worker).status,'idle');
+  }
+});
+
+test('an unaccepted expired Resume receipt is not promoted by a later confirmation attempt',async t=>{
+  const f=await fixture(t),link=await f.link();await f.act(link,{kind:'resume'});const {command}=await f.poll();
+  f.advance(25001);assert.equal((await f.complete(command,{status:'resumed'})).status,'command_unavailable');
+  assert.equal(f.status().status,'needs_user');assert.equal(f.broker.view(link.channelId).status,'outcome_unknown');
+  assert.equal((await f.act(link,{kind:'resume'})).reason,'phone_outcome_unknown');
+  const queued=await f.act(link,{kind:'cancel'});assert.equal(queued.status,'queued');
+  assert.equal((await f.act(link,{kind:'cancel'})).status,'accepted');
+  const cancelled=await f.poll();assert.equal(cancelled.command.commandId,queued.commandId);
+  assert.equal((await f.complete(cancelled.command,{status:'cancelled'})).status,'accepted');
+  assert.equal(f.broker.view(link.channelId).status,'closed');assert.equal((await f.poll()).status,'idle');
+});
+
 test('stale frame/revision and checkout/payment commands are refused',async t=>{
   const f=await fixture(t),link=await f.link(),frame=f.frame();
   await f.act(link,{kind:'frame'});const {command}=await f.poll();await f.complete(command,{status:'frame',frame});

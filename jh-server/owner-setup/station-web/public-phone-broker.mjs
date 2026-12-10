@@ -180,7 +180,11 @@ export function createPublicStationPhone({config,queueFor,registration,clock=Dat
     const result=normalizePublicPhoneResult(msg.result);
     if (!result) return {status:'command_unavailable',commandId:msg.commandId};
     const receipt=hash(JSON.stringify(result)),prior=record.receipts.get(msg.commandId);
-    if (prior) return same(prior,receipt) ? {status:'accepted',commandId:msg.commandId} : {status:'command_unavailable',commandId:msg.commandId};
+    // A historical Resume receipt is not authority to revive an ended lease
+    // or a revoked callback. Re-confirm only the same still-active queue job.
+    if (prior) return same(prior,receipt) && (result.status !== 'resumed' ||
+      !record.workerClosed && !record.cancelRequested && !!context(record))
+      ? {status:'accepted',commandId:msg.commandId} : {status:'command_unavailable',commandId:msg.commandId};
     const pending=record.pending;
     if (!pending || !pending.claimed || pending.commandId !== msg.commandId || pending.expiresAt <= now() || !context(record))
       return {status:'command_unavailable',commandId:msg.commandId};

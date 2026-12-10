@@ -27,7 +27,8 @@ async function responseJson(response) {
 }
 
 // The enrolled receiver credential is reused. There is no new enrollment,
-// outbox, input log, redirect, completion retry or public frame transport.
+// outbox, input log, redirect or public frame transport. Only non-sensitive
+// Resume/Cancel receipts may be re-confirmed within their original handoff.
 export function publicPhoneTransport(settings, token, http = fetch) {
   let origin;
   try {origin = new URL(settings.stationOrigin);} catch {throw Error('phone_unavailable');}
@@ -57,11 +58,43 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
   const sessions = new Map(), controller = new AbortController();
   let running, closed = false;
   const now = () => {const at = clock(); if (!Number.isSafeInteger(at) || at < 0) throw Error('phone_unavailable'); return at;};
-  const prune = () => {for (const [id,entry] of sessions) if (entry.offer.expiresAt <= now() || entry.signal?.aborted) sessions.delete(id);};
+  const active = entry => !closed && !!entry && sessions.get(entry.offer.sessionId) === entry && entry.ready &&
+    !entry.signal?.aborted && now() < entry.offer.expiresAt;
+  const prune = () => {for (const [id,entry] of sessions) if (entry.offer.expiresAt <= now() || entry.signal?.aborted) {
+    entry.receipt = null; sessions.delete(id);
+  }};
+  async function confirm(entry,{signal} = {}) {
+    const receipt = entry.receipt;
+    if (closed || signal?.aborted) return stopped();
+    if (!receipt || !active(entry)) {entry.receipt = null;return unavailable('phone_session_changed');}
+    if (receipt.sending) return receipt.sending;
+    const sending = (async () => {
+      try {
+        const combined = AbortSignal.any([controller.signal,AbortSignal.timeout(Math.max(1,entry.offer.expiresAt-now())),
+          ...(signal ? [signal] : []),...(entry.signal ? [entry.signal] : [])]);
+        const ack = await post(receipt.payload,{signal:combined});
+        if (!exact(ack,['status','commandId']) || ack.commandId !== receipt.payload.commandId ||
+            !['accepted','command_unavailable'].includes(ack.status)) return unknown();
+        if (entry.receipt === receipt) entry.receipt = null;
+        // A replayed ACK confirms this existing command; it never invokes the
+        // browser callback, extends the lease or creates another search.
+        if (ack.status === 'accepted' && active(entry) && !entry.closing && !combined.aborted)
+          await entry.onAccepted?.(receipt.payload.result);
+        return {status:ack.status};
+      } catch {return signal?.aborted || closed ? stopped() : unknown();}
+    })();
+    receipt.sending = sending;
+    try {return await sending;} finally {if (receipt.sending === sending) receipt.sending = null;}
+  }
   async function one({signal} = {}) {
     if (closed || signal?.aborted) return stopped();
-    let reply, command, result, entry;
-    try {prune(); reply = await post({operation:'poll',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity},{signal});}
+    let reply, command, result, entry, finished;
+    try {
+      prune();
+      for (const saved of sessions.values()) if (saved.receipt && !saved.closing) return confirm(saved,{signal});
+      if ([...sessions.values()].some(saved => saved.inFlight)) return unavailable('phone_busy');
+      reply = await post({operation:'poll',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity},{signal});
+    }
     catch {return signal?.aborted ? stopped() : unavailable();}
     if (signal?.aborted) return stopped();
     if (exact(reply,['status']) && reply.status === 'idle') return {status:'idle'};
@@ -70,10 +103,11 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
     if (!command) return unavailable();
     entry = sessions.get(command.sessionId);
     const offer = entry?.offer;
-    if (!entry || !entry.ready || entry.signal?.aborted || offer.jobId !== command.jobId || offer.taskDigest !== command.taskDigest ||
+    if (!entry || !entry.ready || entry.closing || entry.signal?.aborted || offer.jobId !== command.jobId || offer.taskDigest !== command.taskDigest ||
         command.revision !== 1 || command.channelExpiresAt > offer.expiresAt || command.expiresAt > offer.expiresAt) {
       result = unavailable('phone_session_changed');
     } else {
+      entry.inFlight = new Promise(resolve => {finished = resolve;});
       const deadline = AbortSignal.timeout(Math.max(1,Math.min(PHONE_COMMAND_MS,command.expiresAt-now())));
       const combined = AbortSignal.any([deadline,controller.signal,...(signal ? [signal] : []),...(entry.signal ? [entry.signal] : [])]);
       try {
@@ -82,10 +116,17 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
         if (!result || combined.aborted || now() >= command.expiresAt) result = unknown();
       } catch (error) {result = {status:'outcome_unknown',reason:safePhoneReason(error)};}
     }
-    if (signal?.aborted || closed) return stopped();
     try {
-      const ack = await post({operation:'complete',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity,
-        commandId:command.commandId,channelId:command.channelId,result},{signal});
+      if (signal?.aborted || closed) return stopped();
+      const payload = {operation:'complete',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity,
+        commandId:command.commandId,channelId:command.channelId,result};
+      if (entry && (command.action.kind === 'resume' && result.status === 'resumed' ||
+          command.action.kind === 'cancel' && result.status === 'cancelled')) {
+        // No action text, frame bytes or fresh command is retained for retry.
+        entry.receipt = {payload,sending:null};
+        return await confirm(entry,{signal});
+      }
+      const ack = await post(payload,{signal});
       if (!exact(ack,['status','commandId']) || ack.commandId !== command.commandId ||
           !['accepted','command_unavailable'].includes(ack.status)) return unknown();
       // A lost private completion does not authorize search continuation. Only
@@ -94,7 +135,7 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
           !entry.signal?.aborted && now() < entry.offer.expiresAt) await entry.onAccepted?.(result);
       return {status:ack.status};
     } catch {return signal?.aborted ? stopped() : unknown();}
-    finally {reply = command = result = entry = undefined;}
+    finally {if (finished) {entry.inFlight = null;finished();}reply = command = result = entry = undefined;}
   }
   return {
     async offer({job,sessionId,expiresAt},human,{signal,onAccepted} = {}) {
@@ -104,7 +145,7 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
       if (!offer || !Number.isSafeInteger(job.expiresAt) || offer.expiresAt > job.expiresAt - 5000) throw Error('phone_input_rejected');
       prune();
       if (sessions.size || sessions.has(sessionId)) throw Error('phone_busy');
-      const entry = {offer,human,signal,onAccepted,ready:false}; sessions.set(sessionId,entry);
+      const entry = {offer,human,signal,onAccepted,ready:false,receipt:null,inFlight:null,closing:false}; sessions.set(sessionId,entry);
       try {
         const ack = await post({operation:'offer',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity,...offer},{signal});
         if (!exact(ack,['status','jobId','sessionId','expiresAt']) || ack.status !== 'offered' || ack.jobId !== offer.jobId ||
@@ -115,6 +156,13 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
       let finished = false;
       return {async close() {
         if (finished) return; finished = true;
+        entry.closing = true;
+        // Cancel can close the page while its private completion is in flight.
+        // Settle that existing command before revoking the callback. A single
+        // last receipt confirmation cannot repeat the browser close or input.
+        await entry.inFlight;
+        if (entry.receipt?.payload.result.status === 'cancelled') await confirm(entry,{signal});
+        entry.receipt = null;
         if (sessions.get(sessionId) === entry) sessions.delete(sessionId);
         // Close is a single best-effort revocation, never a fresh offer/replay.
         try {await post({operation:'close',protocol:PUBLIC_PHONE_PROTOCOL,worker:identity,jobId:offer.jobId,
@@ -131,13 +179,13 @@ export function createPublicPhoneClient({worker,post,clock = Date.now,delay = pa
           while (!combined.aborted) {
             const result = await one({signal:combined});
             if (combined.aborted || result.status === 'stopped') break;
-            await delay(['idle','unavailable','command_unavailable'].includes(result.status) ? 1000 : 200,undefined,{signal:combined});
+            await delay(['idle','unavailable','command_unavailable','outcome_unknown'].includes(result.status) ? 1000 : 200,undefined,{signal:combined});
           }
         } catch {/* Phone downtime is isolated from receiver heartbeats. */}
         return stopped();
       })();
       return running;
     },
-    async close() {closed = true; controller.abort(); sessions.clear(); await running;},
+    async close() {closed = true; controller.abort(); for (const entry of sessions.values()) entry.receipt = null; sessions.clear(); await running;},
   };
 }
