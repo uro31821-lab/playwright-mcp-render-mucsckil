@@ -1,0 +1,104 @@
+# A2UI P6: same-workflow Station and Pickle/Muse handoff
+
+This is the source pilot for integrated plan edition 25, §12.8 step 6. The
+default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
+`jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
+`ui://jh-a2ui/handoff-v0.1.0.html` to the existing authenticated owner runtime.
+Source availability is separate from deployment, flag activation, actual
+ChatGPT/phone acceptance and formal adoption.
+
+## Original producers
+
+Station requests contain only `domain: "station"`, the existing `jobId`, and
+an optional existing `channelId`. The adapter reads the original
+`stationBridge.checkout.status`, optional phone **status**, and health under
+the same ordinary owner claims and current chat metadata. It follows at most
+eight original phone-continuation jobs, rejects cycles and mismatched job,
+checkout session, merchant, receiver or channel identity, and keeps original
+and continuation receipts separate. The native result validator, worker
+contract and 30-second execution-clock tolerance are reused.
+
+The Station queue's `completed` describes a completed preparation action.
+Phone `returned` describes returning to the same task. A `closed` window is
+not merchant cancellation. None of these establishes a paid order, refund or
+current merchant result. Displayed original totals, KRW and options come from
+the original receipt. Status reads may perform the queue's existing expiry
+maintenance; the pilot does not claim database immutability.
+
+Pickle requests contain `domain: "pickle"`, an exact `support_follow` or
+`refund_trace` report and its original source/workflow context. The report is
+a supplied snapshot, not an authenticated live provider query. The adapter
+validates the original contract and inert authority flags and preserves the
+report's full prose. It does not parse prose into new case states or rerun
+support/refund engines. Case counts, logical-question counts, display numbers,
+drafts, original payment rows and currency units keep their original meanings.
+Unknown values stay unknown. Pending or provisional refunds do not become
+posted refunds. Rows beyond the twenty-record display limit have explicit
+omission counts; the full report still contributes to revision binding.
+
+`pickle-contract-provenance.json` pins the reviewed original producer source.
+The later private P16 registration and the separately observed LIVE plugin
+version are distinct; this adapter does not claim that all private source was
+deployed to the LIVE plugin, nor expose P16 as a new native producer.
+
+## Binding, review and delivery
+
+The authenticated owner/chat binding and exact original workflow identity
+determine `taskId`. `sourceRevision` covers original report/receipt contents,
+conditions, amounts, options, original source timestamps, action resolutions
+and meaningful receiver/profile state. Read timestamps and the receiver's
+heartbeat timestamp do not invalidate an otherwise identical review.
+
+The UI uses **select → review → 이 업무로 이어가기**. It waits for the standard
+MCP Apps model-context acknowledgement, checkpoints local delivery state and
+then sends one standard `ui/message`. It never invokes `tools/call` or a
+legacy message fallback. Delivery accepted/unknown locks survive updates and,
+when the host supplies OpenAI widgetState, reopening. Local stored state holds
+selection and replay barriers, not original records, authentication, approval
+or transaction evidence. Standard MCP context alone does not promise durable
+widget recovery.
+
+Changed source revisions invalidate the old review and delayed transmission.
+Old observations cannot roll the current source back. Equal-time conflicting
+sources block handoff until a new source check. A late acknowledgement does not
+revive an invalidated request. A stored delivery receipt is not external
+execution evidence.
+
+The resolver reads Station records again or validates the freshly supplied
+original Pickle report, then matches task, revision, context and selected
+action exactly. It returns only an original record-inspection resolution,
+eligible original user-surface arguments or same-source Pickle review context.
+It performs no authentication, PIN/OTP entry, payment, message sending, refund,
+job submission or automatic replay. Original workflows retain their existing
+user action, authorization and independent result checks. Changed payment
+terms require new review; uncertain outcomes require original result
+inspection before further execution.
+
+## Presentation and protocol
+
+Normal prose keeps `🏴‍☠️ 비서관리비서:`. Tables, record details and selections use
+neutral light/dark surfaces. There is no normal image export or image model
+call. Long source prose is available in a disclosure. The same facts, original
+links and numbered choices remain available as text if the widget or handoff
+API is unsupported. A local message delivery never says that a merchant
+transaction query has started.
+
+The local catalog/adapter/renderer are version 0.1.0. Emitted messages use A2UI
+1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
+Strict SDK-compatible root objects cover success and structured error results;
+full success validation additionally matches the model to its exact surface.
+Validating emitted messages is not a claim of full A2UI conformance.
+
+## Verification boundaries
+
+Focused source tests cover original encrypted Station queue binding, same-task
+continuation, source changes, original status semantics, strict input/output,
+report numeric invariants, explicit delivery, reopening and replay guards.
+The generated owner HTTP test retains all previous flag combinations and adds
+handoff alone and all six pilots. The browser harness uses synthetic source
+records and loopback HTTP at 360, 390 and 1280 pixels, with no actual user
+accounts or normal screenshots. The existing CI gates are retained.
+
+The common Primary PIN source is inherited unchanged from the current operating
+branch. No production environment setting, real account, physical phone,
+payment provider, APK or original calculator is changed by this source unit.

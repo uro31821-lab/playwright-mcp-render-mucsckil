@@ -13,6 +13,8 @@ import {createChoicesToolHandler, getChoicesWidgetHtml} from '../choices/bridge.
 import {choicesFixture} from '../choices/fixtures.mjs';
 import {createDeviceToolHandler, getDeviceWidgetHtml} from '../device/bridge.mjs';
 import {deviceFixture, syntheticDeviceObservation} from '../device/fixtures.mjs';
+import {getHandoffWidgetHtml} from '../handoff/bridge.mjs';
+import {handoffReadyFixture} from '../handoff/fixtures.mjs';
 
 const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
@@ -73,6 +75,15 @@ export function syntheticFixture({invalidCatalog = false, view = 'revenue', doma
 
 export function syntheticResult(options) {return syntheticFixture(options).result;}
 
+async function handoffFixture({domain,producer,invalidCatalog}) {
+  const fixture=await handoffReadyFixture({domain,producer});
+  fixture.variants={};
+  for(const variant of ['changed','unknown','old','equal-conflict'])
+    fixture.variants[variant]=await handoffReadyFixture({domain,producer,variant});
+  if(invalidCatalog)fixture.result.structuredContent.a2ui[0].createSurface.catalogId='urn:jh:a2ui:synthetic-unsupported-catalog';
+  return fixture;
+}
+
 function send(response, code, type, body) {
   response.writeHead(code, {'content-type': type + '; charset=utf-8', 'cache-control': 'no-store',
     'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'});
@@ -96,7 +107,7 @@ function hostPage(fixture) {
 }
 
 function widgetPage(mode, view, widgetState = false) {
-  const html = view === 'device' ? getDeviceWidgetHtml() : view === 'choices' ? getChoicesWidgetHtml() : view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
+  const html = view === 'handoff' ? getHandoffWidgetHtml() : view === 'device' ? getDeviceWidgetHtml() : view === 'choices' ? getChoicesWidgetHtml() : view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
   if (mode !== 'openai' && !widgetState) return html;
   // This deliberately emulates only the documented compatibility API. Pure MCP
   // mode receives no window.openai object and no invented state-recovery field.
@@ -119,18 +130,21 @@ function widgetPage(mode, view, widgetState = false) {
 
 export async function startHarness() {
   const requests = [];
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url || '/', 'http://127.0.0.1');
     requests.push({method: request.method, pathname: url.pathname});
     if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
     try {
       const view = url.searchParams.get('view') || 'revenue';
-      if (!['revenue', 'tropical', 'ops', 'choices', 'device'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
-      const domain = url.searchParams.get('domain') || (view === 'device' ? 'camera' : 'food');
-      if (!(view === 'device' ? ['camera','audio'] : ['food','shopping','reservation']).includes(domain)) return send(response, 400, 'text/plain', 'Invalid synthetic domain');
-      if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({view,
-        domain,
-        invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
+      if (!['revenue', 'tropical', 'ops', 'choices', 'device', 'handoff'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      const domain = url.searchParams.get('domain') || (view === 'handoff' ? 'station' : view === 'device' ? 'camera' : 'food');
+      const producer=url.searchParams.get('producer')||'support_follow';
+      if(!['support_follow','refund_trace'].includes(producer))return send(response,400,'text/plain','Invalid synthetic producer');
+      if (!(view === 'handoff' ? ['station','pickle'] : view === 'device' ? ['camera','audio'] : ['food','shopping','reservation']).includes(domain)) return send(response, 400, 'text/plain', 'Invalid synthetic domain');
+      if (url.pathname === '/') {
+        const options={view,domain,producer,invalidCatalog:url.searchParams.get('invalidCatalog')==='1'};
+        return send(response,200,'text/html',hostPage(view==='handoff'?await handoffFixture(options):syntheticFixture(options)));
+      }
       if (url.pathname === '/host.js') return send(response, 200, 'text/javascript', readFileSync(path.join(DIRECTORY, 'host.js'), 'utf8'));
       if (url.pathname === '/widget') {
         const mode = url.searchParams.get('mode') || 'mcp';

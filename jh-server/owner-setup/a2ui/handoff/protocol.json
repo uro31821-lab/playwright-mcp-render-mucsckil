@@ -1,0 +1,39 @@
+{
+  "name": "jh-a2ui-handoff",
+  "adapterVersion": "0.1.0",
+  "rendererVersion": "0.1.0",
+  "a2uiVersion": "1.0",
+  "mcpAppsProtocolVersion": "2026-01-26",
+  "catalogId": "urn:jh:a2ui:handoff:0.1.0",
+  "resourceUri": "ui://jh-a2ui/handoff-v0.1.0.html",
+  "mimeType": "text/html;profile=mcp-app",
+  "modelSchema": "jh.a2ui.handoff.v1",
+  "selectionSchema": "jh.a2ui.handoff-selection.v1",
+  "readOnly": true,
+  "defaultEnabled": false,
+  "pilotFlag": "JH_A2UI_HANDOFF_PILOT",
+  "tools": ["jh_a2ui_handoff", "jh_a2ui_handoff_resolve"],
+  "domains": ["station", "pickle"],
+  "capabilities": {
+    "createSurface": true,
+    "localActionReview": true,
+    "explicitUserMessage": true,
+    "requiresContextAcknowledgement": true,
+    "preservesOriginalReportText": true,
+    "fullA2uiConformance": false,
+    "externalNetwork": false,
+    "toolCalls": false,
+    "authorizesExecution": false,
+    "collectsCredentials": false,
+    "currentExternalResultVerified": false,
+    "automaticResend": false,
+    "restoresOriginalResultsFromWidgetState": false,
+    "generatesImages": false
+  },
+  "sources": [
+    "https://github.com/a2ui-project/a2ui/blob/main/specification/v1_0/json/agent_to_renderer.json",
+    "https://apps.extensions.modelcontextprotocol.io/api/interfaces/app.McpUiMessageRequest.html",
+    "https://apps.extensions.modelcontextprotocol.io/api/interfaces/app.McpUiHostCapabilities.html",
+    "https://developers.openai.com/plugins/reference"
+  ]
+}

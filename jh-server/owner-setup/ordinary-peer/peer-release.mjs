@@ -21,6 +21,7 @@ export function composePeer(source){
     'import {registerOpsA2uiTools} from "../a2ui/ops/bridge.mjs";\n'+
     'import {registerChoicesA2uiTools} from "../a2ui/choices/bridge.mjs";\n'+
     'import {registerDeviceA2uiTools} from "../a2ui/device/bridge.mjs";\n'+
+    'import {registerHandoffA2uiTools} from "../a2ui/handoff/bridge.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
@@ -65,6 +66,8 @@ export function composePeer(source){
     registerDeviceA2uiTools({z,register,server,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56),
       readObservation:request=>jhDeviceObservations56?.read(request)});
+    registerHandoffA2uiTools({z,register,server,service:()=>stationBridge,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
   out=one(out,html,'    if(peerChannel){peerChannel.authorizePage(req,res,p,validChatGptRedirect56);return;}\n'+html);

@@ -3,7 +3,7 @@
   const parameters = new URLSearchParams(location.search);
   const mode = parameters.get('mode') || 'mcp';
   const view = parameters.get('view') || 'revenue';
-  const domain = parameters.get('domain') || (view === 'device' ? 'camera' : 'food');
+  const domain = parameters.get('domain') || (view === 'handoff' ? 'station' : view === 'device' ? 'camera' : 'food');
   const messageMode = parameters.get('message') || 'accept';
   const contextMode = parameters.get('context') || 'accept';
   const widgetState = parameters.get('widgetState') === '1';
@@ -49,8 +49,8 @@
     },
     snapshot,
     deliverVariant: (name,optionId='option-a') => {
-      const next=fixture.variants?.[name+':'+optionId];
-      if(view!=='device' || !next) throw Error('Unknown synthetic device variant');
+      const next=fixture.variants?.[view==='handoff'?name:name+':'+optionId];
+      if(!['device','handoff'].includes(view) || !next) throw Error('Unknown synthetic interaction variant');
       state.result=clone(next.result);state.toolInput=clone(next.toolInput);
       if(mode==='mcp') {
         state.notifications.push({method:'ui/notifications/tool-input',mount,initialized});
@@ -62,7 +62,7 @@
     reopen: () => {
       frame?.remove(); delivered = false; initialized = false; mount++;
       frame = document.createElement('iframe'); frame.id = 'revenue-widget';
-      frame.title = view === 'device' ? '합성 카메라·EQ 설정' : view === 'choices' ? '합성 메뉴·옵션·일정 선택' : view === 'ops' ? '합성 작업 진행표' : view === 'tropical' ? '합성 열비서 화면' : '합성 매출 화면';
+      frame.title = view === 'handoff' ? '합성 업무 이어가기' : view === 'device' ? '합성 카메라·EQ 설정' : view === 'choices' ? '합성 메뉴·옵션·일정 선택' : view === 'ops' ? '합성 작업 진행표' : view === 'tropical' ? '합성 열비서 화면' : '합성 매출 화면';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
       frame.src = '/widget?mode=' + encodeURIComponent(mode) + '&view=' + encodeURIComponent(view) +
         '&domain=' + encodeURIComponent(domain) + '&widgetState=' + (widgetState ? '1' : '0') + '&mount=' + mount;
@@ -82,7 +82,7 @@
         hostInfo: {name: 'JH synthetic browser host', version: '1.0.0'},
         hostCapabilities: {openLinks: {},
           ...(contextMode === 'unsupported' ? {} : {updateModelContext: {structuredContent: {}}}),
-          ...(['choices','device'].includes(view) && messageMode !== 'unsupported' ? {message: {text: {}}} : {})},
+          ...(['choices','device','handoff'].includes(view) && messageMode !== 'unsupported' ? {message: {text: {}}} : {})},
         hostContext: {theme: 'light', locale: 'ko-KR'}});
       // Deliberate out-of-order robustness case only. Normal delivery waits
       // for the app's initialized notification below.
@@ -95,7 +95,7 @@
       void withDelay(() => {state.contexts.push(captured); reply(message.id, {});});
     } else if (message.method === 'ui/message') {
       const params = message.params;
-      if (mode !== 'mcp' || !['choices','device'].includes(view) || messageMode === 'unsupported' || params?.role !== 'user' ||
+      if (mode !== 'mcp' || !['choices','device','handoff'].includes(view) || messageMode === 'unsupported' || params?.role !== 'user' ||
           !Array.isArray(params.content) || params.content.length !== 1 || params.content[0]?.type !== 'text' ||
           typeof params.content[0].text !== 'string') {reject(message.id); return;}
       state.userMessages.push({params: clone(params), contextAtSend: clone(state.contexts.at(-1) || null), mount});

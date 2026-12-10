@@ -1,0 +1,191 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {handoffReadyFixture} from './fixtures.mjs';
+import {buildHandoffSurface} from './surface.mjs';
+import {handoffText, handoffSelectionMessage} from './presentation.mjs';
+import {validateHandoffModel, validateSurface, makeDataModel, resolveBinding, ingestResult,
+  selectAction, reviewAction, widgetSnapshot, selectionSnapshot, createHandoffController} from './renderer.js';
+
+const clone = value => structuredClone(value);
+const resultFor = async options => (await handoffReadyFixture(options)).result;
+function deferred() {let resolve; const promise = new Promise(done => {resolve = done;}); return {promise, resolve};}
+function fixture({recovered = null, supported = true, context = async () => true, message = async () => ({status: 'accepted'})} = {}) {
+  const saved = [], contexts = [], messages = [], events = [];
+  const bridge = {getRecoveredSelection: () => recovered, canSendUserMessage: () => supported,
+    saveWidgetState: value => {saved.push(clone(value)); events.push('save:' + value.delivery); return true;},
+    updateModelContext: value => {contexts.push(clone(value)); events.push('context'); return context(value);},
+    sendUserMessage: value => {messages.push(value); events.push('message'); return message(value);}};
+  return {bridge, saved, contexts, messages, events};
+}
+function reviewed(host, result) {
+  const controller = createHandoffController(host.bridge); controller.accept(result);
+  controller.choose(result.structuredContent.model.actions[0].id); controller.review(); return controller;
+}
+function rebuild(result) {result.structuredContent.a2ui = [buildHandoffSurface(result.structuredContent.model)]; return result;}
+function refreshed(result, milliseconds = 1000) {
+  const next = clone(result), model = next.structuredContent.model;
+  const later = value => new Date(Date.parse(value) + milliseconds).toISOString();
+  model.source.observedAt = later(model.source.observedAt);
+  for (const record of model.records) {
+    record.checkedAt = later(record.checkedAt);
+    if (record.id === 'station-receiver' && record.recordedAt !== null) record.recordedAt = later(record.recordedAt);
+  }
+  return rebuild(next);
+}
+function checkpointOnly(saved) {
+  assert.deepEqual(Object.keys(saved).sort(), ['contextBinding', 'delivery', 'handoff', 'lastReadAt', 'recheckRequired',
+    'retiredRevisions', 'schema', 'selectedActionId', 'sourceRevision', 'taskId', 'view']);
+  for (const secret of ['records', 'safety', 'subject', 'fields', 'statusLabel', 'resolution', 'password', 'pin', 'otp'])
+    assert(!JSON.stringify(saved).includes('"' + secret + '"'));
+}
+
+test('Station and supplied support/refund reports preserve exact records, sources and non-authorizing prose', async () => {
+  for (const options of [{domain: 'station'}, {domain: 'pickle', producer: 'support_follow'}, {domain: 'pickle', producer: 'refund_trace'}]) {
+    const result = await resultFor(options), model = result.structuredContent.model, original = clone(model);
+    assert.equal(validateHandoffModel(model), model); assert.equal(validateSurface(result.structuredContent.a2ui[0], model).catalogId, 'urn:jh:a2ui:handoff:0.1.0');
+    assert.equal(model.safety.currentExternalResultVerified, false); assert.equal(model.safety.automaticReplayAllowed, false);
+    const action = model.actions[0], state = selectAction(ingestResult(null, result), action.id);
+    const prose = handoffText(model, action.id), message = handoffSelectionMessage(model, selectionSnapshot(state));
+    assert(prose.startsWith('🏴‍☠️ 비서관리비서:')); assert(message.includes(action.label));
+    assert(message.includes('인증·결제 승인이나 외부 실행 권한을 부여하지 않습니다'));
+    for (const record of model.records) {assert(prose.includes(record.detail)); assert(prose.includes(record.statusLabel));
+      for (const field of record.fields) assert(prose.includes(field.value === null ? '미확인' : field.value));}
+    for (const source of state.dataModel.sources) assert(prose.includes(source.label));
+    for (const hidden of [model.taskId, model.sourceRevision, result.structuredContent.contextBinding, 'confirmedSelection', '"resolution"']) assert(!message.includes(hidden));
+    assert.deepEqual(model, original); assert.equal(state.dataModel.selected.id, action.id);
+    if (model.domain === 'pickle') {
+      assert.equal(model.source.kind, 'supplied_report'); assert(message.includes('새 외부 조회·발송 요청이 아닙니다'));
+      assert(!prose.includes('변경된 조건')); assert(!prose.includes('인증·승인은 원 서비스 화면'));
+    }
+  }
+});
+
+test('selection, review and cancel remain local; confirmation waits for ACK and checkpoints before one message', async () => {
+  const result = await resultFor({domain: 'station'}), ack = deferred(), sent = deferred();
+  const host = fixture({context: () => ack.promise, message: () => sent.promise}), controller = reviewed(host, result);
+  const selected = controller.getState().selectedActionId; controller.cancel(); controller.review();
+  assert.equal(controller.getState().selectedActionId, selected); assert.deepEqual(host.contexts, []); assert.deepEqual(host.messages, []);
+  const pending = controller.confirm(); assert.equal(controller.getState().delivery, 'context_pending');
+  assert.deepEqual(await controller.confirm(), {status: 'context_pending'}); assert.equal(host.messages.length, 0);
+  ack.resolve(true); await Promise.resolve(); assert.equal(host.messages.length, 1);
+  assert(host.events.indexOf('save:sending') < host.events.indexOf('message'));
+  assert.deepEqual(host.contexts[0].confirmedSelection, selectionSnapshot(controller.getState()));
+  sent.resolve({status: 'accepted'}); assert.deepEqual(await pending, {status: 'accepted'});
+  assert.deepEqual(await controller.confirm(), {status: 'accepted'}); assert.equal(host.messages.length, 1);
+  assert.deepEqual(controller.getState().model.records, result.structuredContent.model.records);
+  checkpointOnly(host.saved.at(-1));
+});
+
+test('new facts invalidate old review and pending handoff while retaining a valid action selection', async () => {
+  const base = await resultFor({domain: 'station'}), changed = await resultFor({domain: 'station', variant: 'changed'});
+  const idle = reviewed(fixture(), base), actionId = idle.getState().selectedActionId;
+  idle.accept(changed); assert.equal(idle.getState().view, 'browse'); assert.equal(idle.getState().selectedActionId, actionId);
+  assert.equal(idle.getState().model.sourceRevision, changed.structuredContent.model.sourceRevision);
+  assert.deepEqual(idle.getState().model.records, changed.structuredContent.model.records); assert.equal(idle.getState().surfaceError, null);
+  assert.equal(idle.getState().delivery, 'idle'); idle.review(); assert.equal(idle.getState().view, 'review');
+  const ack = deferred(), host = fixture({context: () => ack.promise}), pending = reviewed(host, base);
+  const outcome = pending.confirm(); pending.accept(changed); ack.resolve(true);
+  assert.deepEqual(await outcome, {status: 'unknown'}); assert.equal(pending.getState().delivery, 'unknown');
+  assert.equal(pending.getState().view, 'browse'); assert.deepEqual(host.messages, []);
+  pending.review(); assert.deepEqual(await pending.confirm(), {status: 'unknown'});
+});
+
+test('accepted and unknown are task locks across revisions, heartbeat refresh and reopen, without record restoration', async () => {
+  const base = await resultFor({domain: 'station'}), changed = await resultFor({domain: 'station', variant: 'changed'});
+  for (const delivery of ['accepted', 'unknown']) {
+    const host = fixture({message: async () => ({status: delivery})}), controller = reviewed(host, base);
+    await controller.confirm(); const sentSelection = clone(host.saved.at(-1).handoff);
+    controller.accept(changed); controller.accept(refreshed(changed));
+    assert.equal(controller.getState().delivery, delivery); assert.equal(controller.getState().recheckRequired, false);
+    assert.deepEqual(controller.getState().handoff, sentSelection); controller.review();
+    assert.deepEqual(await controller.confirm(), {status: delivery}); assert.equal(host.messages.length, 1);
+    const stored = host.saved.at(-1); checkpointOnly(stored);
+    const nextHost = fixture({recovered: stored}), reopened = createHandoffController(nextHost.bridge);
+    reopened.accept(refreshed(changed, 2000)); assert.equal(reopened.getState().delivery, delivery);
+    assert.equal(reopened.getState().recheckRequired, false); assert.deepEqual(nextHost.messages, []);
+    assert.deepEqual(reopened.getState().model.records, refreshed(changed, 2000).structuredContent.model.records);
+    assert.equal(ingestResult(null, base, stored).recheckRequired, true, 'An old result cannot bypass the saved newer-source barrier');
+  }
+  const review = reviewed(fixture(), base), selected = review.getState().selectedActionId;
+  const heartbeat = clone(base), receiver = heartbeat.structuredContent.model.records.find(record => record.id === 'station-receiver');
+  receiver.recordedAt = new Date(Date.parse(receiver.recordedAt) + 1).toISOString();
+  review.accept(rebuild(heartbeat)); assert.equal(review.getState().recheckRequired, false);
+  assert.equal(review.getState().view, 'review', 'Same-check-time receiver heartbeat is not a semantic change');
+  const changedReceipt = clone(base); changedReceipt.structuredContent.model.records[0].recordedAt =
+    new Date(Date.parse(changedReceipt.structuredContent.model.records[0].recordedAt) + 1).toISOString();
+  assert.equal(ingestResult(ingestResult(null, base), rebuild(changedReceipt)).recheckRequired, true, 'Original receipt time remains semantic');
+  review.accept(refreshed(base));
+  assert.equal(review.getState().view, 'review'); assert.equal(review.getState().selectedActionId, selected);
+  assert.equal(review.getState().recheckRequired, false, 'Heartbeat-only newer reads do not create a conflict');
+});
+
+test('a new error or invalid payload during context ACK blocks the old pending message and preserves readable records', async () => {
+  const base = await resultFor({domain: 'station'}), malformed = clone(base);
+  malformed.structuredContent.model.source.observedAt = 'invalid-time';
+  for (const incoming of [{isError: true}, malformed]) {
+    const ack = deferred(), host = fixture({context: () => ack.promise}), controller = reviewed(host, base);
+    const pending = controller.confirm(); assert.throws(() => controller.accept(incoming));
+    assert.equal(controller.getState().recheckRequired, true); assert.equal(controller.getState().delivery, 'unknown');
+    assert.deepEqual(controller.getState().model.records, base.structuredContent.model.records);
+    ack.resolve(true); assert.deepEqual(await pending, {status: 'unknown'}); assert.deepEqual(host.messages, []);
+  }
+});
+
+test('late old revisions and equal-time conflicting facts never revive old conditions or release locks', async () => {
+  const base = await resultFor({domain: 'station'}), changed = await resultFor({domain: 'station', variant: 'changed'}),
+    old = await resultFor({domain: 'station', variant: 'old'}), equal = await resultFor({domain: 'station', variant: 'equal-conflict'});
+  let state = reviewAction(selectAction(ingestResult(null, base), base.structuredContent.model.actions[0].id));
+  state = ingestResult(state, changed); const current = state;
+  assert.equal(ingestResult(state, old), current);
+  state = ingestResult(state, equal); assert.equal(state.recheckRequired, true); assert.equal(state.view, 'browse');
+  assert.deepEqual(state.model.records, current.model.records); assert.throws(() => reviewAction(state), /REVIEW_UNAVAILABLE/);
+  const newerOld = refreshed(base, 10000); state = ingestResult(state, newerOld);
+  assert.equal(state.recheckRequired, true); assert.equal(state.model.sourceRevision, changed.structuredContent.model.sourceRevision);
+  checkpointOnly(widgetSnapshot(state));
+});
+
+test('each record keeps its own newer evidence when another source read contains an older conflicting record', async () => {
+  const base = await resultFor({domain: 'station'}), start = ingestResult(null, base), incoming = refreshed(base, 3000);
+  const oldRecord = incoming.structuredContent.model.records[0];
+  oldRecord.checkedAt = new Date(Date.parse(start.model.records[0].checkedAt) - 1000).toISOString();
+  oldRecord.state = 'unconfirmed'; oldRecord.statusLabel = '합성 상충 기록'; rebuild(incoming);
+  const merged = ingestResult(start, incoming);
+  assert.equal(merged.recheckRequired, true); assert.deepEqual(merged.model.records[0], start.model.records[0]);
+  assert.equal(merged.model.records.at(-1).checkedAt, incoming.structuredContent.model.records.at(-1).checkedAt);
+  assert.equal(merged.model.safety.currentExternalResultVerified, false);
+});
+
+test('pending checkpoints recover as unknown and original result or approval fields cannot enter widget state', async () => {
+  const result = await resultFor({domain: 'pickle', producer: 'refund_trace'}), ack = deferred(), host = fixture({context: () => ack.promise});
+  const controller = reviewed(host, result), pending = controller.confirm(), stored = clone(host.saved.at(-1));
+  checkpointOnly(stored); const recovered = ingestResult(null, result, stored);
+  assert.equal(recovered.delivery, 'unknown'); assert.equal(recovered.selectedActionId, stored.selectedActionId);
+  const forged = {...stored, records: [{state: 'completed_record'}]};
+  assert.equal(ingestResult(null, result, forged).delivery, 'idle');
+  controller.dispose(); ack.resolve(true); assert.deepEqual(await pending, {status: 'unknown'}); assert.deepEqual(host.messages, []);
+  for (const options of [{supported: false}, {context: async () => false}]) {
+    const blocked = fixture(options), view = reviewed(blocked, result);
+    assert(['unsupported', 'rejected'].includes((await view.confirm()).status)); assert.deepEqual(blocked.messages, []);
+  }
+});
+
+test('full original text and sources survive catalog fallback; closed bindings and source-specific clock rules stay enforced', async () => {
+  const result = await resultFor({domain: 'pickle'}), model = result.structuredContent.model;
+  const original = '출처: 이 줄도 원보고서 내용입니다.\n' + '원문 그대로\n'.repeat(1000);
+  model.records[0].detail = original; rebuild(result);
+  result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:unknown';
+  const state = ingestResult(null, result); assert.equal(state.surfaceError, 'UNSUPPORTED_CATALOG');
+  assert(handoffText(model, null, {includeSources: false}).includes(original));
+  for (const source of makeDataModel(model, null).sources) assert(handoffText(model).includes(source.label));
+  const surface = buildHandoffSurface(model); surface.createSurface.components[2].safety = {'@path': '/actions'};
+  assert.throws(() => validateSurface(surface, model), /UNSUPPORTED_BINDING/);
+  assert.throws(() => resolveBinding({'@path': '/__proto__'}, state.dataModel), /INVALID_BINDING_PATH/);
+  assert.throws(() => validateHandoffModel({...model, safety: {...model.safety, currentExternalResultVerified: true}}), /INVALID_SAFETY/);
+  const future = clone(model); future.records[0].recordedAt = new Date(Date.parse(future.records[0].checkedAt) + 1).toISOString();
+  assert.throws(() => validateHandoffModel(future), /INVALID_RECORD_TIME/);
+  const station = (await resultFor({domain: 'station'})).structuredContent.model;
+  station.records[0].recordedAt = new Date(Date.parse(station.records[0].checkedAt) + 30000).toISOString();
+  assert.equal(validateHandoffModel(station), station);
+  station.records[0].checkedAt = new Date(Date.parse(station.source.observedAt) + 1).toISOString();
+  assert.throws(() => validateHandoffModel(station), /INVALID_RECORD_TIME/);
+});

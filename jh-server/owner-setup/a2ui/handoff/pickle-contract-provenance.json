@@ -1,0 +1,62 @@
+{
+  "schema": "jh.a2ui.pickle-contract-provenance.v1",
+  "adapterVersion": "0.1.0",
+  "sourceAuthority": {
+    "kind": "personal_skill_registered_git_source",
+    "record": "picklemuse-477-support-material-priority",
+    "registeredCommit": "3e455bf8bbd09ec79d4ae83229e2ed98ed4dfde3",
+    "registeredTree": "5c301e0aed61e455e982484b3aea6775d91d53c2",
+    "registeredSkillTree": "bec1d2dd157e8e8d6d70be9b57403b22aa17869d",
+    "evidenceLibraryFileId": "libfile_fde3_f-a83e7630b5448191be5a157a4dccf377_b12a2651b770819199037c2a2fd9fec0",
+    "evidenceSha256": "e0295c031f07067cf111e540b9075700afb9635db3d70f2ae08a445827d0f218",
+    "upstreamFunctionalTestsExecuted": false,
+    "upstreamRegressionExecuted": false,
+    "upstreamDemonstrationExecuted": false,
+    "canonicalInstallationVerified": false
+  },
+  "producerFiles": [
+    {
+      "producer": "support_follow",
+      "export": "supportFollow",
+      "path": "skill-6ade2a85eea481919e4f3477897250b0/scripts/projects/jh-secure-live/scripts/support-follow.mjs",
+      "bytes": 16622,
+      "sha256": "9939736c0e9cccb2d5c72ee980dced643a8c924e89b1820b42a4137f93760028"
+    },
+    {
+      "producer": "refund_trace",
+      "export": "refundTrace",
+      "path": "skill-6ade2a85eea481919e4f3477897250b0/scripts/projects/jh-secure-live/scripts/refund-trace.mjs",
+      "bytes": 13059,
+      "sha256": "0904c5d3eaba8a62384ca4e92dae68eafe34a4c3499d037ad90d9e2da9bc442d"
+    }
+  ],
+  "internalHelper": {
+    "export": "supportCaseSuccession",
+    "path": "skill-6ade2a85eea481919e4f3477897250b0/scripts/projects/jh-secure-live/scripts/support-case-succession.mjs",
+    "sha256": "6809a25075cc2ae5abce846c9870bb7d514dc47143ed319226be0188f1e68a0f",
+    "bytes": 13246,
+    "adapterCallsHelper": false,
+    "publicProjection": "supportFollow.continuation only"
+  },
+  "installedPlugin": {
+    "pluginId": "plugins_6ac116dadd588191ba4712ffe090534b",
+    "version": "1.34.329",
+    "releaseId": "pluginrel_6b192e559808819182d4f41fe6e091ce",
+    "separateFromRegistered477SkillSource": true,
+    "producerFilesPresentInInstalledJhSecureLiveScripts": false
+  },
+  "adapterBoundary": {
+    "suppliedReportOnly": true,
+    "producerExecuted": false,
+    "producerEngineCopied": false,
+    "currentExternalResultVerified": false,
+    "stateWrites": false,
+    "externalExecution": false,
+    "automaticReplay": false,
+    "sampleData": "synthetic only",
+    "scope": "One supplied support follow-up report, including its existing transfer summary, or one reservation/cancellation refund report. Does not re-evaluate events, deadlines, transfers or financial allocations.",
+    "upstreamP16PreservedSeparately": true,
+    "actualProviderAndPrivateLedgerRead": false,
+    "actualChatGPTHostAcceptance": "NOT_RUN"
+  }
+}

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:jh:a2ui:handoff:0.1.0",
+  "protocolVersion": "1.0",
+  "catalogId": "urn:jh:a2ui:handoff:0.1.0",
+  "title": "JH 같은 업무 인계 catalog 0.1.0",
+  "description": "기존 Station 기록과 제공된 원보고서의 선택·검토·마지막 상태를 표시하는 한정 catalog.",
+  "instructions": "원 상태와 원보고서를 그대로 표시하며 승인·결제·외부 실행 권한을 만들지 않습니다. 명시적인 검토 후 문맥 ACK와 사용자 대화 인계만 수행합니다. @path 외 동적 함수는 없습니다.",
+  "metadata": {
+    "extensions": {
+      "jh_rendererVersion": "0.1.0",
+      "jh_readOnly": true
+    }
+  },
+  "components": {
+    "Column": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Column"
+        },
+        "children": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/ComponentId"
+          }
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ]
+    },
+    "Text": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Text"
+        },
+        "text": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4000
+            },
+            {
+              "$ref": "#/$defs/DataBinding"
+            }
+          ]
+        },
+        "variant": {
+          "enum": [
+            "heading",
+            "subheading",
+            "body",
+            "caption"
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "text"
+      ]
+    },
+    "HandoffSnapshot": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "HandoffSnapshot"
+        },
+        "snapshot": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/snapshot"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "subject": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/subject"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        },
+        "safety": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/safety"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "snapshot",
+        "subject",
+        "safety"
+      ]
+    },
+    "HandoffRecords": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "HandoffRecords"
+        },
+        "records": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/records"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "records"
+      ]
+    },
+    "HandoffActions": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "HandoffActions"
+        },
+        "actions": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/actions"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "actions"
+      ]
+    },
+    "HandoffDetail": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "HandoffDetail"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "action"
+      ]
+    },
+    "HandoffReview": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "HandoffReview"
+        },
+        "action": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/selected"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "action"
+      ]
+    },
+    "SourceLinks": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "SourceLinks"
+        },
+        "links": {
+          "type": "object",
+          "properties": {
+            "@path": {
+              "const": "/sources"
+            }
+          },
+          "required": [
+            "@path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "component",
+        "links"
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Column"
+        },
+        {
+          "$ref": "#/components/Text"
+        },
+        {
+          "$ref": "#/components/HandoffSnapshot"
+        },
+        {
+          "$ref": "#/components/HandoffRecords"
+        },
+        {
+          "$ref": "#/components/HandoffActions"
+        },
+        {
+          "$ref": "#/components/HandoffDetail"
+        },
+        {
+          "$ref": "#/components/HandoffReview"
+        },
+        {
+          "$ref": "#/components/SourceLinks"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "ComponentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z_0-9]*$"
+    },
+    "DataBinding": {
+      "type": "object",
+      "properties": {
+        "@path": {
+          "type": "string",
+          "pattern": "^/"
+        }
+      },
+      "required": [
+        "@path"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
