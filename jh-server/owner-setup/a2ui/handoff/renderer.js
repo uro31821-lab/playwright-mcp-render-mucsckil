@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.4';
+export const RENDERER_VERSION = '0.1.5';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
@@ -190,8 +190,13 @@ function lateSourceBarrier(state, current, stored) {
   if (!changed) {
     const retiredRevisions = [...new Set([...current.retiredRevisions, ...stored.retiredRevisions])];
     if (retiredRevisions.length > 64 || retiredRevisions.includes(current.sourceRevision)) return blocked(state);
-    if (retiredRevisions.length !== current.retiredRevisions.length)
-      state = state.waitingFor ? {...state, waitingFor: {...state.waitingFor, retiredRevisions}} : {...state, retiredRevisions};
+    // The checkpoint can advance ordering, never the timestamps shown on records.
+    if (order > 0 || retiredRevisions.length !== current.retiredRevisions.length) {
+      const lastReadAt = newest(current.lastReadAt, stored.lastReadAt);
+      state = state.waitingFor
+        ? {...state, lastReadAt, waitingFor: {...state.waitingFor, lastReadAt, retiredRevisions}}
+        : {...state, lastReadAt, retiredRevisions};
+    }
     if (!stored.recheckRequired || current.recheckRequired && order === 0) return state;
   }
   if (order < 0) return state;
@@ -298,7 +303,9 @@ export function createHandoffController(bridge, {onState = () => {}} = {}) {
       if (next.waitingFor) next.waitingFor = {...next.waitingFor, delivery, handoff};
     }
     if (next === state || same(widgetSnapshot(next), current)) return;
-    continuation++;
+    // A history or clock merge alone must not orphan the pending ACK or send.
+    // A source barrier freezes pending delivery. A prior receipt replaces it.
+    if (next.recheckRequired || next.delivery !== state.delivery || next.handoff !== state.handoff) continuation++;
     return publish(next);
   };
   const confirm = async () => {

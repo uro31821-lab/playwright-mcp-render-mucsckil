@@ -84,10 +84,11 @@ function draftChannel() {
   receiver.checkoutProfiles.profiles[0].merchantId = draft.merchantId;
   Object.assign(raw.result, {merchantId: draft.merchantId, url: url.split('?')[0],
     summary: {merchant: '삼성닷컴', purpose: draft.product, currency: 'KRW', amount: 339000,
-      selectedOptions: ['모델명 SM-R640NZKAKOO', '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원']}});
+      selectedOptions: ['모델명 SM-R640NZKAKOO', '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원',
+        '배송지역 제주', '배송 가능', '기본배송비 0원', '추가배송비 0원', '쿠폰할인 10,000원', '기타할인 10,000원']}});
   assert.ok(matchesCheckoutDraft(draft, raw.result.summary));
   const phone = {status: 'ready_for_payment', channelId, jobId: raw.jobId, jobStatus: 'completed',
-    expiresAt: NOW + 10000, draft, canPrepare: false, preparation: 'manual_payment'};
+    expiresAt: NOW + 10000, draft, canPrepare: false, preparation: 'review_required'};
   const f = ports([raw], {phone, receiver});
   return {raw, phone, project: async () => {
     const out = await f.project({...request, channelId});
@@ -98,7 +99,7 @@ function draftChannel() {
   }};
 }
 
-test('canonical phone drafts bind the original selection and preserve only a matched manual handoff', async () => {
+test('canonical phone drafts bind the original selection and preserve only a matched phone review', async () => {
   const ready = draftChannel();
   ready.phone.status = ready.raw.result.state = 'ready';
   ready.phone.canPrepare = true;
@@ -115,6 +116,11 @@ test('canonical phone drafts bind the original selection and preserve only a mat
   assert.deepEqual(out.actions[1].resolution, {kind: 'station_phone', tool: 'jh_station_phone',
     arguments: {operation: 'open', jobId: request.jobId}});
   for (const change of [
+    f => {f.phone.preparation = 'manual_payment';},
+    f => {f.raw.result.summary.selectedOptions.length = 6;},
+    f => {f.raw.result.summary.selectedOptions[7] = '배송 불가';},
+    f => {f.raw.result.summary.selectedOptions[9] = '추가배송비 3,000원';},
+    f => {f.raw.result.summary.selectedOptions[10] = '쿠폰할인 9,999원';},
     f => {f.phone.preparation = 'selection_mismatch';},
     f => {f.phone.preparation = 'review_changed';},
     f => {delete f.phone.preparation;},
@@ -135,6 +141,51 @@ test('canonical phone drafts bind the original selection and preserve only a mat
     const held = await current.project();
     assert.deepEqual(held.actions.map(a => a.id), ['inspect-record']);
     assert.equal(held.safety.requiresResultInspection, true);
+  }
+});
+
+test('delivery and price failures preserve the specific reason and allow record inspection only', async () => {
+  for (const [preparation, label] of [['delivery_unavailable', '배송 불가'], ['delivery_unverified', '배송 조건 미확인'],
+    ['amount_mismatch', '금액 불일치']]) {
+    const f = draftChannel();
+    f.phone.preparation = preparation;
+    const out = await f.project(), record = out.records.find(r => r.id === 'station-phone');
+    assert.equal(record.statusLabel, label);
+    assert.equal(record.fields.find(r => r.label === '준비 상태').value, label);
+    assert.equal(out.safety.requiresNewReview, true);
+    assert.equal(out.safety.requiresResultInspection, true);
+    assert.deepEqual(out.actions.map(a => a.resolution.kind), ['station_status']);
+  }
+});
+
+test('manual handoff needs a matching private user-control record and all delivery terms', async () => {
+  for (const corrupt of [false, true]) {
+    const f = draftChannel();
+    f.phone.preparation = 'manual_payment';
+    f.phone.status = 'user_control';
+    Object.assign(f.raw.result, {state: 'user_control', reason: 'checkout_user_control',
+      handoff: {surface: 'hospital_pc_window', reason: 'payment'}});
+    if (corrupt) f.raw.result.summary.selectedOptions.pop();
+    const out = await f.project();
+    assert.deepEqual(out.actions.map(a => a.id), corrupt ? ['inspect-record'] : ['inspect-record', 'open-user-surface']);
+    assert.equal(out.safety.requiresNewReview, corrupt);
+    assert.equal(out.safety.userControlsRequired, true);
+  }
+});
+
+test('phone option stages remain visible without reopening uncertain or blocked work', async () => {
+  for (const stage of ['owner_options', 'checking_options', 'options_confirmed', 'options_blocked']) {
+    const f = draftChannel();
+    f.phone.status = f.raw.result.state = 'ready';
+    for (const key of ['summary', 'finalControl', 'reason']) delete f.raw.result[key];
+    f.phone.preparation = stage;
+    f.phone.canPrepare = stage === 'options_confirmed';
+    const out = await f.project();
+    const held = ['checking_options', 'options_blocked'].includes(stage);
+    assert.equal(out.safety.requiresResultInspection, held);
+    assert.equal(out.actions.length, held ? 1 : 2);
+    assert.equal(out.revisionInputs.phone.preparation, stage);
+    if (held) {f.phone.canPrepare = true; await assert.rejects(f.project(), {code: 'A2UI_HANDOFF_STATION_INVALID_SOURCE'});}
   }
 });
 
