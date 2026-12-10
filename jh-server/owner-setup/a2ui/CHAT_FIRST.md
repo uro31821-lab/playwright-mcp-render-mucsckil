@@ -58,6 +58,14 @@ it has no effect on non-A2UI tools.
    callers may omit the additive evidence. If the original menu is unavailable
    in the conversation, show a new menu rather than reconstructing it. This
    is read-only validation, not persistent menu storage or authorization.
+   Chat-first results also carry a Korean task label and a deterministic menu
+   reference derived from the display tool, task, source revision and existing
+   owner/chat context binding. Keep the original menuRef alongside the original
+   displayedChoice; the three selection resolvers reject a supplied reference
+   from another menu. Previous clients may omit the new field. If several menus
+   share a number and the intended menu is unclear, ask which task the user
+   means before resolving. The short reference is a routing aid, not a secret,
+   an authentication grant, proof that the user saw the menu, or durable state.
 6. The same owner and actual ChatGPT chat are still authenticated by the
    underlying connector. A chat message is **not** consent to run payments,
    bookings, refunds, account modifications, orders or authentication steps.

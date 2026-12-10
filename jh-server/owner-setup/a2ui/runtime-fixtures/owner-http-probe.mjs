@@ -219,7 +219,7 @@ try {
       assert.deepEqual(missing.structuredContent, {status: 'chat_session_required',
         readOnly: true, writesState: false, dispatchesTools: false});
       const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
-      checkPilotChatResult(result);
+      checkPilotChatResult(result,TOOL_NAME);
       assert.notEqual(result.isError, true, JSON.stringify(result));
       assert.equal(result.structuredContent.status, 'ready');
       assert.equal(result.structuredContent.readOnly, true);
