@@ -63,13 +63,26 @@ function checkRefs(refs) {
   refs.forEach(sourceRef);
 }
 
+// A mismatch stays a hard failure. Record only fixed field names and value
+// categories so a transport error can be diagnosed without disclosing values.
+const cardValueKind = value => value === null ? 'absent'
+  : value === 'null' ? 'null_text' : typeof value === 'string' ? 'text' : 'other';
+function checkCardValue(field, cardValue, sourceValue) {
+  if (cardValue !== sourceValue) throw Object.assign(new Error('A2UI_OPS_CARD_MISMATCH'), {
+    code: 'A2UI_OPS_CARD_MISMATCH',
+    cardMismatch: {field, cardKind: cardValueKind(cardValue), sourceKind: cardValueKind(sourceValue)}
+  });
+}
+
 function checkTask(row, view, observedAt, capabilities) {
   const card = row.card, binding = card.binding, closed = ['completed', 'canceled'].includes(row.status);
   if (binding.taskId !== row.id || binding.threadId !== row.threadId ||
       binding.storeRevision !== view.scope.taskRevision || row.sameThread !== (row.threadId === view.scope.threadId) ||
       row.activeHere !== (row.sameThread && view.activeTaskId === row.id)) fail('TASK_BINDING_MISMATCH');
-  if (card.title !== row.label || card.currentStep !== row.currentStep || card.nextStep !== row.nextStep ||
-      card.statusLabel !== OPS_STATUS_LABELS[row.status]) fail('CARD_MISMATCH');
+  checkCardValue('title', card.title, row.label);
+  checkCardValue('currentStep', card.currentStep, row.currentStep);
+  checkCardValue('nextStep', card.nextStep, row.nextStep);
+  checkCardValue('statusLabel', card.statusLabel, OPS_STATUS_LABELS[row.status]);
   if (timestamp(row.updatedAt) > observedAt) fail('TIME_MISMATCH');
   const lead = capabilities.get(row.lead.id);
   for (const role of [row.lead, ...row.helpers]) {
@@ -77,7 +90,7 @@ function checkTask(row, view, observedAt, capabilities) {
     if (role.label !== (capability?.label ?? null) ||
         role.availability !== (capability?.availability.status ?? 'unconfirmed')) fail('CAPABILITY_MISMATCH');
   }
-  if (card.owner !== (lead?.label ?? '담당 확인 필요')) fail('CARD_MISMATCH');
+  checkCardValue('owner', card.owner, lead?.label ?? '담당 확인 필요');
   unique(row.helpers, item => item.id, 'DUPLICATE_ROLE');
   unique(card.completedSteps, item => item.id, 'DUPLICATE_STEP');
   for (const step of card.completedSteps) {
