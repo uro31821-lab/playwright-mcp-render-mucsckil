@@ -79,3 +79,19 @@ emulates documented `window.openai` behavior separately.
 Passing these checks proves this synthetic HTTP/browser path only. The JSON
 receipt explicitly retains `chatgptAcceptance: not_run` and
 `phoneAcceptance: not_run`.
+
+## Original-menu choice handoff
+
+`choices-run.mjs` exercises the separate `view=choices` screen for food,
+shopping and reservation. The same server serves the actual bundled widget.
+The harness can advertise standard message/context capabilities, acknowledge
+or explicitly reject delivery, or withhold a message acknowledgement. It
+records whether the exact selected context was acknowledged before the human
+message arrived. It never executes a tool, consumes a menu or makes a booking.
+
+The `widgetState=1` query adds only the documented state compatibility API to
+an otherwise standard MCP host. Standard model-context updates are not treated
+as a persistent selection store. The runner checks neutral light/dark controls,
+selection and review/back behavior, explicit handoff, duplicate prevention,
+same-source state recovery and source-change rejection. Successful cases write
+JSON only; an unexpected failure may produce a diagnostic screenshot.

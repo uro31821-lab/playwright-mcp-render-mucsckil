@@ -1,0 +1,26 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"urn:jh:a2ui:choices:0.1.0",
+  "protocolVersion":"1.0",
+  "catalogId":"urn:jh:a2ui:choices:0.1.0",
+  "title":"JH 후보 비교·선택 catalog 0.1.0",
+  "description":"제공된 원 메뉴의 비교·선택·검토를 표시하는 한정 catalog.",
+  "instructions":"후보 선택과 검토는 같은 task/sourceRevision의 로컬 표시만 바꿉니다. 명시적인 확인 후 모델 문맥의 ACK를 받은 경우에만 대화 입력을 전달합니다. 주문·예약·결제나 원 메뉴 소비를 수행하지 않습니다. @path 외 동적 함수는 없습니다.",
+  "metadata":{"extensions":{"jh_rendererVersion":"0.1.0","jh_readOnly":true}},
+  "components":{
+    "Column":{"type":"object","properties":{"component":{"const":"Column"},"children":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/ComponentId"}}},"required":["component","children"]},
+    "Text":{"type":"object","properties":{"component":{"const":"Text"},"text":{"oneOf":[{"type":"string","maxLength":4000},{"$ref":"#/$defs/DataBinding"}]},"variant":{"enum":["heading","subheading","body","caption"]}},"required":["component","text"]},
+    "ChoiceSnapshot":{"type":"object","properties":{"component":{"const":"ChoiceSnapshot"},"snapshot":{"type":"object","properties":{"@path":{"const":"/snapshot"}},"required":["@path"],"additionalProperties":false}},"required":["component","snapshot"]},
+    "ChoiceTable":{"type":"object","properties":{"component":{"const":"ChoiceTable"},"choices":{"type":"object","properties":{"@path":{"const":"/choices"}},"required":["@path"],"additionalProperties":false}},"required":["component","choices"]},
+    "ChoiceDetail":{"type":"object","properties":{"component":{"const":"ChoiceDetail"},"choice":{"type":"object","properties":{"@path":{"const":"/selected"}},"required":["@path"],"additionalProperties":false}},"required":["component","choice"]},
+    "ChoiceReview":{"type":"object","properties":{"component":{"const":"ChoiceReview"},"choice":{"type":"object","properties":{"@path":{"const":"/selected"}},"required":["@path"],"additionalProperties":false}},"required":["component","choice"]},
+    "SourceLinks":{"type":"object","properties":{"component":{"const":"SourceLinks"},"links":{"type":"object","properties":{"@path":{"const":"/sources"}},"required":["@path"],"additionalProperties":false}},"required":["component","links"]}
+  },
+  "functions":{},
+  "$defs":{
+    "anyComponent":{"oneOf":[{"$ref":"#/components/Column"},{"$ref":"#/components/Text"},{"$ref":"#/components/ChoiceSnapshot"},{"$ref":"#/components/ChoiceTable"},{"$ref":"#/components/ChoiceDetail"},{"$ref":"#/components/ChoiceReview"},{"$ref":"#/components/SourceLinks"}],"discriminator":{"propertyName":"component"}},
+    "anyFunction":{"not":{}},
+    "ComponentId":{"type":"string","pattern":"^[A-Za-z_][A-Za-z_0-9]*$"},
+    "DataBinding":{"type":"object","properties":{"@path":{"type":"string","pattern":"^/"}},"required":["@path"],"additionalProperties":false}
+  }
+}
