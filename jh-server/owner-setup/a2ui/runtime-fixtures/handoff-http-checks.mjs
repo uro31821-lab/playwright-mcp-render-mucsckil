@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI,TOOL_NAME,RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {pickleFixture} from '../handoff/pickle-fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
 const failure=status=>({status,readOnly:true,dispatchesTools:false,authorizesExecution:false});
 const selectionFor=p=>({schema:'jh.a2ui.handoff-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,actionId:p.model.actions[0].id});
@@ -38,6 +38,7 @@ export async function checkHandoffOwner({owner,token,ownerSubject}){
     const missing=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:{}});
     assert.equal(missing.isError,true);assert.deepEqual(missing.structuredContent,failure('chat_session_required'));
     const result=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:syntheticMetadata});
+    checkPilotChatResult(result);
     assert.notEqual(result.isError,true,JSON.stringify(result));const p=result.structuredContent;
     assert.equal(p.status,'ready');assert.equal(p.model.domain,'pickle');assert.equal(p.model.source.kind,'supplied_report');
     assert.equal(p.model.safety.currentExternalResultVerified,false);const selection=selectionFor(p);
