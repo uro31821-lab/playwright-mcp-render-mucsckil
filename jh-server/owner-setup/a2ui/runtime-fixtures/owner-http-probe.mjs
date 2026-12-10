@@ -18,6 +18,7 @@ import {TOOL_NAME as DEVICE_TOOL_NAME, RESOLVE_TOOL_NAME as DEVICE_RESOLVE_TOOL_
 import {checkDeviceCatalog, checkDeviceOwner} from './device-http-checks.mjs';
 import {TOOL_NAME as HANDOFF_TOOL_NAME, RESOLVE_TOOL_NAME as HANDOFF_RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {checkHandoffCatalog, checkHandoffOwner} from './handoff-http-checks.mjs';
+import {checkPilotPresentation} from './presentation-http-checks.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
@@ -145,9 +146,7 @@ try {
       continue;
     }
     const tool = selected[0];
-    assert.equal(tool._meta['openai/outputTemplate'], RESOURCE_URI);
-    assert.equal(tool._meta.ui.resourceUri, RESOURCE_URI);
-    assert.equal(tool._meta['openai/widgetAccessible'], false);
+    checkPilotPresentation(tool, RESOURCE_URI);
     assert.equal(tool.outputSchema?.type, 'object');
     assert.equal(tool.outputSchema.additionalProperties, false);
     for (const field of ['status', 'readOnly', 'writesState', 'dispatchesTools', 'model', 'a2ui', 'contextBinding', 'provenance'])

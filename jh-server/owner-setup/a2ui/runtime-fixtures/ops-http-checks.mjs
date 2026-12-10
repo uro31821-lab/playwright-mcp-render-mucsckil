@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../ops/bridge.mjs';
 import {opsFixture} from '../ops/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
+import {checkPilotPresentation} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false,
   dispatchesTools: false, authorizesExecution: false});
@@ -18,9 +19,7 @@ export async function checkOpsCatalog({client, tools, enabled, base, suffix, tok
     return 0;
   }
   const tool = selected[0];
-  assert.equal(tool._meta.ui.resourceUri, RESOURCE_URI);
-  assert.equal(tool._meta['openai/outputTemplate'], RESOURCE_URI);
-  assert.equal(tool._meta['openai/widgetAccessible'], false);
+  checkPilotPresentation(tool, RESOURCE_URI);
   assert.equal(tool.annotations.readOnlyHint, true);
   assert.equal(tool.outputSchema?.type, 'object');
   assert.equal(tool.outputSchema.additionalProperties, false);

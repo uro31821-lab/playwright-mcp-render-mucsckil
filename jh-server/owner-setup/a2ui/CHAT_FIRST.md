@@ -1,0 +1,73 @@
+# JH A2UI — ChatGPT conversation-first operation (2026-12-10)
+
+The owner selected **JH results in ChatGPT chat, not as a mandatory MCP Apps card**.
+Phone/desktop observations: a native ChatGPT pale-gray grouped clickable surface is
+visible and its selection reaches the same conversation. The MCP Apps iframe was
+not visible in the Android chat. A native black filled action button had invisible
+text in another user-observed display; use accessible neutral clickable surfaces
+or numbered plain text, never rely on a black default button.
+
+## Default behavior
+
+In the actual owner-authenticated `ordinary-peer` runtime, 
+`chatFirstToolRegistration` filters all `jh_a2ui_*` tool descriptors:
+the MCP `ui.resourceUri` and `openai/outputTemplate` are **not advertised by default**.
+Thus these tools are available to the model as ordinary read-only MCP tool results,
+not automatic app iframe cards. Their input and output schemas, owner/chat binding,
+source revision, current report and all authoritative safety flags stay untouched.
+The server may still register legacy `ui://` resources for opt-in compatibility.
+An A2UI array in a tool's structuredContent is **model data**, not proof the
+Android app rendered an embedded UI. Changing tool metadata cannot itself install
+or activate a ChatGPT plugin or fix unrelated platform UI behavior.
+
+`JH_A2UI_PRESENTATION=widget` opt-ins to the prior embedded card tool metadata.
+An invalid setting fails closed. Unspecified means `chat`.
+This setting is presentation only, not an authentication or permission toggle;
+it has no effect on non-A2UI tools.
+
+## Owner-facing conversation
+
+1. Assistant reads the current source using the existing JH tool and only
+   displays source-verified status/figures, marking estimates, incomplete data,
+   uncertainty and original timestamps. Normal prose or a short table is fine
+   when selection controls don't add value.
+2. If choices help, assistant authors **semantic groups** in the ChatGPT
+   response with softly tinted neutral backgrounds, compact clear text, and
+   strong foreground contrast. There is **no fixed three-tier layout**.
+3. Use a `pressable` with an explicit foreground text color and at least a
+   comfortable 44–48px touch target, or a supported choice input. Do not rely
+   on a black filled default button. Include **"reply 1"** text fallback.
+4. Clicking a card sends only a **clear, short user choice** to the same chat
+   through ChatGPT's native `GenUI.issueNewTurn` action. Do **not** attempt
+   `GenUI.runAction('mcp__Developer_mode_MCP__...')` from DIL; this host can
+   report "plugin tool not enabled" even when the assistant itself can call it.
+5. On the follow-up assistant turn, retrieve/inspect the **current original**
+   record through the JH connected tool again. Use returned taskId,
+   sourceRevision, contextBinding and selected action when invoking any
+   source-bound resolver. Never invent or send these hashes from a static
+   DIL button; stale/revised/conflicting sources require fresh review.
+6. The same owner and actual ChatGPT chat are still authenticated by the
+   underlying connector. A chat message is **not** consent to run payments,
+   bookings, refunds, account modifications, orders or authentication steps.
+   Ambiguous previous delivery: inspect the original result before a retry.
+   Device permissions, PIN/OTP and direct final user approval stay in the
+   original trusted channel. No automatic replay.
+
+## Verified and outstanding
+
+- 2026-12-10: generic phone chat button displayed, one selected test message
+  delivered; later pale-gray chat card selected and reached this chat. The
+  assistant invoked `jh_a2ui_handoff` and `jh_a2ui_handoff_resolve` with the
+  **unmodified synthetic** Pickle `support_follow` record. The resolver
+  returned `selection_checked_against_current_source`, read-only, with
+  no execution authority or external transaction.
+- The actual Android-host `ui://` app card never appeared to the owner.
+  This remains separate GitHub issue #283.
+- The invisible black default button is tracked independently as issue #285.
+- Server-side chat-first metadata tests are not a phone UI acceptance test.
+- No third-party backend state, transaction, PIN or OAuth scope was changed
+  by presentation routing.
+
+References:
+- https://github.com/uro31821-lab/playwright-mcp-render-mucsckil/issues/283
+- https://github.com/uro31821-lab/playwright-mcp-render-mucsckil/issues/285

@@ -11,6 +11,7 @@ const HOST_ROOT = path.dirname(OWNER_ROOT);
 const LABEL = 'JH_A2UI_GENERATED_HTTP ';
 const ENVIRONMENT = {
   CI: 'true', NODE_ENV: 'test', JH_OWNER_DEFER_LISTEN: '1',
+  JH_A2UI_PRESENTATION: 'widget', // Existing UI-specific regression cases use explicit opt-in.
   LIFE_HUB_TOKEN: 'A2UI_SYNTHETIC_LOOPBACK_TOKEN_ONLY',
   JH_GEMINI_ANALYSIS_ENABLED: '1', JH_GEMINI_GENERATION_ENABLED: '1',
   JH_GEMINI_OPERATOR_ENABLE: 'EXPLICIT_GEMINI_MEDIA_OWNER_V1',
@@ -29,16 +30,17 @@ const ENVIRONMENT = {
 };
 
 // Retain all ten prior combinations; add handoff alone and all six pilots.
-for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled = false, handoffEnabled = false] of [
+for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled = false, handoffEnabled = false, presentation = 'widget'] of [
   [false, false, false, false], [true, false, false, false], [false, true, false, false],
   [true, true, false, false], [false, false, true, false], [true, true, true, false],
   [false, false, false, true], [true, true, true, true],
   [false, false, false, false, true], [true, true, true, true, true],
-  [false, false, false, false, false, true], [true, true, true, true, true, true]
+  [false, false, false, false, false, true], [true, true, true, true, true, true],
+  [true, true, true, true, true, true, 'chat'] // Actual generated owner HTTP also proves the no-iframe default contract.
 ]) {
   test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
     ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF') +
-    ', choices ' + (choicesEnabled ? 'ON' : 'OFF') + ', device ' + (deviceEnabled ? 'ON' : 'OFF') + ', handoff ' + (handoffEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
+    ', choices ' + (choicesEnabled ? 'ON' : 'OFF') + ', device ' + (deviceEnabled ? 'ON' : 'OFF') + ', handoff ' + (handoffEnabled ? 'ON' : 'OFF') + ', view ' + presentation, {timeout: 90000}, () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'jh-a2ui-runtime-'));
     try {
       const host = path.join(directory, 'jh-server');
@@ -74,7 +76,8 @@ for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled 
           ...(opsEnabled ? {JH_A2UI_OPS_PILOT: '1'} : {}),
           ...(choicesEnabled ? {JH_A2UI_CHOICES_PILOT: '1'} : {}),
           ...(deviceEnabled ? {JH_A2UI_DEVICE_PILOT: '1'} : {}),
-          ...(handoffEnabled ? {JH_A2UI_HANDOFF_PILOT: '1'} : {})}
+          ...(handoffEnabled ? {JH_A2UI_HANDOFF_PILOT: '1'} : {}),
+          JH_A2UI_PRESENTATION: presentation}
       });
       assert.equal(run.status, 0, String(run.error || '') + '\n' + run.stderr + '\n' + run.stdout);
       const line = run.stdout.split('\n').find(value => value.startsWith(LABEL));
