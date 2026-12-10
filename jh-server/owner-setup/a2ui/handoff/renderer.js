@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.1';
+export const RENDERER_VERSION = '0.1.2';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
@@ -130,6 +130,8 @@ export function selectionSnapshot(state) {
 }
 /** Only local delivery and replay barriers; original records/approval evidence are excluded. */
 export function widgetSnapshot(state) {
+  // A stale first render must not replace the newer checkpoint on reopen.
+  if (state.waitingFor) return state.waitingFor;
   return {schema: 'jh.a2ui.handoff-widget-state.v1', taskId: state.model.taskId, sourceRevision: state.model.sourceRevision,
     contextBinding: state.contextBinding, selectedActionId: state.selectedActionId, view: state.view, delivery: state.delivery,
     handoff: state.handoff, lastReadAt: state.lastReadAt, retiredRevisions: [...state.retiredRevisions], recheckRequired: state.recheckRequired};
@@ -174,6 +176,7 @@ function mergeRecords(previous, incoming) {
 }
 function blocked(previous, observedAt = previous.lastReadAt) {
   return {...previous, view: 'browse', recheckRequired: true, delivery: freezeDelivery(previous.delivery),
+    ...(previous.waitingFor ? {waitingFor: {...previous.waitingFor, recheckRequired: true}} : {}),
     lastReadAt: newest(previous.lastReadAt, observedAt)};
 }
 
@@ -183,6 +186,12 @@ export function ingestResult(previous, result, recovered = null) {
   if (!digest(payload.contextBinding)) fail('INVALID_CONTEXT_BINDING');
   if (previous && (previous.model.taskId !== model.taskId || previous.model.sourceRevision === model.sourceRevision &&
     previous.contextBinding !== payload.contextBinding)) fail('MODEL_SCOPE_MISMATCH');
+  if (previous?.waitingFor) {
+    const saved = previous.waitingFor;
+    if (Date.parse(model.source.observedAt) < Date.parse(saved.lastReadAt)) return previous;
+    if (model.sourceRevision === saved.sourceRevision && payload.contextBinding !== saved.contextBinding) fail('MODEL_SCOPE_MISMATCH');
+    previous = null; recovered = saved;
+  }
   let surface = null, surfaceError = null;
   try {
     if (!Array.isArray(payload.a2ui) || payload.a2ui.length !== 1) fail('INVALID_A2UI_ENVELOPE');
@@ -200,6 +209,8 @@ export function ingestResult(previous, result, recovered = null) {
     const retiredRevisions = revisionChanged ? retire(previous.retiredRevisions, previous.model.sourceRevision) : previous.retiredRevisions;
     if (!retiredRevisions) return blocked(previous, model.source.observedAt);
     const merged = mergeRecords(previous.model, model);
+    if (!revisionChanged && !same(modelSemantics(previous.model), modelSemantics({...model, records: merged.records})))
+      return blocked(previous, model.source.observedAt);
     const recheckRequired = merged.conflict || previous.recheckRequired && readOrder === 0;
     state = {...state, model: {...model, records: merged.records}, retiredRevisions, recheckRequired,
       selectedActionId: model.actions.some(action => action.id === previous.selectedActionId) ? previous.selectedActionId : null,
@@ -217,6 +228,8 @@ export function ingestResult(previous, result, recovered = null) {
       recheckRequired: stale || !retired || recovered.recheckRequired && readOrder <= 0,
       view: revisionChanged || stale || recovered.recheckRequired ? 'browse' : recovered.view};
     if (state.selectedActionId === null) state.view = 'browse';
+    if (readOrder < 0) state.waitingFor = {...recovered, view: 'browse', delivery: state.delivery,
+      retiredRevisions: state.retiredRevisions, recheckRequired: !retired || recovered.recheckRequired};
   }
   state.dataModel = makeDataModel(state.model, state.selectedActionId); return state;
 }
@@ -231,11 +244,35 @@ export function reviewAction(state) {
   if (!state.dataModel.selected || state.recheckRequired || PENDING.includes(state.delivery)) fail('REVIEW_UNAVAILABLE');
   return {...state, view: 'review'};
 }
-export function cancelReview(state) {return PENDING.includes(state.delivery) ? state : {...state, view: 'browse'};}
+export function cancelReview(state) {
+  if (LOCKED.includes(state.delivery) || state.recheckRequired) return state;
+  return {...state, view: 'browse', selectedActionId: null, dataModel: makeDataModel(state.model, null),
+    delivery: 'idle', handoff: null};
+}
 
 export function createHandoffController(bridge, {onState = () => {}} = {}) {
   let state = null, disposed = false, continuation = 0;
   const publish = next => {if (disposed) return state; state = next; const saved = bridge.saveWidgetState(widgetSnapshot(state)); onState(state, saved); return state;};
+  const interrupt = () => {
+    if (disposed || !state) return;
+    continuation++;
+    return publish(blocked(state));
+  };
+  // Hosts may supply saved state after tool-result. Import replay barriers
+  // only. A late draft must never undo a cancellation or replace current data.
+  const recover = stored => {
+    if (disposed || !state || !validRecovery(stored, state) || !LOCKED.includes(stored.delivery) ||
+      ['accepted', 'unknown'].includes(state.delivery)) return;
+    // Ignore echoes of our own checkpoints. An earlier mount may already
+    // have sent while this mount is still waiting for its first ACK.
+    if (PENDING.includes(state.delivery) && PENDING.includes(stored.delivery) &&
+      (state.delivery === 'sending' || stored.delivery === 'context_pending') && same(stored.handoff, state.handoff)) return;
+    continuation++;
+    const delivery = freezeDelivery(stored.delivery), handoff = stored.handoff;
+    const next = {...state, delivery, handoff};
+    if (state.waitingFor) next.waitingFor = {...state.waitingFor, delivery, handoff};
+    return publish(next);
+  };
   const confirm = async () => {
     if (disposed || !state || state.view !== 'review' || !state.dataModel.selected) return {status: 'not_ready'};
     if (state.recheckRequired) return {status: 'recheck_required'};
@@ -249,6 +286,7 @@ export function createHandoffController(bridge, {onState = () => {}} = {}) {
     if (disposed || token !== continuation) return {status: 'unknown'};
     if (!acknowledged) {publish({...state, delivery: 'rejected'}); return {status: 'rejected'};}
     publish({...state, delivery: 'sending'});
+    if (disposed || token !== continuation) return {status: 'unknown'};
     let outcome; try {outcome = await bridge.sendUserMessage(message);} catch {outcome = {status: 'unknown'};}
     const status = ['accepted', 'rejected', 'unsupported', 'unknown'].includes(outcome?.status) ? outcome.status : 'unknown';
     if (disposed || token !== continuation) return {status: 'unknown'};
@@ -262,11 +300,13 @@ export function createHandoffController(bridge, {onState = () => {}} = {}) {
       return publish(next);
     } catch (error) {
       // A new error or invalid payload cannot leave an older confirmation live.
-      if (state) {continuation++; publish(blocked(state));}
+      interrupt();
       throw error;
     }
   };
-  return {getState: () => state, accept, choose: id => publish(selectAction(state, id)), review: () => publish(reviewAction(state)),
+  return {getState: () => state, accept, interrupt, recover,
+    choose: id => publish(selectAction(state, id)), review: () => publish(reviewAction(state)),
+    back: () => PENDING.includes(state.delivery) ? state : publish({...state, view: 'browse'}),
     cancel: () => publish(cancelReview(state)), confirm, dispose: () => {disposed = true; continuation++;}};
 }
 
@@ -308,7 +348,7 @@ export function recordPreview(record) {
   } else add('원 기록 총액');
   return {label: record.label, status: record.statusLabel, fields: selected};
 }
-const recheckText = '원자료의 순서나 같은 시각의 내용이 일치하지 않습니다. 원자료를 다시 확인한 뒤 이어가 주세요.';
+const recheckText = '전달을 멈췄습니다. 최신 원자료를 다시 확인한 뒤 이어가 주세요.';
 const deliveryText = status => ({idle: '', context_pending: '선택 내용을 대화에 연결하고 있습니다.', sending: '대화에 전달하고 있습니다.',
   accepted: '이 업무의 선택을 대화에 전달했습니다. 실제 승인·실행 결과는 원 기록에서 확인합니다.',
   rejected: '선택 내용을 대화에 전달하지 못했습니다. 원자료를 확인한 뒤 다시 눌러 주세요.',
@@ -342,7 +382,15 @@ export function mountHandoffApp(win, doc, root) {
     catch {live.textContent = '원자료와 앞선 전달 상태를 확인할 때까지 현재 선택을 유지합니다.';}
   };
   const review = () => {try {controller.review(); focus('[data-action="confirm"]');} catch {live.textContent = '먼저 원자료와 선택을 확인해 주세요.';}};
-  const cancel = () => {controller.cancel(); focus('[data-action="review"]');};
+  const backToChoice = () => {controller.back(); focus('[data-action="review"]');};
+  const cancel = () => {
+    const id = controller.getState().selectedActionId;
+    controller.cancel();
+    if (controller.getState().selectedActionId === null) {
+      [...content.querySelectorAll('button[data-action-id]')].find(button => button.dataset.actionId === id)?.focus();
+      live.textContent = '선택을 취소했습니다. 대화에 전달하지 않았습니다.';
+    }
+  };
   const renderSnapshot = (state, target) => {
     const source = state.model.source, dates = element(doc, 'dl'), notes = element(doc, 'ul', undefined, 'jh-safety-notes');
     target.className = 'jh-handoff-snapshot'; target.dataset.kind = source.kind;
@@ -440,11 +488,12 @@ export function mountHandoffApp(win, doc, root) {
     target.className = 'jh-handoff-review'; target.hidden = state.view !== 'review'; target.dataset.actionId = state.selectedActionId || '';
     target.dataset.delivery = state.delivery; target.replaceChildren(); if (!state.dataModel.selected) return;
     const message = handoffSelectionMessage(state.model, selectionSnapshot(state)), actions = element(doc, 'div', undefined, 'jh-actions');
-    const back = element(doc, 'button', '뒤로'), cancelButton = element(doc, 'button', '검토 취소'), confirm = element(doc, 'button', '이 업무로 이어가기');
+    const back = element(doc, 'button', '뒤로'), cancelButton = element(doc, 'button', '선택 취소'), confirm = element(doc, 'button', '이 업무로 이어가기');
     for (const button of [back, cancelButton, confirm]) button.type = 'button';
     back.dataset.action = 'back'; cancelButton.dataset.action = 'cancel'; confirm.dataset.action = 'confirm';
-    back.addEventListener('click', cancel); cancelButton.addEventListener('click', cancel); confirm.addEventListener('click', () => {void controller.confirm();});
-    back.disabled = cancelButton.disabled = PENDING.includes(state.delivery);
+    back.addEventListener('click', backToChoice); cancelButton.addEventListener('click', cancel); confirm.addEventListener('click', () => {void controller.confirm();});
+    back.disabled = PENDING.includes(state.delivery);
+    cancelButton.disabled = state.recheckRequired || LOCKED.includes(state.delivery);
     confirm.disabled = state.recheckRequired || !bridge.canSendUserMessage() || LOCKED.includes(state.delivery);
     actions.append(back, cancelButton, confirm);
     target.append(element(doc, 'h2', '선택 내용 검토'), element(doc, 'p', state.dataModel.selected.label),
@@ -502,7 +551,13 @@ export function mountHandoffApp(win, doc, root) {
       try {controller.accept(result);} catch {attach(); if (!controller.getState()) fallback(null, '');
         live.textContent = '새 자료와 현재 업무의 연결을 확인하지 못했습니다. 대화에서 원자료를 확인해 주세요.';}
     },
-    onError: message => {win.clearTimeout(noDataTimer); noDataTimer = null; attach(); if (!controller.getState()) fallback(null, message); live.textContent = message;},
+    onWidgetState: stored => controller.recover(stored),
+    onError: message => {
+      if (disposed) return;
+      win.clearTimeout(noDataTimer); noDataTimer = null; attach();
+      if (controller.getState()) controller.interrupt(); else fallback(null, message);
+      live.textContent = message;
+    },
     onReady: mode => {if (controller.getState()) draw(controller.getState()); else if (mode !== 'mcp') {
       win.clearTimeout(noDataTimer); noDataTimer = null; attach(); fallback(null, '업무 화면을 연결하지 못했습니다. 대화의 원자료에서 이어가 주세요.');}},
     onContext: context => {if (['light', 'dark'].includes(context.theme)) doc.documentElement.style.colorScheme = context.theme;},

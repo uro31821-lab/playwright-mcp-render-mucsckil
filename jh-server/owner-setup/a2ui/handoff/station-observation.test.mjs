@@ -7,6 +7,7 @@ import {projectStationHandoff} from './station-observation.mjs';
 import {createStationBridge} from '../../station-web/bridge.mjs';
 import {openStationQueue} from '../../station-web/queue.mjs';
 import * as contract from '../../station-checkout/contract.mjs';
+import {checkoutDraftForUrl, matchesCheckoutDraft} from '../../station-checkout/selection.mjs';
 
 const NOW = Date.parse('2026-12-10T08:00:00.000Z');
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -74,6 +75,77 @@ test('projects exact original KRW/options and only prepares existing human-surfa
   assert.deepEqual(f.calls.map(value => value[0]), ['status', 'health']);
   assert.equal(JSON.stringify({source: out.source, subject: out.subject, records: out.records}).includes(id(1)), false);
   assert.equal(Object.hasOwn(out, 'writesState'), false);
+});
+
+// Native selection contract samples only. The URL is an exact lookup key, never fetched.
+function draftChannel() {
+  const url = 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO';
+  const draft = clone(checkoutDraftForUrl(url)), raw = job(), receiver = health();
+  receiver.checkoutProfiles.profiles[0].merchantId = draft.merchantId;
+  Object.assign(raw.result, {merchantId: draft.merchantId, url: url.split('?')[0],
+    summary: {merchant: '삼성닷컴', purpose: draft.product, currency: 'KRW', amount: 339000,
+      selectedOptions: ['모델명 SM-R640NZKAKOO', '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원']}});
+  assert.ok(matchesCheckoutDraft(draft, raw.result.summary));
+  const phone = {status: 'ready_for_payment', channelId, jobId: raw.jobId, jobStatus: 'completed',
+    expiresAt: NOW + 10000, draft, canPrepare: false, preparation: 'manual_payment'};
+  const f = ports([raw], {phone, receiver});
+  return {raw, phone, project: async () => {
+    const out = await f.project({...request, channelId});
+    assert.deepEqual(f.calls, [['status', {jobId: raw.jobId}], ['phone', {operation: 'status', channelId}], ['health', {}]]);
+    assert.equal(out.safety.currentExternalResultVerified, false);
+    assert.equal(out.safety.automaticReplayAllowed, false);
+    return out;
+  }};
+}
+
+test('canonical phone drafts bind the original selection and preserve only a matched manual handoff', async () => {
+  const ready = draftChannel();
+  ready.phone.status = ready.raw.result.state = 'ready';
+  ready.phone.canPrepare = true;
+  delete ready.phone.preparation;
+  for (const key of ['summary', 'finalControl', 'reason']) delete ready.raw.result[key];
+  const initial = await ready.project();
+  assert.deepEqual(initial.revisionInputs.phone, ready.phone);
+  const fields = initial.records.find(r => r.id === 'station-phone').fields;
+  assert.deepEqual(fields.find(f => f.label === '모델'), {label: '모델', value: ready.phone.draft.modelCode});
+  assert.equal(fields.find(f => f.label === '준비 상태').value, '준비 전');
+  const matched = draftChannel(), out = await matched.project();
+  assert.deepEqual(out.revisionInputs.phone, matched.phone);
+  assert.deepEqual(out.actions.map(a => a.id), ['inspect-record', 'open-user-surface']);
+  assert.deepEqual(out.actions[1].resolution, {kind: 'station_phone', tool: 'jh_station_phone',
+    arguments: {operation: 'open', jobId: request.jobId}});
+  for (const change of [
+    f => {f.phone.preparation = 'selection_mismatch';},
+    f => {f.phone.preparation = 'review_changed';},
+    f => {delete f.phone.preparation;},
+    f => {f.phone.preparation = 'needs_user';},
+    f => {f.raw.result.merchantId = 'other-shop';},
+    f => {f.raw.result.summary.selectedOptions[1] = '색상 화이트';},
+    f => {f.raw.result.summary.amount += 1;}
+  ]) {
+    const current = draftChannel(); change(current);
+    const guarded = await current.project();
+    assert.deepEqual(guarded.actions.map(a => a.id), ['inspect-record']);
+    assert.equal(guarded.actions[0].resolution.kind, 'station_status');
+    assert.equal(guarded.safety.requiresNewReview, true);
+    assert.notDeepEqual(guarded.revisionInputs, out.revisionInputs);
+  }
+  for (const state of ['active', 'stopped', 'no_safe_step']) {
+    const current = draftChannel(); current.phone.preparation = state;
+    const held = await current.project();
+    assert.deepEqual(held.actions.map(a => a.id), ['inspect-record']);
+    assert.equal(held.safety.requiresResultInspection, true);
+  }
+});
+
+test('invalid preparation fields and counterfeit draft values never pass the phone observation contract', async () => {
+  for (const edit of [p => {p.draft.quantity = 2;}, p => {p.draft.color = '화이트';},
+    p => {p.draft.url += '&quantity=2';}, p => {p.draft.approved = true;},
+    p => {p.canPrepare = 'true';}, p => {p.canPrepare = true;}, p => {p.preparation = 'paid';},
+    p => {delete p.draft;}, p => {delete p.canPrepare;}, p => {p.authorizesExecution = true;}]) {
+    const f = draftChannel(); edit(f.phone);
+    await assert.rejects(f.project(), {code: 'A2UI_HANDOFF_STATION_INVALID_SOURCE'});
+  }
 });
 
 test('follows the original continuation, preserves both receipts, and binds an existing channel to that path', async () => {

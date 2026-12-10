@@ -44,9 +44,12 @@ test('SDK publishes strict contracts and code-only isolated resource without sto
   assert.equal(f.tools[1]._meta['openai/outputTemplate'],RESOURCE_URI);assert.equal(f.tools[2]._meta['openai/outputTemplate'],undefined);
   const resource=(await f.client.readResource({uri:RESOURCE_URI})).contents[0];assert.equal(resource.text,getHandoffWidgetHtml());
   assert.equal(resource.uri,RESOURCE_URI);
-  const legacy=(await f.client.readResource({uri:LEGACY_RESOURCE_URI})).contents[0];
-  assert.equal(legacy.uri,LEGACY_RESOURCE_URI);assert.equal(legacy.mimeType,resource.mimeType);
-  assert.equal(legacy.text,resource.text);
+  assert.equal(RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.2.html');
+  for(const uri of [LEGACY_RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.1.html']){
+    const legacy=(await f.client.readResource({uri})).contents[0];
+    assert.equal(legacy.uri,uri);assert.equal(legacy.mimeType,resource.mimeType);
+    assert.equal(legacy.text,resource.text);
+  }
   assert.deepEqual(resource._meta.ui.csp,{connectDomains:[],resourceDomains:[]});
   assert.doesNotMatch(resource.text,/JH_A2UI_(?:SCRIPT|STYLE)|<script[^>]+src\s*=/i);
   const script=resource.text.match(/<script type="module">([\s\S]*)<\/script>/)?.[1];assert.ok(script);
@@ -67,6 +70,39 @@ test('listed and SDK inputs preserve Station references with omitted, null and s
     const selection=selectionFor(result.structuredContent);
     assert.equal(resolve({request,selection}).valid,true);
     assert.equal((await f.resolve(request,selection)).structuredContent?.status,'selection_checked_against_current_source');
+  }
+});
+test('Station rechecks channel expiry after the last read for display and resolve',async t=>{
+  const station=stationFixture(),channelId='c'.repeat(64),expiresAt=station.now+1000;
+  const request={...station.request,channelId};
+  let clock=station.now,healthAt=clock;
+  t.mock.method(Date,'now',()=>clock);
+  station.service.checkout.phone=args=>{
+    assert.deepEqual(args,{operation:'status',channelId});
+    assert.ok(clock<expiresAt);
+    return {status:'ready_for_payment',channelId,jobId:request.jobId,jobStatus:'completed',expiresAt};
+  };
+  station.service.checkout.health=async()=>{clock=healthAt;return structuredClone(station.health);};
+  const f=await fixture(t,{service:station.service});
+  const initial=(await f.call(request)).structuredContent;
+  const selection={...selectionFor(initial),actionId:'open-user-surface'};
+  for(const offset of [-1,0,1]){
+    healthAt=expiresAt+offset;clock=station.now;
+    const display=(await f.call(request)).structuredContent;
+    assert.equal(display.status,'ready');
+    const expired=offset>=0;
+    assert.equal(display.model.safety.requiresResultInspection,expired);
+    assert.deepEqual(display.model.actions.map(a=>a.id),expired?['inspect-record']:['inspect-record','open-user-surface']);
+    clock=station.now;
+    const result=await f.resolve(request,selection);
+    if(expired){
+      assert.equal(result.isError,true);
+      assert.equal(result.structuredContent.status,'A2UI_HANDOFF_SELECTION_BINDING_MISMATCH');
+      assert.equal(result.structuredContent.resolution,undefined);
+    }else{
+      assert.equal(result.structuredContent.resolution.resolution.kind,'station_phone');
+      assert.equal(result.structuredContent.resolution.externalExecutionAllowed,false);
+    }
   }
 });
 test('listed and SDK inputs reject unexpected arguments and crossed report types before either handler',async t=>{

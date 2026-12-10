@@ -96,10 +96,101 @@ test('compact preview never treats unknown or a nonzero small amount as zero, an
   assert(recordPreview(report).fields.some(field => field.label === '원보고서상 정산 종결' && field.value === null));
 });
 
-test('selection, review and cancel remain local; confirmation waits for ACK and checkpoints before one message', async () => {
+test('back keeps a draft, cancel clears it across reopen and late draft echoes never restore it', async () => {
+  const result = await resultFor({domain: 'pickle', producer: 'support_follow'}), host = fixture();
+  const controller = reviewed(host, result), draft = host.saved.at(-1);
+  controller.back(); assert.equal(controller.getState().selectedActionId, draft.selectedActionId);
+  controller.review(); controller.cancel(); controller.recover(draft);
+  assert.equal(controller.getState().view, 'browse');
+  assert.equal(controller.getState().selectedActionId, null);
+  assert.equal(controller.getState().dataModel.selected, null);
+  assert.equal(ingestResult(null, result, host.saved.at(-1)).selectedActionId, null);
+  assert.throws(() => controller.review(), /REVIEW_UNAVAILABLE/);
+  assert.deepEqual(await controller.confirm(), {status: 'not_ready'});
+  assert.deepEqual(host.contexts, []); assert.deepEqual(host.messages, []);
+});
+
+test('host cancellation interrupts review and pending ACK without losing a delivery barrier', async () => {
+  const result = await resultFor({domain: 'pickle', producer: 'support_follow'});
+  for (const pending of [false, true]) {
+    const ack = deferred(), host = fixture({context: () => ack.promise}), controller = reviewed(host, result);
+    const wait = pending ? controller.confirm() : null;
+    controller.interrupt(); ack.resolve(true);
+    if (wait) assert.deepEqual(await wait, {status: 'unknown'});
+    const restored = ingestResult(null, result, host.saved.at(-1));
+    assert.equal(restored.recheckRequired, true); assert.equal(restored.view, 'browse');
+    assert.equal(restored.delivery, pending ? 'unknown' : 'idle');
+    assert.throws(() => reviewAction(restored), /REVIEW_UNAVAILABLE/);
+    assert.deepEqual(host.messages, []);
+  }
+});
+
+test('late same-task checkpoints block replay before and during ACK, without following echoes or foreign state', async () => {
+  const result = await resultFor({domain: 'pickle'}), original = fixture();
+  await reviewed(original, result).confirm();
+  const sent = original.saved.at(-1), sending = original.saved.find(s => s.delivery === 'sending');
+  for (const [saved, expected] of [[sent, 'accepted'], [sending, 'unknown']]) {
+    const host = fixture(), controller = reviewed(host, result);
+    controller.recover({...saved, taskId: 'different-task'});
+    controller.recover({...saved, records: []});
+    assert.equal(controller.getState().delivery, 'idle');
+    controller.recover(saved);
+    const count = host.saved.length;
+    controller.recover(saved); controller.recover(host.saved[0]);
+    assert.equal(host.saved.length, count);
+    controller.cancel(); assert.equal(controller.getState().delivery, expected);
+    assert.deepEqual(await controller.confirm(), {status: expected});
+    assert.deepEqual(host.contexts, []); assert.deepEqual(host.messages, []);
+  }
+  for (const [saved, expected] of [[sent, 'accepted'], [sending, 'unknown']]) {
+    const ack = deferred(), host = fixture({context: () => ack.promise}), controller = reviewed(host, result);
+    const wait = controller.confirm();
+    controller.recover(host.saved.at(-1)); assert.equal(controller.getState().delivery, 'context_pending');
+    controller.recover(saved); ack.resolve(true);
+    assert.equal((await wait).status, 'unknown'); assert.equal(controller.getState().delivery, expected);
+    assert.deepEqual(host.messages, []);
+  }
+});
+
+test('a stale first render preserves the newer checkpoint until that exact revision returns', async () => {
+  const first = await resultFor({domain: 'station'}), current = await resultFor({domain: 'station', variant: 'changed'});
+  const saved = widgetSnapshot(ingestResult(ingestResult(null, first), current));
+  const stale = ingestResult(null, first, saved);
+  assert.equal(stale.recheckRequired, true);
+  assert.equal(widgetSnapshot(stale).sourceRevision, saved.sourceRevision);
+  const restored = ingestResult(stale, current);
+  assert.equal(restored.recheckRequired, false); assert.equal(restored.view, 'browse');
+  assert.deepEqual(restored.model.records, current.structuredContent.model.records);
+  assert.equal(ingestResult(restored, first), restored);
+});
+
+test('newer timestamp does not allow changed facts under the same revision to continue a review', async () => {
+  const base = await resultFor({domain: 'pickle'}), host = fixture(), controller = reviewed(host, base);
+  const altered = refreshed(base);
+  altered.structuredContent.model.actions[0].detail += ' synthetic change';
+  controller.accept(rebuild(altered));
+  assert.equal(controller.getState().recheckRequired, true);
+  assert.deepEqual(controller.getState().model, base.structuredContent.model);
+  assert.equal((await controller.confirm()).status, 'not_ready');
+  assert.deepEqual(host.messages, []);
+});
+
+test('supplied next-step text remains visible to the reader and out of the host message', async () => {
+  const result = await resultFor({domain: 'pickle', producer: 'support_follow'}), model = result.structuredContent.model;
+  const note = 'SYNTHETIC_SOURCE_ONLY';
+  model.actions[0].fields.at(-1).value = note;
+  const host = fixture(), controller = reviewed(host, rebuild(result));
+  assert(handoffText(model).includes(note));
+  assert.equal(controller.getState().dataModel.selected.fields.at(-1).value, note);
+  await controller.confirm();
+  assert.equal(host.messages.length, 1); assert(!host.messages[0].includes(note));
+  assert(!JSON.stringify(host.contexts).includes(note));
+});
+
+test('selection, review and back remain local; confirmation waits for ACK and checkpoints before one message', async () => {
   const result = await resultFor({domain: 'station'}), ack = deferred(), sent = deferred();
   const host = fixture({context: () => ack.promise, message: () => sent.promise}), controller = reviewed(host, result);
-  const selected = controller.getState().selectedActionId; controller.cancel(); controller.review();
+  const selected = controller.getState().selectedActionId; controller.back(); controller.review();
   assert.equal(controller.getState().selectedActionId, selected); assert.deepEqual(host.contexts, []); assert.deepEqual(host.messages, []);
   const pending = controller.confirm(); assert.equal(controller.getState().delivery, 'context_pending');
   assert.deepEqual(await controller.confirm(), {status: 'context_pending'}); assert.equal(host.messages.length, 0);

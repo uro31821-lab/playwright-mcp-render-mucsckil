@@ -44,7 +44,8 @@ export function handoffSelectionMessage(model, selection) {
   if (!action) throw new Error('UNKNOWN_ACTION');
   const lines = [`비서관리비서에게: “${model.subject.label}”의 “${action.label}”을 선택했습니다.`,
     action.detail, '현재 원자료와 같은 업무인지 다시 대조한 뒤 이 검토를 이어가 주세요.'];
-  for (const field of action.fields) lines.push(`${field.label}: ${displayValue(field.value)}`);
+  // Source fields (including report.next) are shown for review only.
+  // The host message carries the chosen operation, never report instructions.
   if (model.safety.requiresResultInspection || action.intent === 'inspect_result')
     lines.push('앞선 요청의 원 결과를 먼저 확인하고 중복 요청을 보내지 말아 주세요.');
   if (model.safety.requiresNewReview) lines.push('현재 원 기록의 조건을 다시 검토해 주세요.');

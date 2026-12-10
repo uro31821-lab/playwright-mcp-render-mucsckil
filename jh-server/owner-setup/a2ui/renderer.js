@@ -242,7 +242,10 @@ export function createHostBridge(win, handlers = {}, options = {}) {
   const onOpenAiGlobals = event => {
     const globals = event.detail?.globals;
     if (!isObject(globals) || stopped) return;
-    if (has(globals, 'widgetState')) recoveredWidgetState = globals.widgetState;
+    if (has(globals, 'widgetState')) {
+      recoveredWidgetState = globals.widgetState;
+      emit('onWidgetState', recoveredWidgetState);
+    }
     if (has(globals, 'toolOutput')) {
       latestOpenaiOutput = globals.toolOutput;
       if (fallbackActive && latestOpenaiOutput) emit('onResult', latestOpenaiOutput);
