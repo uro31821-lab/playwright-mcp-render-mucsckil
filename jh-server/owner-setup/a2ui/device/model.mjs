@@ -1,3 +1,4 @@
+import {displayedChoiceMatches} from '../numbered-choice.mjs';
 /** Settings projection and exact handoff binding; no command, job or device IO. */
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -161,6 +162,7 @@ export function resolveDeviceSelection(input, selectionInput, {bindingKey:key} =
   const selection = parsed.data;
   if (selection.taskId !== model.taskId || selection.sourceRevision !== model.sourceRevision ||
       selection.contextBinding !== deviceContextBinding(key,model)) fail('SELECTION_BINDING_MISMATCH');
+  if (!displayedChoiceMatches(model.options, selection.optionId, selection.displayedChoice)) fail('DISPLAYED_CHOICE_MISMATCH');
   const option = request.options.find(o => o.id === selection.optionId);
   if (!option) fail('OPTION_NOT_FOUND');
   const nativeArguments = {device_id:request.target.deviceId,task_digest:request.taskDigest,
