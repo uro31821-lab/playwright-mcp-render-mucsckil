@@ -80,7 +80,7 @@ export function appendOpsInterfaceReview({model,text,contextBinding,feedback}) {
   if(!result.ok)return text+'\n\n인터페이스 개선 검토 보류: '+result.reason+'. 기존 화면을 유지합니다.';
   const lines=['','인터페이스 개선 검토 · 제공된 관찰 기록 기준',
     '제공 '+result.supplied+'건 · 대조 가능한 관찰 '+result.accepted+'건',
-    '중복 입력 기록 '+result.duplicates+'건 · 상충 식별자 '+result.conflicts+'건 · 다른 업무 '+result.unmatched+'건 제외',
+    '중복 관찰 기록 '+result.duplicates+'건 · 상충 식별자 '+result.conflicts+'건 · 다른 업무 '+result.unmatched+'건 제외',
     '필수 확인 유지 '+result.protectedCount+'건 · 원인 미확인 '+result.unknown+'건'];
   if(!result.candidates.length)lines.push('반복 개선 후보를 확정할 수 있는 관찰이 부족합니다.');
   else for(const g of result.candidates.slice(0,3)){
