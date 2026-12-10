@@ -37,7 +37,13 @@ test('supplied reports retain original text and workflow context without becomin
 
 test('strict request, source and clock boundaries reject unsupported claims without evaluating accessors',()=>{
   const schema=createPickleRequestSchema(z);
-  assert.ok(schema instanceof z.ZodObject);
+  for(const request of [supportFollowFixture(),refundTraceFixture()]){
+    assert.deepEqual(schema.parse(request),request);
+    const producer=request.producer==='support_follow'?'refund_trace':'support_follow';
+    const mismatch={...request,producer};
+    assert.equal(schema.safeParse(mismatch).success,false);
+    assert.throws(()=>project(mismatch),{code:'A2UI_HANDOFF_PICKLE_REQUEST_INVALID'});
+  }
   for(const change of [r=>r.nativeVerified=true,r=>r.source.ownerScope='another-owner',
     r=>r.report.authorizesExecution=true,r=>r.report.writesState=true,r=>r.report.verified=true,
     r=>r.source.ref='https://example.invalid/source?access_token=private',
@@ -45,7 +51,6 @@ test('strict request, source and clock boundaries reject unsupported claims with
     r=>r.source.observedAt='2026-12-11T00:00:00Z',r=>r.source.recordedAt='2026-12-09T12:06:00+09:00']){
     const r=supportFollowFixture();change(r);rejects(r);
   }
-  const mismatch=supportFollowFixture();mismatch.producer='refund_trace';rejects(mismatch);
   const accessor=supportFollowFixture();Object.defineProperty(accessor.source,'label',{
     enumerable:true,get(){throw Error('MUST_NOT_READ');}});
   assert.throws(()=>project(accessor),/A2UI_HANDOFF_PICKLE_INVALID_JSON/);

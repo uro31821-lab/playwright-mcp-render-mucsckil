@@ -39,8 +39,10 @@ export function createPickleRequestSchema(z) {
   const refund = z.object({...common,status:z.enum(['ok','partial','unknown']),closed:z.boolean(),
     rows:z.array(row).max(50),drafts:z.array(draft).max(1),stop:z.array(z.number().int().min(1).max(50)).max(50),
     authorizesPayment:z.literal(false),authorizesCancellation:z.literal(false)}).strict();
-  return z.object({domain:z.literal('pickle'),producer:z.enum(['support_follow','refund_trace']),source,
-    report:z.union([support,refund])}).strict().describe('A supplied original supportFollow or refundTrace report. It is a recorded snapshot, not current external verification or authority to send, submit, cancel, pay or refund.');
+  return z.discriminatedUnion('producer',[
+    z.object({domain:z.literal('pickle'),producer:z.literal('support_follow'),source,report:support}).strict(),
+    z.object({domain:z.literal('pickle'),producer:z.literal('refund_trace'),source,report:refund}).strict()
+  ]).describe('A supplied original supportFollow or refundTrace report. It is a recorded snapshot, not current external verification or authority to send, submit, cancel, pay or refund.');
 }
 const requestSchema = createPickleRequestSchema(z);
 

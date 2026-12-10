@@ -4,6 +4,7 @@ import {Script} from 'node:vm';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {z} from 'zod';
 import {syntheticSession,syntheticMetadata} from '../fixtures.mjs';
 import {pickleFixture} from './pickle-fixtures.mjs';
@@ -11,19 +12,22 @@ import {stationFixture} from './fixtures.mjs';
 import {registerHandoffA2uiTools,handoffPilotEnabled,getHandoffWidgetHtml,TOOL_NAME,RESOLVE_TOOL_NAME,RESOURCE_URI,LEGACY_RESOURCE_URI,PILOT_FLAG} from './bridge.mjs';
 
 async function fixture(t,{enabled=true,session=syntheticSession,mutateResult,service}={}){
+  const handlerCalls=[];
   const server=new McpServer({name:'jh-handoff-test',version:'0.1.0'},{capabilities:{tools:{}}});
   server.registerTool('original_read_tool',{inputSchema:{}},()=>({content:[{type:'text',text:'unchanged'}]}));
   const registered=registerHandoffA2uiTools({z,server,session,service,env:enabled?{[PILOT_FLAG]:'1'}:{},
     register:(name,config,handler)=>server.registerTool(name,config,async(args,extra)=>{
+      handlerCalls.push(name);
       const result=await handler(args,extra);return mutateResult?mutateResult(result):result;})});
   const client=new Client({name:'jh-handoff-client',version:'0.1.0'},{capabilities:{}});
   const [a,b]=InMemoryTransport.createLinkedPair();t.after(async()=>{await client.close();await server.close();});
   await server.connect(a);await client.connect(b);const tools=(await client.listTools()).tools;
-  return {client,tools,registered,call:(request=pickleFixture(),meta=syntheticMetadata)=>client.callTool({name:TOOL_NAME,arguments:{request},_meta:meta}),
+  return {client,tools,registered,handlerCalls,call:(request=pickleFixture(),meta=syntheticMetadata)=>client.callTool({name:TOOL_NAME,arguments:{request},_meta:meta}),
     resolve:(request,selection,meta=syntheticMetadata)=>client.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:meta})};
 }
 const selectionFor=p=>({schema:'jh.a2ui.handoff-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,actionId:p.model.actions[0].id});
+const listedInput=(f,name)=>new AjvJsonSchemaValidator().getValidator(f.tools.find(tool=>tool.name===name).inputSchema);
 
 test('handoff default OFF, original catalog preserved and own flag is strict',async t=>{
   const f=await fixture(t,{enabled:false});assert.equal(f.registered,false);assert.deepEqual(f.tools.map(x=>x.name),['original_read_tool']);
@@ -49,13 +53,48 @@ test('SDK publishes strict contracts and code-only isolated resource without sto
   assert.doesNotMatch(script,/^\s*(?:import\s|export\s)|\bimport\s*\(/m);new Script(script);
   for(const secret of Object.values(syntheticMetadata))assert.equal(resource.text.includes(secret),false);
 });
+test('listed and SDK inputs preserve Station references with omitted, null and supplied channels',async t=>{
+  const station=stationFixture();
+  t.mock.method(Date,'now',()=>station.now);
+  station.service.checkout.phone=args=>{
+    assert.deepEqual(args,{operation:'status',channelId:'a'.repeat(64)});
+    return {status:'unavailable',reason:'phone_expired'};
+  };
+  const f=await fixture(t,{service:station.service}),show=listedInput(f,TOOL_NAME),resolve=listedInput(f,RESOLVE_TOOL_NAME);
+  for(const request of [station.request,{...station.request,channelId:null},{...station.request,channelId:'a'.repeat(64)}]){
+    assert.equal(show({request}).valid,true);
+    const result=await f.call(request);assert.equal(result.structuredContent?.status,'ready');
+    const selection=selectionFor(result.structuredContent);
+    assert.equal(resolve({request,selection}).valid,true);
+    assert.equal((await f.resolve(request,selection)).structuredContent?.status,'selection_checked_against_current_source');
+  }
+});
+test('listed and SDK inputs reject unexpected arguments and crossed report types before either handler',async t=>{
+  const f=await fixture(t),support=pickleFixture(),refund=pickleFixture('refund_trace');
+  const selection=selectionFor((await f.call(support)).structuredContent);
+  for(const name of [TOOL_NAME,RESOLVE_TOOL_NAME]){
+    const validate=listedInput(f,name);
+    const valid=name===TOOL_NAME?{request:support}:{request:support,selection};
+    for(const args of [{...valid,authorizesExecution:true},
+      {...valid,request:{...support,producer:refund.producer}},
+      {...valid,request:{...refund,producer:support.producer}}]){
+      assert.equal(validate(args).valid,false,name);
+      const result=await f.client.callTool({name,arguments:args,_meta:syntheticMetadata});
+      assert.equal(result.isError,true);assert.match(result.content[0].text,/Input validation error/);
+      assert.deepEqual(f.handlerCalls,[TOOL_NAME]);
+    }
+  }
+});
 test('supplied original reports cross SDK with snapshot scope and nonexecuting resolution',async t=>{
   const f=await fixture(t);
+  const show=listedInput(f,TOOL_NAME),resolve=listedInput(f,RESOLVE_TOOL_NAME);
   for(const producer of ['support_follow','refund_trace']){
     const request=pickleFixture(producer),result=await f.call(request);assert.notEqual(result.isError,true,JSON.stringify(result));
+    assert.equal(show({request}).valid,true);
     assert.match(result.content[0].text,/^🏴‍☠️ 비서관리비서:/);const p=result.structuredContent;
     assert.equal(p.model.source.kind,'supplied_report');assert.equal(p.model.safety.currentExternalResultVerified,false);
-    const resolved=await f.resolve(request,selectionFor(p));assert.notEqual(resolved.isError,true,JSON.stringify(resolved));
+    const selection=selectionFor(p);assert.equal(resolve({request,selection}).valid,true);
+    const resolved=await f.resolve(request,selection);assert.notEqual(resolved.isError,true,JSON.stringify(resolved));
     assert.equal(resolved.structuredContent.resolution.resolution.kind,'pickle_source_review');
     assert.equal(resolved.structuredContent.resolution.authorizesExecution,false);
     assert.match(resolved.content[0].text,/제공된 원보고서 기준/);assert.doesNotMatch(resolved.content[0].text,/바뀐 조건/);
