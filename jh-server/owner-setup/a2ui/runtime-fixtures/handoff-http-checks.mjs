@@ -38,13 +38,13 @@ export async function checkHandoffOwner({owner,token,ownerSubject}){
     const missing=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:{}});
     assert.equal(missing.isError,true);assert.deepEqual(missing.structuredContent,failure('chat_session_required'));
     const result=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:syntheticMetadata});
-    checkPilotChatResult(result);
+    checkPilotChatResult(result,TOOL_NAME);
     assert.notEqual(result.isError,true,JSON.stringify(result));const p=result.structuredContent;
     assert.equal(p.status,'ready');assert.equal(p.model.domain,'pickle');assert.equal(p.model.source.kind,'supplied_report');
     assert.equal(p.model.safety.currentExternalResultVerified,false);const selection=selectionFor(p);
     const resolved=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:syntheticMetadata});
     assert.notEqual(resolved.isError,true,JSON.stringify(resolved));assert.equal(resolved.structuredContent.resolution.externalExecutionAllowed,false);
-    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,displayName:TOOL_NAME,model:p.model,request,selection,
       items:p.model.actions,idField:'actionId',metadata:syntheticMetadata,original:resolved,code:'A2UI_HANDOFF'});
     const wrong=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:{...syntheticMetadata,'openai/session':'another-handoff-chat'}});
     assert.equal(wrong.isError,true);assert.equal(JSON.stringify(request),before);
