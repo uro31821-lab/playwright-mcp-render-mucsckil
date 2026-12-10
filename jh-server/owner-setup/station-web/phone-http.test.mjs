@@ -33,6 +33,15 @@ const manualSnapshot = (payment = false) => snapshot(payment ? {
   handoff:{surface:'hospital_pc_window',reason:'authentication'}});
 const tinyFrame = () => ({frameId,mimeType:'image/jpeg',data:Buffer.from([255,216,255,217]).toString('base64'),
   width:640,height:480,capturedAt:Date.now()});
+const orderReview = (revision,summary,reason='checkout_payment_ready') => snapshot({
+  state:'ready_for_payment',revision,controls:[],reason,summary,finalControl:manualSnapshot(true).finalControl
+});
+const draftChoice = {product:'갤럭시 버즈4 프로',color:'블랙',modelCode:'SM-R640NZKAKOO',quantity:1};
+const draft = {...draftChoice,state:'draft',merchantId:'samsung-kr',currency:'KRW',
+  url:'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'};
+const selected = (result = snapshot()) => ({...result,merchantId:draft.merchantId,url:draft.url.split('?')[0]});
+const draftSummary = {merchant:'삼성닷컴',purpose:draft.product,amount:339000,currency:'KRW',
+  selectedOptions:['모델명 SM-R640NZKAKOO','색상 블랙','수량 1개','상품금액 359,000원','배송비 0원','할인 20,000원']};
 
 async function fixture(t, {verify,act: suppliedAct} = {}) {
   let at = Date.now(), currentView = {status:'ready',channelId:id,job:{jobId,status:'completed',result:snapshot()}};
@@ -145,6 +154,36 @@ test('real Google library owner proof rotates cookie and CSRF, limits one channe
   assert(!session.app.text.includes('innerHTML'));
 });
 
+test('owner-only preparation projects a bounded draft and accepts no choices from the prepare button', async t => {
+  const f = await fixture(t), session = await f.login();
+  const initial = {status:'ready',job:{jobId,status:'completed',result:selected()},draft,canPrepare:true};
+  f.setView({...initial,rawPage:'SECRET_NOT_FOR_VIEW'});
+  assert.equal((await f.state()).response.status,401);
+  const {value} = await f.state(session);
+  assert.deepEqual(value.draft,draftChoice);
+  assert.equal(value.canPrepare,true);
+  assert.equal(value.preparation,null);
+  assert(!JSON.stringify(value).includes('SECRET_NOT_FOR_VIEW'));
+  assert.equal((await f.action(session,{kind:'prepare'})).response.status,200);
+  assert.deepEqual(f.calls.act[0].input.action,{kind:'prepare'});
+  for (const bad of [{draft:null},{draft:{...draft,url:'https://merchant.example/'}},{draft:{...draft,quantity:0}},
+    {draft:{...draft,extra:true}},{draft:{...draft,color:'화이트'}},{draft:draftChoice},
+    {draft:{...draft,color:'블랙\n변경'}},{preparation:'unsupported'},{canPrepare:'true'},
+    {preparation:'active'},{status:'working'}]) {
+    f.setView({...initial,...bad});
+    assert.equal((await f.state(session)).value.status,'unavailable');
+  }
+  for (const preparation of ['active','needs_user','selection_mismatch','review_changed','no_safe_step','stopped','manual_payment']) {
+    f.setView({...initial,canPrepare:false,preparation});
+    const visible = (await f.state(session)).value;
+    assert.equal(visible.preparation,preparation);
+    assert.equal(visible.canPrepare,false);
+  }
+  f.setView({...initial,status:'user_control',canPrepare:false,preparation:'selection_mismatch',
+    job:{jobId,status:'completed',result:manualSnapshot(true)},frame:tinyFrame()});
+  assert.equal((await f.state(session)).value.frame,undefined,'a mismatched draft cannot expose a payment frame');
+});
+
 test('owner, audience and nonce mismatch consume proof without reflecting the ID token or verifier exception', async t => {
   const f = await fixture(t);
   for (const claims of [{sub:'different-owner'},{aud:'other.apps.googleusercontent.com'},{nonce:'9'.repeat(64)}]) {
@@ -205,7 +244,8 @@ test('authenticated actions enforce same Origin, FetchSite, current CSRF, exact 
     [{},{cookie:session.cookie+'; '+session.cookie}],[{csrf:session.opened.csrf},{}],
     [{extra:true},{}],[{requestId:'not-a-uuid'},{}],[{revision:0},{}]
   ]) assert((await f.action(session,{kind:'frame'},extra,headers)).response.status >= 400);
-  for (const action of [{kind:'release'},{kind:'click',frameId,x:4096,y:10},
+  for (const action of [{kind:'release'},{kind:'prepare',quantity:1},{kind:'prepare',url:'https://merchant.example/'},
+    {kind:'payment'},{kind:'handoff',submit:true},{kind:'click',frameId,x:4096,y:10},
     {kind:'text',frameId,text:'x'.repeat(2049)},{kind:'key',frameId,key:'F12'},
     {kind:'control',ref:'r_'+'a'.repeat(32),action:'click',value:'forbidden'}])
     assert.equal((await f.action(session,action)).response.status,400);
@@ -288,8 +328,11 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   const {chromium} = await import('playwright');
   let f;
   const frame = tinyFrame();
+  let frameIndex = 0;
+  const freshFrame = () => ({...frame,frameId:(++frameIndex).toString(16).padStart(64,'a'),capturedAt:Date.now()});
   f = await fixture(t,{act:async (_channel,input) => {
-    if (input.action.kind==='frame') f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()},frame});
+    if (input.revision===7 && ['frame','click','text'].includes(input.action.kind))
+      f.setView({status:'needs_user',job:{jobId,status:'needs_user',result:manualSnapshot()},frame:freshFrame()});
     return {status:'queued',commandId:input.requestId};
   }});
   const browser = await chromium.launch({headless:true,...(process.env.CHROME_BIN ? {executablePath:process.env.CHROME_BIN} : {channel:'chrome'}),
@@ -437,25 +480,146 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.waitForFunction(() => document.getElementById('send-text').disabled);
   assert.equal(await page.getByRole('button',{name:'작업 창 닫기'}).isDisabled(),false);
-  f.setView({status:'user_control',job:{jobId,status:'completed',result:manualSnapshot(true)},frame});
+  stage = 'order-summary';
+  const firstOrder = {...manualSnapshot(true).summary,selectedOptions:['수량 1','<img src=x onerror=alert(1)>']};
+  f.setView({status:'ready',job:{jobId,status:'completed',result:orderReview(8,firstOrder)}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  const summary = page.locator('#summary'), handoff = page.locator('#handoff');
+  await summary.getByText('23,000원 (KRW)',{exact:true}).waitFor();
+  assert.match(await summary.innerText(),/미확인 항목은 배송비 · 할인/u);
+  assert.equal(await summary.locator('img').count(),0);
+  assert(await handoff.isEnabled());
+  await handoff.tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert.deepEqual(f.calls.act.at(-1).input.action,{kind:'handoff'});
+  assert(await handoff.isDisabled(),'a repeated snapshot does not rearm an already sent handoff');
+  stage = 'changed-order';
+  const revised = {...firstOrder,amount:24000,selectedOptions:['수량 1개','배송비 1,000원','할인 0원']};
+  f.setView({status:'ready',job:{jobId,status:'completed',result:orderReview(9,revised,'checkout_review_changed')}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await summary.getByText('24,000원 (KRW)',{exact:true}).waitFor();
+  assert.match(await summary.innerText(),/23,000원에서 24,000원/u);
+  assert.doesNotMatch(await summary.innerText(),/미확인 항목/u);
+  assert(await handoff.isDisabled());
+  await page.locator('#confirm-review').check();
+  assert(await handoff.isEnabled());
+  const latest = {...revised,amount:25000,selectedOptions:['수량 1개','배송비 2,000원','할인 0원']};
+  f.setView({status:'ready',job:{jobId,status:'completed',result:orderReview(10,latest,'checkout_review_changed')}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await summary.getByText('25,000원 (KRW)',{exact:true}).waitFor();
+  assert(await handoff.isDisabled(),'acknowledgement cannot carry over to different terms');
+  assert.equal(await page.locator('#confirm-review').isChecked(),false);
+  await page.locator('#confirm-review').check();
+  await handoff.tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert.equal(f.calls.act.at(-1).input.revision,10);
+  assert.equal(f.calls.act.filter(call => call.input.action.kind==='handoff').length,2);
+  stage = 'direct-payment';
+  const directPayment = {...manualSnapshot(true),revision:11,summary:latest};
+  const paymentFrame = freshFrame();
+  f.setView({status:'user_control',job:{jobId,status:'completed',result:directPayment},frame:paymentFrame});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.getByText('판매처 결제 화면 직접 조작',{exact:true}).waitFor();
+  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  assert.match(await summary.innerText(),/직접 조작 전 주문 내역/u);
+  assert(await handoff.isHidden());
   assert.equal(await page.locator('#resume').isVisible(),false);
   assert.equal(await page.getByRole('button',{name:'결제 승인 및 실행'}).count(),0);
   const paymentBox = await image.boundingBox();
   await image.tap({position:{x:paymentBox.width/2,y:paymentBox.height/2}});
-  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  await image.waitFor({state:'hidden'});
   assert.equal(f.calls.act.at(-1).input.action.kind,'click','payment uses the direct human image click');
-  f.setView({status:'outcome_unknown',job:{jobId,status:'completed',result:manualSnapshot(true)},frame});
+  assert.equal(f.calls.act.at(-1).input.action.frameId,paymentFrame.frameId);
+  assert(await page.locator('#send-text').isDisabled(),'a consumed frame cannot be clicked or typed into again');
+  f.setView({status:'user_control',job:{jobId,status:'completed',result:directPayment},
+    frame:{...freshFrame(),capturedAt:Date.now()-11000}});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
-  await page.waitForFunction(() => document.getElementById('send-text').disabled);
+  await page.waitForFunction(() => !document.getElementById('refresh-state').disabled);
+  assert(await image.isHidden(),'an aged frame cannot be reused');
+  f.setView({status:'outcome_unknown',job:{jobId,status:'completed',result:directPayment},frame:freshFrame()});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('진행 결과를 확인'));
+  assert(await page.locator('#send-text').isDisabled());
+  assert.equal(await summary.innerText(),'');
   assert.equal(await page.locator('#frame').isDisabled(),false);
-  f.setView({status:'returned',job:{jobId,status:'completed',result:snapshot()}});
+  f.setView({status:'returned',job:{jobId,status:'completed',result:snapshot({revision:12})}});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.getByText('선택과 현재 화면을 확인했습니다. 요청한 대화로 돌아가 JH와 이어가세요.',{exact:true}).waitFor();
   assert.equal(await page.locator('#controls button').count(),0);
   assert.equal(await page.locator('#resume').isVisible(),false);
   assert.equal(await page.locator('#screen').isVisible(),false);
+  stage = 'phone-draft';
+  const selection = {status:'ready',job:{jobId,status:'completed',result:selected(snapshot({revision:13}))},
+    draft,canPrepare:true};
+  f.setView(selection);
+  await page.reload();
+  const prepare = page.getByRole('button',{name:'선택한 상품 주문서 준비'});
+  await prepare.waitFor();
+  assert.match(await page.locator('#draft').innerText(),/블랙 · SM-R640NZKAKOO · 1개/u);
+  assert.equal(await summary.innerText(),'');
+  await prepare.tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert.deepEqual(f.calls.act.at(-1).input.action,{kind:'prepare'});
+  assert(await prepare.isDisabled());
+  f.setView({...selection,canPrepare:false,preparation:'active'});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('준비하고 있습니다'));
+  assert(await page.locator('#prepare').isHidden());
+  assert(await page.locator('#resume').isHidden());
+  assert(await page.locator('#cancel').isEnabled());
+  assert.equal(await page.locator('#controls button').count(),0);
+  const beforeAuth = f.calls.act.length;
+  f.setView({...selection,status:'needs_user',canPrepare:false,preparation:'needs_user',
+    job:{jobId,status:'needs_user',result:selected({...manualSnapshot(),revision:14})}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.getByRole('button',{name:'인증 후 계속'}).waitFor();
+  await page.waitForFunction(() => !document.getElementById('resume').disabled);
+  assert.deepEqual(f.calls.act.slice(beforeAuth).map(call => call.input.action),[{kind:'frame'}]);
+  assert(await page.locator('#resume').isEnabled());
+  assert(await handoff.isHidden());
+  f.setView({...selection,canPrepare:false,preparation:'selection_mismatch',
+    job:{jobId,status:'completed',result:selected(orderReview(15,{...draftSummary,amount:1000}))}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('일치하는지'));
+  assert(await handoff.isHidden());
+  assert.equal(await summary.innerText(),'');
+  const matched = {...selection,canPrepare:false,preparation:'manual_payment',
+    job:{jobId,status:'completed',result:selected(orderReview(16,draftSummary))}};
+  f.setView(matched);
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await summary.getByText('339,000원 (KRW)',{exact:true}).waitFor();
+  assert.deepEqual(await summary.locator('li').allTextContents(),draftSummary.selectedOptions);
+  assert(await handoff.isEnabled());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),true);
+  const changedTerms = {...draftSummary,amount:340000,selectedOptions:[...draftSummary.selectedOptions.slice(0,-1),'할인 19,000원']};
+  f.setView({...matched,job:{...matched.job,result:selected(orderReview(16,changedTerms))}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.locator('#reopen').waitFor();
+  assert(await handoff.isHidden(),'changed amounts in the same revision must close the stale session');
+  assert.equal(await summary.innerText(),'');
+  assert.equal(await page.locator('#draft').innerText(),'');
+  assert.equal(f.calls.act.filter(call => call.input.action.kind==='prepare').length,1);
+  stage = 'verified-automatic-handoff';
+  const actionsBefore = f.calls.act.length;
+  const automatic = {...matched,status:'user_control',frame:freshFrame(),job:{jobId,status:'completed',
+    result:selected({...manualSnapshot(true),revision:17,summary:draftSummary})}};
+  f.setView({...automatic,frame:undefined});
+  await page.reload();
+  await summary.getByText('339,000원 (KRW)',{exact:true}).waitFor();
+  await page.waitForFunction(() => !document.getElementById('refresh-state').disabled);
+  assert.deepEqual(f.calls.act.slice(actionsBefore).map(call => call.input.action),[{kind:'frame'}]);
+  f.setView({...automatic,frame:freshFrame()});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => !document.getElementById('send-text').disabled);
+  assert(await handoff.isHidden());
+  assert(await page.locator('#resume').isHidden());
+  assert(await image.isVisible());
+  f.setView({...automatic,job:{...automatic.job,result:{...automatic.job.result,revision:18,summary:changedTerms}}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.locator('#reopen').waitFor();
+  assert(await image.isHidden(),'a changed order cannot remain operable in manual mode');
+  assert.deepEqual(f.calls.act.slice(actionsBefore).map(call => call.input.action),[{kind:'frame'}],
+    'opening the verified phone view sends one frame read and never a payment or another command');
   assert.deepEqual(pageErrors,[]);
   } catch(error) {
     const screen = await page.evaluate(() => ({path:location.pathname,readyState:document.readyState,

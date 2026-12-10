@@ -206,6 +206,14 @@ test('site choice is read-only, preserves the selected link and distinguishes an
   assert.deepEqual(compatible, direct);
   assert.equal(direct.url, selectedUrl);
   assert.equal(direct.execution.status, 'profile_review_required');
+  assert.equal(direct.draft, undefined);
+  const buds = 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO';
+  const choice = await f.call('jh_station_checkout_sites', {...request, url: buds});
+  assert.deepEqual(choice.draft, {state:'draft',merchantId:'samsung-kr',url:buds,product:'갤럭시 버즈4 프로',
+    color:'블랙',modelCode:'SM-R640NZKAKOO',quantity:1,currency:'KRW'});
+  assert.deepEqual(choice.execution,direct.execution);
+  assert.deepEqual(await f.compat({operation:'sites',request:{...request,url:buds}}),choice);
+  assert.equal((await f.submit({...openTask(),merchantId:'samsung-kr',url:buds})).status,'checkout_profile_review_required');
   const sites = await f.call('jh_station_checkout_sites', {operation: 'list'});
   assert.equal(sites.sites.length, 6);
   assert(sites.sites.every(site => site.execution.status === 'profile_review_required'));
