@@ -409,6 +409,17 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     if (session?.phone && clock() >= session.phone.expiresAt) revokePhone(session);
     return session?.phone ?? null;
   }
+  function phonePaymentAuthentication(session, frame) {
+    const lease = phoneLease(session), input = session.phoneInput;
+    // Only the current private input on this observed authentication document
+    // may continue a terminal payment handoff. Viewing the page alone, an
+    // expired input or another tab never grants authentication authority.
+    return !!(session.handedOff && session.phonePayment && lease?.mode === 'payment' && input &&
+      input.channelId === lease.channelId && clock() < input.expiresAt && input.phase === 'authentication' &&
+      frame === session.page.mainFrame() && input.url === session.page.url() &&
+      input.navigationEpoch === session.navigationEpoch &&
+      pageCandidates(session.profile, input.url).some(page => page.id === input.pageId && page.phase === 'authentication'));
+  }
   function privateDirectory(path) {
     mkdirSync(path, {recursive: true, mode: 0o700});
     const stat = lstatSync(path);
@@ -597,7 +608,9 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
     await context.route('**/*', async route => {
       const req = route.request(); let navigation = false, counted = false;
       try {
-        navigation = req.isNavigationRequest() && req.frame() === page.mainFrame();
+        const frame = req.frame();
+        navigation = req.isNavigationRequest() && frame === page.mainFrame();
+        const authenticationAllowed = () => !!session.manual || phonePaymentAuthentication(session, frame);
         const headers = await req.allHeaders(), input = {url: req.url(), method: req.method(), type: req.resourceType(),
           headers, contentType: headers['content-type'] ?? '', body: req.postDataBuffer()};
         const matches = profile.network.filter(rule => requestMatches(rule, input));
@@ -608,13 +621,14 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           (!session.phonePayment || phoneLease(session) && session.phoneInput && clock() < session.phonePaymentUntil) &&
           final.some(rule => session.current?.finalControl?.requestRules.includes(rule.id)) :
           matches.some(rule => rule.mode === 'read' || rule.mode === 'prepare' && session.rules.has(rule.id) ||
-            rule.mode === 'authentication' && !!session.manual);
+            rule.mode === 'authentication' && authenticationAllowed());
         const reviewedPage = !navigation || pageCandidates(profile, input.url).length > 0;
         // A reviewed login form may POST to a processing endpoint which is not
         // itself a display page. Only the user's manual authentication POST can
         // pass through it, and its response must still land on a reviewed page.
         // Final payment rules always take precedence over authentication rules.
-        const authenticationTransit = navigation && input.method === 'POST' && session.manual === 'authentication' &&
+        const authenticationTransit = navigation && input.method === 'POST' &&
+          (session.manual === 'authentication' || phonePaymentAuthentication(session, frame)) &&
           !final.length && matches.some(rule => rule.mode === 'authentication');
         if (!permitted || !reviewedPage && !authenticationTransit) {
           if (!session.handedOff && (navigation || !['GET', 'HEAD'].includes(input.method))) session.blocked = final.length ? 'checkout_final_submission_blocked' : 'checkout_navigation_blocked';
@@ -628,7 +642,7 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
           const next = {url: response.redirect, method: 'GET', type: 'document', body: null, contentType: ''};
           const permittedRedirect = navigation && [301, 302, 303, 307, 308].includes(response.status) &&
             (['GET', 'HEAD'].includes(input.method) || [302, 303].includes(response.status)) && pageCandidates(profile, next.url).length &&
-            profile.network.some(rule => requestMatches(rule, next) && (rule.mode === 'read' || rule.mode === 'authentication' && !!session.manual));
+            profile.network.some(rule => requestMatches(rule, next) && (rule.mode === 'read' || rule.mode === 'authentication' && authenticationAllowed()));
           if (!permittedRedirect) {session.blocked = 'checkout_navigation_blocked'; await route.abort('blockedbyclient'); return;}
           session.redirect = next.url; await route.fulfill({status: 204, headers: response.headers, body: ''}); return;
         }
@@ -781,13 +795,14 @@ export function createCheckoutBrowser({chromium, userDataRoot, profiles = [], se
       // An authentication landing page may be displayed, but continuation is
       // an explicit release followed by the existing reviewed resume operation.
       if (!payment && command.mode === 'authentication' && screen.phase !== 'authentication') phoneStop('phone_not_in_user_control');
-      if (payment && screen.phase !== 'review' && input.kind !== 'scroll') phoneStop('phone_payment_manual_only');
+      if (payment && !['review', 'authentication'].includes(screen.phase) && input.kind !== 'scroll') phoneStop('phone_payment_manual_only');
       if (digest(await phoneScreenState(session)) !== digest(screen.state)) stalePhone('screen_final');
       if (clock() < expected.capturedAt || clock() - expected.capturedAt > PHONE_FRAME_MAX_AGE_MS) stalePhone('frame_age_final');
       current(); reservePhoneInput(command.commandId);
       lease.frame = null; dispatched = true;
       if (payment) {session.humanPayment = false; session.phonePaymentUntil = 0;}
-      session.phoneInput = {channelId: lease.channelId, expiresAt: command.expiresAt};
+      session.phoneInput = {channelId: lease.channelId, expiresAt: command.expiresAt,
+        pageId: screen.pageId, phase: screen.phase, url: screen.state.url, navigationEpoch: screen.state.navigationEpoch};
       if (input.kind === 'click') await session.page.mouse.click(input.x, input.y);
       else if (input.kind === 'text') await session.page.keyboard.insertText(input.text);
       else if (input.kind === 'key') await session.page.keyboard.press(input.key);

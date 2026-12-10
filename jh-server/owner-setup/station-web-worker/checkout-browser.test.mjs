@@ -273,7 +273,7 @@ test('an action reservation survives engine/process recreation and cannot be exe
   await assert.rejects(restarted.execute(same), {message: 'checkout_action_already_used'});
 });
 
-function fixture({authenticationResponse = {}, requireAuthentication = false} = {}) {
+function fixture({authenticationResponse = {}, requireAuthentication = false, paymentAuthentication = false} = {}) {
   const state = {seen: [], prepared: [], payments: 0, authenticated: 0};
   const shell = (title, body) => '<!doctype html><meta charset="utf-8"><title>' + title + '</title><h1>' + title + '</h1>' + body;
   const html = path => {
@@ -288,9 +288,10 @@ function fixture({authenticationResponse = {}, requireAuthentication = false} = 
       'await fetch("/prepare",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"preview",name:guest.value,room:room.value})});location.href="/review"}</script>');
     if (path === '/review') return shell('Synthetic review', '<p id="merchant">Synthetic Merchant</p><p id="purpose">One night accommodation</p>' +
       '<p id="amount">240,000원</p><p id="currency">KRW</p><p id="selected">' + (state.prepared.at(-1)?.room ?? 'standard') + '</p>' +
-      '<button id="pay">Pay now</button><div id="receipt"></div><script>pay.onclick=async()=>{' +
+      '<button id="pay">Pay now</button><div id="receipt">' + (paymentAuthentication && state.authenticated ? 'SYNTHETIC_AUTHENTICATED_PAYMENT' : '') +
+      '</div><script>pay.onclick=async()=>{' +
       'const r=await fetch("/pay",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"purchase"})});' +
-      'receipt.textContent=(await r.json()).status}</script>');
+      (paymentAuthentication ? 'await r.json();location.href="/login"' : 'receipt.textContent=(await r.json()).status') + '}</script>');
     if (path === '/login') return shell('Synthetic login', '<form action="/authenticate" method="post">' +
       '<label>Username <input name="username"></label><label>Password <input name="password" type="password"></label>' +
       '<label>OTP <input name="otp" autocomplete="one-time-code"></label><button>Sign in</button></form>');
@@ -306,7 +307,10 @@ function fixture({authenticationResponse = {}, requireAuthentication = false} = 
       assert.equal(options.hostname, 'merchant.example'); assert.equal(options.rejectUnauthorized, true);
       let responseBody, status = 200, headers = {'content-type': 'text/html; charset=utf-8'};
       if (options.path === '/prepare' && options.method === 'POST') {state.prepared.push(JSON.parse(body)); responseBody = '{}'; headers['content-type'] = 'application/json';}
-      else if (options.path === '/pay' && options.method === 'POST') {state.payments++; responseBody = '{"status":"SYNTHETIC_PAID"}'; headers['content-type'] = 'application/json';}
+      else if (options.path === '/pay' && options.method === 'POST') {
+        state.payments++; responseBody = JSON.stringify({status: paymentAuthentication ? 'SYNTHETIC_AUTHENTICATION_REQUIRED' : 'SYNTHETIC_PAID'});
+        headers['content-type'] = 'application/json';
+      }
       else if (options.path === '/authenticate' && options.method === 'POST') {
         state.authenticated++; status = authenticationResponse.status ?? 303;
         headers.location = authenticationResponse.location ?? '/checkout'; responseBody = authenticationResponse.body ?? '';
@@ -539,6 +543,134 @@ test('actual phone frames reject stale content and replay; only a current human 
   await assert.rejects(f.engine.execute(task(sessionId, 'resume', {revision: result.revision})), {message: 'checkout_user_control'});
   assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
   assert.equal(f.state.payments, 1, 'release never clears the durable payment handoff or resubmits payment');
+});
+
+test('phone payment continues reviewed authentication in the same tab without reopening automation or replaying private inputs', live, async t => {
+  const p = profile(); p.startUrl = origin + '/review';
+  // A matching background fetch must still have no authentication permission.
+  p.network.find(rule => rule.id === 'authentication').resourceTypes.push('fetch');
+  const f = await liveBrowser(t, [p], {paymentAuthentication: true, authenticationResponse: {location: '/review'}});
+  const sessionId = randomUUID();
+  let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+  assert.equal(result.state, 'ready_for_payment');
+  result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
+  assert.equal(result.state, 'user_control');
+  const command = phoneChannel(result, p, 'payment'), page = f.contexts[0].pages()[0];
+  const read = async () => {
+    const reply = await f.engine.human(command({kind: 'frame'}));
+    assert.equal(reply.status, 'frame', reply.reason); return reply.frame;
+  };
+  const input = async action => {
+    const reply = await f.engine.human(command(action));
+    assert.equal(reply.status, 'frame', reply.reason); return reply.frame;
+  };
+  const reviewFrame = await read();
+  let frame = await input({kind: 'click', frameId: reviewFrame.frameId, ...await phonePoint(page.locator('#pay'))});
+  assert.equal(page.url(), origin + '/login'); assert.equal(f.state.payments, 1); assert.equal(f.state.authenticated, 0);
+  const signin = await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}));
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: reviewFrame.frameId, ...signin}))).reason, 'phone_stale_frame');
+  frame = await read();
+  assert.equal((await f.engine.human(command({kind: 'click', frameId: frame.frameId, ...signin}, {expiresAt: Date.now() - 1}))).reason,
+    'phone_command_expired');
+  const background = await page.evaluate(async () => {
+    try {
+      await fetch('/authenticate', {method: 'POST', headers: {'content-type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({username: 'background', password: 'background', otp: '000000'}).toString()});
+      return 'sent';
+    } catch {return 'blocked';}
+  });
+  assert.equal(background, 'blocked'); assert.equal(f.state.authenticated, 0,
+    'viewing a reviewed authentication page never authorizes a background request');
+  await f.contexts[0].addInitScript(() => {
+    if (location.pathname !== '/login' || sessionStorage.getItem('synthetic-auth-reload') !== 'yes') return;
+    sessionStorage.removeItem('synthetic-auth-reload');
+    addEventListener('DOMContentLoaded', () => {
+      window.syntheticReloadAuthentication = fetch('/authenticate', {method: 'POST',
+        headers: {'content-type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({username: 'reloaded', password: 'reloaded', otp: '000000'}).toString()})
+        .then(() => 'sent', () => 'blocked');
+    }, {once: true});
+  });
+  await page.getByRole('button', {name: 'Sign in', exact: true}).evaluate(node => {
+    node.addEventListener('click', event => {
+      event.preventDefault(); sessionStorage.setItem('synthetic-auth-reload', 'yes'); location.reload();
+    }, {once: true});
+  });
+  frame = await read();
+  let reloadInputActive = true, requestDuringReloadInput = false;
+  const observedRequest = request => {
+    if (reloadInputActive && request.url() === origin + '/authenticate') requestDuringReloadInput = true;
+  };
+  page.on('request', observedRequest);
+  try {frame = await input({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))});}
+  finally {reloadInputActive = false; page.off('request', observedRequest);}
+  assert.equal(requestDuringReloadInput, true, 'the replacement document requests authentication before the old input completes');
+  assert.equal(await page.evaluate(() => window.syntheticReloadAuthentication), 'blocked');
+  assert.equal(f.state.seen.filter(row => row.path === '/login').length, 2);
+  assert.equal(f.state.authenticated, 0, 'the old input cannot authorize a replacement document at the same reviewed URL');
+  for (const [label, value] of [['Username', 'synthetic-user'], ['Password', 'synthetic-password'], ['OTP', '123456']]) {
+    frame = await input({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.getByLabel(label, {exact: true}))});
+    const typed = command({kind: 'text', frameId: frame.frameId, text: value});
+    const reply = await f.engine.human(typed); assert.equal(reply.status, 'frame', reply.reason); frame = reply.frame;
+    if (label === 'OTP') {
+      const replay = command({kind: 'text', frameId: frame.frameId, text: value}, {commandId: typed.commandId});
+      assert.equal((await f.engine.human(replay)).reason, 'phone_action_already_used');
+      assert.equal(await page.getByLabel('OTP', {exact: true}).inputValue(), value);
+      const marker = JSON.parse(readFileSync(join(dirname(f.launched[0].path), 'action-reservations', typed.commandId + '.json')));
+      assert.deepEqual(marker, {version: 1, commandId: typed.commandId}, 'OTP and its derived hash stay out of durable reservations');
+      frame = await read();
+    }
+  }
+  for (const operation of ['resume', 'action']) {
+    const blocked = await f.engine.execute(task(sessionId, operation, {revision: result.revision,
+      ...(operation === 'action' ? {ref: 'r_' + '0'.repeat(32), action: 'click'} : {})}));
+    assert.equal(blocked.reason, 'checkout_user_control');
+  }
+  frame = await input({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))});
+  assert.equal(page.url(), origin + '/review');
+  assert.equal(await page.locator('#receipt').innerText(), 'SYNTHETIC_AUTHENTICATED_PAYMENT');
+  assert.deepEqual(f.state.seen.filter(row => row.method === 'POST').map(row => row.path), ['/pay', '/authenticate']);
+  const authentication = f.state.seen.find(row => row.path === '/authenticate');
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(authentication.body)),
+    {username: 'synthetic-user', password: 'synthetic-password', otp: '123456'});
+  assert.ok(f.state.seen.some(row => row.path === '/review' && row.headers.cookie?.includes('synthetic_auth=yes')));
+  assert.equal(f.state.payments, 1); assert.equal(f.state.authenticated, 1);
+  assert.equal(f.contexts.length, 1); assert.equal(f.contexts[0].pages().length, 1);
+  assert.equal((await f.engine.human(command({kind: 'release'}))).status, 'released');
+  await assert.rejects(f.engine.execute(task(sessionId, 'resume', {revision: result.revision})), {message: 'checkout_user_control'});
+  assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
+});
+
+test('phone payment authentication retains final-rule precedence and rejects unreviewed processing documents and redirects', live, async t => {
+  for (const scenario of [
+    {name: 'authentication overlaps a final request', final: true},
+    {name: 'unreviewed processing document', response: {status: 200,
+      body: '<!doctype html><title>UNREVIEWED PAYMENT AUTH</title><script>window.unreviewedAuthExecuted=true</script>'}},
+    {name: 'unreviewed redirect', response: {status: 303, location: '/unreviewed-account'}},
+  ]) await t.test(scenario.name, async child => {
+    const p = profile(); p.startUrl = origin + '/review';
+    if (scenario.final) p.network.push({...structuredClone(p.network.find(rule => rule.id === 'authentication')),
+      id: 'authentication-final', mode: 'final'});
+    const f = await liveBrowser(child, [p], {paymentAuthentication: true, authenticationResponse: scenario.response});
+    const sessionId = randomUUID();
+    let result = await f.engine.execute(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
+    result = await f.engine.execute(task(sessionId, 'handoff', {revision: result.revision, reason: 'payment'}));
+    assert.equal(result.state, 'user_control');
+    const command = phoneChannel(result, p, 'payment'), page = f.contexts[0].pages()[0];
+    let reply = await f.engine.human(command({kind: 'frame'})); assert.equal(reply.status, 'frame', reply.reason);
+    reply = await f.engine.human(command({kind: 'click', frameId: reply.frame.frameId, ...await phonePoint(page.locator('#pay'))}));
+    assert.equal(reply.status, 'frame', reply.reason); assert.equal(page.url(), origin + '/login');
+    await f.engine.human(command({kind: 'click', frameId: reply.frame.frameId,
+      ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))}));
+    assert.equal(f.state.authenticated, scenario.final ? 0 : 1);
+    assert.deepEqual(f.state.seen.map(row => row.path), scenario.final ? ['/review', '/pay', '/login'] :
+      ['/review', '/pay', '/login', '/authenticate']);
+    assert.notEqual(await page.title(), 'UNREVIEWED PAYMENT AUTH');
+    assert.notEqual(await page.evaluate(() => window.unreviewedAuthExecuted), true);
+    assert.equal(f.state.payments, 1, 'authentication never opens another final-payment permission');
+    assert.equal(f.contexts[0].pages().length, 1);
+    assert.equal(existsSync(join(dirname(f.launched[0].path), 'manual-sessions', sessionId + '.json')), true);
+  });
 });
 
 test('reviewed card fields stay private to phone payment while password and OTP challenges still block model preparation', live, async t => {

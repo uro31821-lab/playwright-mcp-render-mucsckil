@@ -3,7 +3,7 @@ import {connect} from 'node:net';
 import {lookup} from 'node:dns/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {randomBytes} from 'node:crypto';
-import {allowedUrl} from '../station-web/contract.mjs';
+import {allowedUrl,safeReasons} from '../station-web/contract.mjs';
 import {isPublicIPv4, searchUrl} from './browser.mjs';
 import {GOOGLE_RESOURCE_HOSTS,sameGoogleSearch,googleChallengeUrl,
   installPublicFrameTracker,createPublicGoogleSession,reservePublicPhoneInput,createPublicGoogleRouter} from './public-google-session.mjs';
@@ -61,15 +61,22 @@ const inline = (value, size) => String(value || '').replace(/[\u0000-\u001f\u007
 
 export async function executeInteractiveGoogle(task, {chromium, signal, job, deadlineAt, settings, publicPhone,
   clock = Date.now, proxyFactory = startProxy, delayFn = delay}) {
+  const channel = settings?.browserChannel ?? 'chrome';
+  if (!chromium?.launch || !['chrome','msedge'].includes(channel)) throw Error('browser_unavailable');
   const requestedUrl = searchUrl(task);
-  const proxy = await proxyFactory(signal);
-  let browser, context, session, offered, needsUser = false;
+  let proxy, browser, context, session, offered, needsUser = false;
+  let failureReason = 'web_page_unavailable';
   const close = () => { void browser?.close().catch(() => {}); };
   signal.addEventListener('abort', close, {once: true});
   try {
-    browser = await chromium.launch({channel: 'chrome', headless: false, proxy: {server: proxy.url},
+    if (signal.aborted) throw Error(signal.reason?.name === 'TimeoutError' ? 'web_timeout' : 'web_cancelled');
+    proxy = await proxyFactory(signal);
+    if (signal.aborted) throw Error(signal.reason?.name === 'TimeoutError' ? 'web_timeout' : 'web_cancelled');
+    failureReason = 'browser_unavailable';
+    browser = await chromium.launch({channel, headless: false, proxy: {server: proxy.url},
       args: ['--proxy-bypass-list=<-loopback>', '--disable-quic', '--disable-background-networking',
         '--disable-component-update', '--disable-extensions', '--disable-sync'], timeout: 12000});
+    failureReason = 'browser_policy_unavailable';
     context = await browser.newContext({acceptDownloads: false, serviceWorkers: 'block', permissions: [], locale: 'ko-KR'});
     await context.routeWebSocket('**/*', socket => socket.close());
     const trackerKey = '__jh_public_frame_' + randomBytes(16).toString('hex');
@@ -94,10 +101,12 @@ export async function executeInteractiveGoogle(task, {chromium, signal, job, dea
       return page.url() === url && result ? {url,...result} : null;
     }
     if (publicPhone) {
+      failureReason = 'web_result_unverified';
       const expiresAt = Math.min(job?.expiresAt - 5000,deadlineAt);
       session = createPublicGoogleSession({page,task,job,expiresAt,trackerKey,observe,signal,clock,
         reserveInput:id => reservePublicPhoneInput(settings?.dir,id),onCancel:async () => {await context.close();}});
     }
+    failureReason = 'web_page_unavailable';
     // Phone control does not focus the hospital workstation's browser.
     if (!publicPhone) await page.bringToFront();
     await page.goto(requestedUrl, {waitUntil: 'domcontentloaded', timeout: 18000}).catch(error => {
@@ -139,13 +148,19 @@ export async function executeInteractiveGoogle(task, {chromium, signal, job, dea
     // A phone cancellation may close the page while a read/redirect is still
     // awaited. Preserve that cancellation instead of exposing a browser error.
     if (session?.decision === 'cancelled') throw Error('web_cancelled');
-    throw error;
+    if (signal.aborted && signal.reason?.name === 'TimeoutError') throw Error('web_timeout');
+    // Retain only the existing public failure vocabulary. Browser exceptions
+    // may contain local paths or page data and must never enter a receipt.
+    const reason = safeReasons.includes(error?.message) ? error.message :
+      error?.name === 'TimeoutError' || signal.reason?.name === 'TimeoutError' ? 'web_timeout' :
+      signal.aborted ? (needsUser ? 'web_challenge_required' : 'web_cancelled') : failureReason;
+    throw Error(reason);
   } finally {
     session?.close();
     await offered?.close();
     signal.removeEventListener('abort', close);
     await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
-    proxy.close();
+    proxy?.close();
   }
 }

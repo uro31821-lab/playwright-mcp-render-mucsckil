@@ -22,7 +22,7 @@ function fixture(t,{human = async () => ({status:'resumed'}),complete} = {}) {
   const client=createPublicPhoneClient({worker,post,clock:()=>now});t.after(()=>client.close());
   const command=(overrides={})=>({protocol:1,kind:'public_web',commandId:randomUUID(),channelId:'b'.repeat(64),
     jobId:job.jobId,taskDigest:job.taskDigest,sessionId,revision:1,expiresAt:now+20000,channelExpiresAt:expiresAt,action:{kind:'resume'},...overrides});
-  const offer=()=>client.offer({job,sessionId,expiresAt},async(...args)=>{humanCalls++;return human(...args);},{onAccepted:()=>{accepted++;}});
+  const offer=(options={})=>client.offer({job,sessionId,expiresAt},async(...args)=>{humanCalls++;return human(...args);},{onAccepted:()=>{accepted++;},...options});
   return {client,offer,command,posts,pending,job,sessionId,expiresAt,get humanCalls(){return humanCalls;},get accepted(){return accepted;},
     advance:ms=>{now+=ms;},failOffer:()=>{offerFail=true;}};
 }
@@ -44,11 +44,65 @@ test('private worker command refuses '+name,async t=>{
   assert.deepEqual(f.posts.at(-1).result,{status:'unavailable',reason:'phone_session_changed'});
 });
 
-test('lost completion never retries input or receipt and cannot resume the original job',async t=>{
-  const f=fixture(t,{complete:()=>{throw Error('lost ACK');}});await f.offer();f.pending.push({status:'command',command:f.command()});
+for(const [kind,status] of [['resume','resumed'],['cancel','cancelled']])
+test('lost '+kind+' ACK re-confirms only the original control receipt',async t=>{
+  let completions=0;
+  const f=fixture(t,{human:async()=>({status}),complete:input=>{
+    if(++completions===1)throw Error('lost ACK');return {status:'accepted',commandId:input.commandId};
+  }});await f.offer();const command=f.command({action:{kind}});f.pending.push({status:'command',command});
+  assert.equal((await f.client.one()).status,'outcome_unknown');assert.equal(f.humanCalls,1);assert.equal(f.accepted,0);
+  assert.equal((await f.client.one()).status,'accepted');assert.equal(f.humanCalls,1);assert.equal(f.accepted,1);
+  const receipts=f.posts.filter(p=>p.operation==='complete');assert.equal(receipts.length,2);assert.deepEqual(receipts[1],receipts[0]);
+  assert.equal(receipts[0].commandId,command.commandId);assert.equal(receipts[0].channelId,command.channelId);
+  assert.deepEqual(receipts[0].result,{status});assert.equal(f.posts.filter(p=>p.operation==='poll').length,1);
+  assert.equal((await f.client.one()).status,'idle');assert.equal(f.posts.filter(p=>p.operation==='offer').length,1);
+});
+
+test('a malformed or rejected Resume ACK never authorizes continuation',async t=>{
+  let completions=0;
+  const f=fixture(t,{complete:input=>++completions===1?{status:'accepted',commandId:randomUUID()}:
+    {status:'command_unavailable',commandId:input.commandId}});await f.offer();f.pending.push({status:'command',command:f.command()});
+  assert.equal((await f.client.one()).status,'outcome_unknown');assert.equal(f.accepted,0);
+  assert.equal((await f.client.one()).status,'command_unavailable');assert.equal(f.accepted,0);assert.equal(f.humanCalls,1);
+  assert.equal((await f.client.one()).status,'idle');assert.equal(completions,2);
+});
+
+for(const kind of ['frame','click','resume','cancel'])
+test('lost '+kind+' observation or unknown outcome is never retransmitted',async t=>{
+  const frame={frameId:'c'.repeat(64),mimeType:'image/jpeg',data:Buffer.from([255,216,1,255,217]).toString('base64'),
+    width:800,height:600,capturedAt:1900000000000};
+  const result=['resume','cancel'].includes(kind)?{status:'outcome_unknown',reason:'phone_outcome_unknown'}:{status:'frame',frame};
+  const f=fixture(t,{human:async()=>result,complete:()=>{throw Error('lost private response');}});await f.offer();
+  f.pending.push({status:'command',command:f.command({action:kind==='click'?{kind,frameId:frame.frameId,x:1,y:1}:{kind}})});
   assert.equal((await f.client.one()).status,'outcome_unknown');assert.equal(f.humanCalls,1);assert.equal(f.accepted,0);
   assert.equal((await f.client.one()).status,'idle');assert.equal(f.posts.filter(p=>p.operation==='complete').length,1);
-  assert.equal(f.posts.filter(p=>p.operation==='offer').length,1);
+});
+
+for(const ending of ['expires','aborts','closes'])
+test('saved Resume confirmation is discarded when the original handoff '+ending,async t=>{
+  const stop=new AbortController(),f=fixture(t,{complete:()=>{throw Error('lost ACK');}}),offered=await f.offer({signal:stop.signal});
+  f.pending.push({status:'command',command:f.command()});assert.equal((await f.client.one()).status,'outcome_unknown');
+  if(ending==='expires')f.advance(60000);else if(ending==='aborts')stop.abort();else await offered.close();
+  assert.equal((await f.client.one()).status,'idle');assert.equal(f.accepted,0);assert.equal(f.humanCalls,1);
+  assert.equal(f.posts.filter(p=>p.operation==='complete').length,1);assert.equal(f.posts.filter(p=>p.operation==='offer').length,1);
+});
+
+test('an accepted receipt may be confirmed after its command deadline without rerunning the callback',async t=>{
+  let completions=0;
+  const f=fixture(t,{complete:input=>{if(++completions===1)throw Error('lost ACK');return {status:'accepted',commandId:input.commandId};}});
+  await f.offer();f.pending.push({status:'command',command:f.command()});assert.equal((await f.client.one()).status,'outcome_unknown');
+  f.advance(20001);assert.equal((await f.client.one()).status,'accepted');assert.equal(f.humanCalls,1);assert.equal(f.accepted,1);
+});
+
+test('Cancel completion settles before concurrent callback revocation and never repeats physical close',async t=>{
+  let offered,closing,completions=0,physicalCloses=0;
+  const f=fixture(t,{human:async()=>{physicalCloses++;closing=offered.close();return {status:'cancelled'};},
+    complete:input=>{if(++completions===1)throw Error('lost Cancel ACK');return {status:'accepted',commandId:input.commandId};}});
+  offered=await f.offer();f.pending.push({status:'command',command:f.command({action:{kind:'cancel'}})});
+  assert.equal((await f.client.one()).status,'outcome_unknown');await closing;
+  assert.equal(physicalCloses,1);assert.equal(f.humanCalls,1);
+  assert.deepEqual(f.posts.map(p=>p.operation),['offer','poll','complete','complete','close']);
+  assert.deepEqual(f.posts[2],f.posts[3]);assert.equal((await f.client.one()).status,'idle');
 });
 
 test('lost offer response does not re-offer or retain a local command target',async t=>{

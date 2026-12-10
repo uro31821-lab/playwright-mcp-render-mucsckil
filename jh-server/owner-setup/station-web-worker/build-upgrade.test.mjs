@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
+import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_SEARCH_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256,
+  UPGRADE_PHONE_COMMIT,UPGRADE_PHONE_RUNTIME_ID} from './build-upgrade.mjs';
 import {UPGRADE_REQUIRED_FILES,readUpgradeBundle} from './upgrade-station.mjs';
 
 const repository=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
@@ -15,14 +16,14 @@ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const git=(args,cwd=repository)=>execFileSync('git',args,{cwd,stdio:['ignore','pipe','pipe']});
 const rootFor=t=>{const root=mkdtempSync(join(tmpdir(),'jh-upgrade-build-'));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
 
-test('upgrade builder packages exact candidate Git bytes and all three pinned baselines without a new runtime',async t=>{
+test('upgrade builder packages exact candidate Git bytes and all four pinned baselines without a new runtime',async t=>{
   const root=rootFor(t),output=join(root,'delivery'),sourceCommit=git(['rev-parse','HEAD']).toString().trim();
   const result=await buildUpgradeBundle({output,expectedCommit:sourceCommit});
   const descriptor=readUpgradeBundle(output),source=JSON.parse(readFileSync(join(output,'BUILD-SOURCES.json')));
   assert.equal(result.sourceCommit,sourceCommit);assert.equal(result.candidateId,descriptor.candidateId);
   assert.equal(result.manifestSha256,descriptor.digest);assert.equal(result.runtimeIncluded,false);
   assert.equal(result.serverVerification,'NOT_RUN');assert.equal(result.pcExecution,'NOT_RUN');
-  assert.deepEqual(result.previousFileCounts,[9,9,16]);
+  assert.deepEqual(result.previousFileCounts,[9,9,16,22]);
   assert.deepEqual(readdirSync(output).sort(),['BUILD-SOURCES.json','data','install.mjs','managed-runtime.mjs',
     'repair-search.mjs','upgrade-manifest.json','upgrade-station.mjs','사용안내.txt','실행.cmd'].sort());
   const launcher=readFileSync(join(output,'실행.cmd'));
@@ -65,6 +66,17 @@ test('upgrade builder packages exact candidate Git bytes and all three pinned ba
   assert.equal(hash(Buffer.from(JSON.stringify(deliveredManifest,null,2)+'\n')),UPGRADE_RECEIVER_MANIFEST_SHA256);
   assert.notEqual(descriptor.candidateId,UPGRADE_RECEIVER_MANIFEST_SHA256.slice(0,16),
     'the next bundle has a distinct manifest identity even when its payload bytes are unchanged');
+  const phone=descriptor.manifest.previous[3].files;
+  assert.equal(phone.length,22,'the installed phone-ready receiver is an exact additional predecessor');
+  assert.equal(source.approvedBaseline.phoneCommit,UPGRADE_PHONE_COMMIT);
+  assert.equal(source.approvedBaseline.phoneRuntimeId,UPGRADE_PHONE_RUNTIME_ID);
+  assert.deepEqual(source.approvedBaseline.phoneFiles.map(({path,sha256})=>({path,sha256})),phone);
+  for(const {path,blob,sha256} of source.approvedBaseline.phoneFiles) {
+    const revision=UPGRADE_PHONE_COMMIT+':'+prefix+path;
+    assert.equal(git(['rev-parse',revision]).toString().trim(),blob,path+' phone Git blob');
+    assert.equal(hash(git(['show',revision])),sha256,path+' phone Git bytes');
+  }
+  assert.notEqual(descriptor.candidateId,UPGRADE_PHONE_RUNTIME_ID,'the phone repair is a new exact delivery');
   writeFileSync(join(output,'data','station-web-worker','worker.mjs'),'tampered candidate');
   assert.throws(()=>readUpgradeBundle(output),/UPGRADE_PAYLOAD_HASH_MISMATCH/);
 });

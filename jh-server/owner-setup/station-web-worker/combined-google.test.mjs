@@ -42,7 +42,7 @@ test('merged public worker returns an unchallenged approved Google query without
       links:[{title:'Filtered',url:'https://example.com/result'},{title:'Example',url:'https://www.naver.com/result'}],challenge:false};}};
   const context={on(){},routeWebSocket:async()=>{},route:async()=>{},addInitScript:async()=>{},newPage:async()=>page,close:async()=>{contextClosed=true;}};
   t.mock.method(loadPlaywright(f.settings),'launch',async options=>{
-    assert.equal(options.channel,'chrome');assert.equal(options.headless,false);assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(options.channel,f.settings.browserChannel);assert.equal(options.headless,false);assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/);
     return {newContext:async()=>context,close:async()=>{browserClosed=true;}};
   });
   t.mock.method(globalThis,'fetch',async(url,options)=>{

@@ -256,7 +256,9 @@ export function createPublicGoogleSession({page,task,job,expiresAt,trackerKey,ob
     if (!command) return unavailable('phone_input_rejected');
     try {valid(command);} catch (error) {return unavailable(safePhoneReason(error));}
     if (executing) return unavailable('phone_busy');
-    if (decision) return unavailable('phone_not_in_user_control');
+    // A missing Resume ACK must not trap the owner in an unconfirmed state.
+    // Cancel may supersede that pending decision; a late ACK cannot undo it.
+    if (decision && !(decision === 'resume_pending' && command.action.kind === 'cancel')) return unavailable('phone_not_in_user_control');
     if (uncertain && !['frame','cancel'].includes(command.action.kind)) return unavailable('phone_outcome_unknown');
     if (used.has(command.commandId)) return unavailable('phone_action_already_used');
     if (used.size >= 256) return unavailable('phone_unavailable');

@@ -10,7 +10,8 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {assertTaskMatches,readTaskXml,readWindowsIdentity,runNative,taskXml} from './install.mjs';
 import {readRepairTaskState} from './repair-search.mjs';
 import {assertUpgradeTask,readUpgradeBundle,UPGRADE_REQUIRED_FILES} from './upgrade-station.mjs';
-import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256} from './build-upgrade.mjs';
+import {buildUpgradeBundle,UPGRADE_BASE_COMMIT,UPGRADE_RECEIVER_COMMIT,UPGRADE_RECEIVER_MANIFEST_SHA256,
+  UPGRADE_PHONE_COMMIT,UPGRADE_PHONE_RUNTIME_ID} from './build-upgrade.mjs';
 
 // Match the already exercised bundled-installer fixture's explicit copy across
 // the runner's D: build/C: temp volumes, retaining Korean paths and exact bytes.
@@ -61,6 +62,7 @@ function runUpdateEntry(entry,environment) {
 for(const previous of [
   {name:'original nine-file receiver',revision:UPGRADE_BASE_COMMIT,index:0,count:9,runtimeId:'a'.repeat(16)},
   {name:'released sixteen-file receiver',revision:UPGRADE_RECEIVER_COMMIT,index:2,count:16,runtimeId:UPGRADE_RECEIVER_MANIFEST_SHA256.slice(0,16)},
+  {name:'released phone-ready twenty-two-file receiver',revision:UPGRADE_PHONE_COMMIT,index:3,count:22,runtimeId:UPGRADE_PHONE_RUNTIME_ID},
 ]) {
 test('built release CMD upgrades the '+previous.name+' and starts exact payload before synthetic credential rejection',
   {skip:process.platform!=='win32',timeout:60000},async t=>{

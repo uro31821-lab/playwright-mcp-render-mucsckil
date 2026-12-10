@@ -115,6 +115,25 @@ test('owner cancel revokes local input and cannot be followed by Resume',async t
   assert.deepEqual(f.calls,[{kind:'cancel'}]);
 });
 
+test('owner Cancel supersedes an unacknowledged Resume and a late ACK cannot revive it',async t => {
+  const f=fixture(t);f.results();const resume=f.command({kind:'resume'});
+  const result=await f.session.human(resume);assert.equal(result.status,'resumed');assert.equal(f.session.decision,'resume_pending');
+  assert.equal((await f.session.human(resume)).reason,'phone_not_in_user_control');
+  const cancel=f.command({kind:'cancel'});assert.equal((await f.session.human(cancel)).status,'cancelled');
+  f.session.accepted(result);assert.equal(f.session.decision,'cancelled');
+  assert.equal((await f.session.human(cancel)).reason,'phone_not_in_user_control');
+  assert.equal((await f.session.human(f.command({kind:'cancel'}))).reason,'phone_not_in_user_control');
+  assert.deepEqual(f.calls,[{kind:'cancel'}]);assert.equal(f.markers.size,0);assert.equal(f.session.manualInput,false);
+});
+
+test('a saved Resume ACK cannot extend an expired or closed Google session',async t => {
+  for(const end of ['expired','closed']) {
+    const f=fixture(t);f.results();const result=await f.session.human(f.command({kind:'resume'}));
+    if(end==='expired')f.advance(60000);else f.session.close();
+    f.session.accepted(result);assert.equal(f.session.decision,'resume_pending');assert.equal(f.calls.length,0);
+  }
+});
+
 test('post-input observation failure latches uncertainty and never replays the effect',async t => {
   const f=fixture(t),frame=await f.frame();f.action(() => {throw Error('fixture-disconnect');});
   const result=await f.session.human(f.command({kind:'click',frameId:frame.frameId,x:1,y:1}));
