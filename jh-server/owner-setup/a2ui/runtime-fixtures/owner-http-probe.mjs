@@ -18,7 +18,7 @@ import {TOOL_NAME as DEVICE_TOOL_NAME, RESOLVE_TOOL_NAME as DEVICE_RESOLVE_TOOL_
 import {checkDeviceCatalog, checkDeviceOwner} from './device-http-checks.mjs';
 import {TOOL_NAME as HANDOFF_TOOL_NAME, RESOLVE_TOOL_NAME as HANDOFF_RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {checkHandoffCatalog, checkHandoffOwner} from './handoff-http-checks.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkPilotSurface} from './presentation-http-checks.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
@@ -226,7 +226,7 @@ try {
       assert.equal(result.structuredContent.writesState, false);
       assert.equal(result.structuredContent.dispatchesTools, false);
       assert.equal(result.structuredContent.model.selectedPeriod, request.selectedPeriod);
-      assert.equal(result.structuredContent.a2ui.length, 1);
+      checkPilotSurface(result.structuredContent);
       assert.match(result.content[0].text, /기간 선택:/);
       assert.match(result.content[0].text, /추정/);
       assert.match(result.structuredContent.contextBinding, /^[a-f0-9]{64}$/);
@@ -243,7 +243,7 @@ try {
       assert.equal(calendar.structuredContent.model.selectedPeriod, request.selectedPeriod);
       assert.ok(calendar.structuredContent.model.taskId);
       assert.ok(calendar.structuredContent.model.sourceRevision);
-      assert.equal(calendar.structuredContent.a2ui.length, 1);
+      checkPilotSurface(calendar.structuredContent);
       assert.equal(calendar.structuredContent.readOnly, true);
       assert.equal(calendar.structuredContent.writesState, false);
       assert.equal(calendar.structuredContent.dispatchesTools, false);
