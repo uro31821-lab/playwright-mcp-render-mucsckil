@@ -85,6 +85,15 @@ export function createOpsRequestSchema(z) {
     .describe('Original read-only manager.view reply plus its source reference and independent record/read/result-check timestamps. Preserve cards and notices. No raw ledger, events, approvals or execution instructions.');
 }
 
+/** Optional earlier read-only request and the exact earlier result binding. */
+export function createOpsPreviousSchema(z) {
+  return z.object({request:createOpsRequestSchema(z),
+    taskId:z.string().regex(/^ops-[a-f0-9]{64}$/),
+    sourceRevision:z.string().regex(/^[a-f0-9]{64}$/),
+    contextBinding:z.string().regex(/^[a-f0-9]{64}$/)}).strict()
+    .describe('같은 대화에서 이전에 읽은 원장 요청과 당시 결과의 결속. 현재 조회로 이전 결속을 새로 만들지 않습니다.');
+}
+
 export function createOpsModelSchema(z) {
   const c = contracts(z);
   return z.object({schema: z.literal(OPS_MODEL_SCHEMA), taskId: c.text(100),
