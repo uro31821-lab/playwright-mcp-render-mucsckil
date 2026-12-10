@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {buildOpsModel} from './model.mjs';
 import {createOpsRequestSchema, createOpsModelSchema} from './request-schema.mjs';
 import {opsFixture} from './fixtures.mjs';
-import {opsText, formatOpsTime} from './presentation.mjs';
+import {opsText, formatOpsTime, opsContinuationLines} from './presentation.mjs';
 
 const bindingKey = 'a'.repeat(64);
 const build = request => buildOpsModel(request, {bindingKey});
@@ -155,4 +155,87 @@ test('assignment review remains an inert original record and non-JSON input is r
   assert.throws(() => buildOpsModel(opsFixture(), {bindingKey: 'unverified'}), {code: 'A2UI_OPS_AUTHENTICATED_BINDING_REQUIRED'});
   const exceeded = opsFixture(); exceeded.view.tasks = Array.from({length: 31}, () => structuredClone(exceeded.view.tasks[0]));
   rejects(exceeded, 'REQUEST_INVALID');
+});
+
+function currentRevisionRequest() {
+  const request=opsFixture();
+  request.source.latestStoreRevision=request.source.storeRevision;
+  request.source.latestObservedAt=request.source.observedAt;
+  return request;
+}
+function setRecordedActive(request,id) {
+  request.view.activeTaskId=id;
+  for(const row of request.view.tasks) {
+    row.activeHere=row.id===id;
+    if(!row.activeHere) {
+      row.card.nextStepUsable=false;
+      if(row.card.menuRef)row.card.menuRef.usableHere=false;
+    } else {
+      row.threadId=request.view.scope.threadId;
+      row.sameThread=true;
+      row.card.binding.threadId=row.threadId;
+      if(row.card.menuRef)row.card.menuRef.threadId=row.threadId;
+      for(const effect of row.pendingEffects)effect.threadId=row.threadId;
+    }
+  }
+  request.selectedTaskId=id??request.view.tasks[0]?.id;
+  return request;
+}
+test('현재 업무와 별도로 선택한 상세를 혼동하지 않는다',()=>{
+  const request=currentRevisionRequest();
+  request.selectedTaskId='synthetic-waiting';
+  const before=structuredClone(request),model=build(request);
+  const lines=opsContinuationLines(model).join('\n');
+  assert.match(lines,/원장상 현재 대화 업무: 가상 작업 A/);
+  assert.match(lines,/현재 상세 선택은 위 업무와 다릅니다/);
+  assert.match(lines,/원장에 기록된 다음 단계: 원문 조건 확인/);
+  assert.doesNotMatch(lines,/원장상 현재 대화 업무: 가상 작업 B/);
+  assert.match(opsText(model),/선택 상세: 가상 작업 B/);
+  assert.deepEqual(request,before);
+  assert.equal(model.authorizesExecution,false);
+});
+test('최신 원장 여부 미확인 또는 이전 버전은 현재 업무로 확정하지 않는다',()=>{
+  for(const latest of [null,44]){
+    const request=opsFixture();
+    if(latest!==null){request.source.latestStoreRevision=latest;request.source.latestObservedAt=request.source.observedAt;}
+    const lines=opsContinuationLines(build(request)).join('\n');
+    assert.match(lines,/이전 또는 미확인 원장에 기록된 업무: 가상 작업 A/);
+    assert.match(lines,/최신 원장과 같은 업무인지 다시 확인/);
+    assert.doesNotMatch(lines,/원장상 현재 대화 업무:|원장에 기록된 다음 단계:/);
+  }
+});
+test('현재 업무가 없거나 생략된 경우 첫 항목으로 대체하지 않는다',()=>{
+  const request=setRecordedActive(currentRevisionRequest(),null);
+  request.view.totalTasks++;
+  request.view.omittedTasks++;
+  request.selectedTaskId='synthetic-waiting';
+  const lines=opsContinuationLines(build(request)).join('\n');
+  assert.match(lines,/현재 대화에 연결된 업무가 표시 목록에서 확인되지 않음/);
+  assert.match(lines,/표시되지 않은 업무 1건/);
+  assert.match(lines,/이어갈 업무를 명시적으로 선택/);
+  assert.doesNotMatch(lines,/원장상 현재 대화 업무:|원장에 기록된 다음 단계:/);
+});
+test('미확정 결과와 취소 후 결과 확인은 재개보다 우선한다',()=>{
+  for(const id of ['synthetic-checking','synthetic-canceled']){
+    const request=setRecordedActive(currentRevisionRequest(),id);
+    const model=build(request),before=structuredClone(model);
+    const lines=opsContinuationLines(model).join('\n');
+    assert.match(lines,/기존 요청의 원 결과부터 확인 · 중복 실행 금지/);
+    assert.doesNotMatch(lines,/원장에 기록된 다음 단계:/);
+    assert.deepEqual(model,before);
+    assert.equal(model.dispatchesTools,false);
+    assert.equal(model.authorizesExecution,false);
+  }
+  const stale=setRecordedActive(currentRevisionRequest(),'synthetic-checking');
+  stale.source.latestStoreRevision++;
+  assert.match(opsContinuationLines(build(stale)).join('\n'),/원 결과 확인 전 재전송하지 않습니다/);
+});
+test('조건 변경과 종료 업무는 새 실행으로 연결하지 않는다',()=>{
+  const review=build(setRecordedActive(currentRevisionRequest(),'synthetic-paused'));
+  const closed=build(setRecordedActive(currentRevisionRequest(),'synthetic-completed'));
+  const waiting=build(setRecordedActive(currentRevisionRequest(),'synthetic-waiting'));
+  assert.match(opsContinuationLines(review).join('\n'),/변경된 조건과 이전 근거를 다시 검토/);
+  assert.match(opsContinuationLines(closed).join('\n'),/완료·취소 기록은 자동 재개하지 않습니다/);
+  assert.match(opsContinuationLines(waiting).join('\n'),/사용자 요청 또는 응답 확인 · 자동 재개 없음/);
+  for(const model of [review,closed,waiting])assert.doesNotMatch(opsContinuationLines(model).join('\n'),/원장에 기록된 다음 단계:/);
 });

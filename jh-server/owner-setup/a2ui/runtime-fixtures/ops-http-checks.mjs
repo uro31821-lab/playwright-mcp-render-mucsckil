@@ -77,6 +77,18 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.equal(JSON.stringify(request), before);
   for (const secret of [token, ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']])
     assert.equal(JSON.stringify(result).includes(secret), false, 'Private transport identity must not reach the widget');
+  const current=structuredClone(request);
+  current.source.latestStoreRevision=current.source.storeRevision;
+  current.source.latestObservedAt=current.source.observedAt;
+  current.selectedTaskId='synthetic-waiting';
+  const continued=await owner.callTool({name:TOOL_NAME,arguments:{request:current},_meta:syntheticMetadata});
+  assert.notEqual(continued.isError,true,JSON.stringify(continued));
+  assert.match(result.content[0].text,/최신 원장과 같은 업무인지 다시 확인/);
+  assert.match(continued.content[0].text,/원장상 현재 대화 업무: 가상 작업 A/);
+  assert.match(continued.content[0].text,/현재 상세 선택은 위 업무와 다릅니다/);
+  assert.equal(continued.structuredContent.model.selectedTaskId,'synthetic-waiting');
+  assert.equal(continued.structuredContent.authorizesExecution,false);
+  assert.equal(continued.structuredContent.dispatchesTools,false);
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);

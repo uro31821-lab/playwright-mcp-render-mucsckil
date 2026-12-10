@@ -13,6 +13,53 @@ export function formatOpsTime(value) {
     get('hour') + ':' + get('minute') + ':' + get('second') + ' (한국 시각)';
 }
 
+/** Current-conversation continuity comes only from the supplied manager view.
+ * A selected detail or the most recently updated row is not the active task.
+ * This function never resumes, activates, approves or dispatches a task. */
+export function opsContinuationLines(model) {
+  const active = model.tasks.filter(row => row.sameThread && row.activeHere);
+  const lines = ['','이어서 볼 업무'];
+  if (active.length !== 1) {
+    lines.push(active.length > 1
+      ? '현재 대화에 연결된 업무 기록이 충돌함 · 원장 재확인 필요'
+      : '현재 대화에 연결된 업무가 표시 목록에서 확인되지 않음');
+    if (model.summary.omittedTasks > 0)
+      lines.push('표시되지 않은 업무 '+model.summary.omittedTasks+'건 · 전체 원장 확인 필요');
+    lines.push('다음 확인: 현재 원장을 확인하고 이어갈 업무를 명시적으로 선택해 주세요. 다른 업무를 자동으로 이어가지 않습니다.');
+    return lines;
+  }
+  const row = active[0], card = row.card;
+  const matched = model.source.freshness === 'revision_matched';
+  lines.push((matched ? '원장상 현재 대화 업무: ' : '이전 또는 미확인 원장에 기록된 업무: ')+card.title,
+    '담당: '+card.owner+' · '+card.statusLabel,
+    '마지막 작업 기록: '+formatOpsTime(row.updatedAt));
+  if (model.selectedTaskId !== null && model.selectedTaskId !== row.id)
+    lines.push('현재 상세 선택은 위 업무와 다릅니다. 상세 보기만 변경되며 원장상 담당 업무는 변경되지 않습니다.');
+  if (!matched) {
+    lines.push('다음 확인: 최신 원장과 같은 업무인지 다시 확인해 주세요.');
+    if (row.requiresResultInspection || row.receiptRecoveryOnly || row.nextAction === 'inspect_result')
+      lines.push('이전 기록에도 미확정 결과가 있습니다. 원 결과 확인 전 재전송하지 않습니다.');
+    return lines;
+  }
+  if (row.requiresResultInspection || row.receiptRecoveryOnly || row.nextAction === 'inspect_result')
+    lines.push('다음 확인: 기존 요청의 원 결과부터 확인 · 중복 실행 금지');
+  else if (['completed','canceled'].includes(row.status))
+    lines.push('다음 확인: 완료·취소 기록은 자동 재개하지 않습니다.');
+  else if (row.requiresReview)
+    lines.push('다음 확인: 변경된 조건과 이전 근거를 다시 검토');
+  else if (row.lead.availability !== 'available' || row.nextAction === 'check_lead_availability')
+    lines.push('다음 확인: 담당 비서의 사용 가능 여부 확인');
+  else if (row.status === 'paused' || row.requiresUserRequest || row.nextAction === 'explicit_resume' ||
+           row.nextAction === 'activate_selected_task' || row.status === 'awaiting_user')
+    lines.push('다음 확인: 사용자 요청 또는 응답 확인 · 자동 재개 없음');
+  else if (card.nextStepUsable && row.nextAction === 'host_review')
+    lines.push('원장에 기록된 다음 단계: '+card.nextStep,
+      '다음 확인: 현재 조건과 근거를 검토한 뒤 기존 절차에서 이어가기');
+  else lines.push('다음 확인: 기존 업무 기록과 다음 행동 확인 · 자동 실행 없음');
+  lines.push('원장 버전 대조는 외부 실행 결과 확인이나 승인과 별개입니다.');
+  return lines;
+}
+
 export function opsText(model, {includeSources = true} = {}) {
   const source = model.source, summary = model.summary;
   const lines = ['🏴‍☠️ 비서관리비서: 작업 진행표', source.freshnessLabel,
@@ -23,6 +70,7 @@ export function opsText(model, {includeSources = true} = {}) {
   if (source.latestObservedAt !== null)
     lines.push('원장 버전 대조 시각: ' + formatOpsTime(source.latestObservedAt));
   lines.push('표시된 작업 상태: ' + summary.counts.map(row => row.label + ' ' + row.count + '건').join(' · '));
+  lines.push(...opsContinuationLines(model));
   if (!model.tasks.length) lines.push('기록된 작업 없음');
   else {
     lines.push('', '작업 목록');
