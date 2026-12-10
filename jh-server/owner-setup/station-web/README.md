@@ -234,6 +234,28 @@ non-sensitive session fence, continuation IDs and existing normalized checkout
 receipts. Regular reviewed controls continue to use the existing checkout
 contract; passwords, OTPs and payment details belong only in the private screen.
 
+#### Optional services and private review
+
+The black SKU can show two separate opt-outs with identical source text.
+Only a reviewed radio with the expected ID on the exact product URL gets
+its service name in the phone view. The owner must choose each opt-out
+individually. The phone offers no enrollment in either service. Each receipt
+must remove only the option just selected. A fresh explicit prepare tap
+continues the same plan after confirmation. The server keeps completed steps
+and rejects changed labels, extra choices and early review requests.
+
+For these draft entries, a final request requires a current private phone tap
+on the verified final control, bound to the unchanged handoff review. A PC
+gesture, stale view or later change to the amount cannot authorize a request.
+At most one final attempt is forwarded per draft session, even if its result
+is uncertain. A manual authentication step can still continue. Only merchant
+evidence can confirm the outcome.
+
+Run the offline developer check with `node station-checkout/draft-profile-audit.mjs
+--profiles station-web-worker/checkout-profiles.json --url '<exact product URL>'`
+from owner-setup. It reports static readiness only. An empty catalog blocks
+execution, as do ambiguous routes and unconfirmed owner choices.
+
 ### Rollout and current limits
 
 Server support and an updated receiver are both required. Inspect

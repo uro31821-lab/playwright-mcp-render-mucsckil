@@ -3,7 +3,7 @@ import {assertConfig} from '../deployment/owner-config.mjs';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 import {parseOwnerJson} from '../owner-enrollment/owner-enrollment-http.mjs';
 import {normalizeCheckoutResult, normalizeCheckoutTask} from '../station-checkout/contract.mjs';
-import {checkoutDraftForUrl, matchesCheckoutDraft} from '../station-checkout/selection.mjs';
+import {checkoutDraftForUrl, matchesCheckoutDraft, checkoutDraftOptions} from '../station-checkout/selection.mjs';
 import {PHONE_PATH, PHONE_TTL_MS, phoneId, phoneEventId, phoneReasons,
   normalizePhoneAction, normalizePhoneFrame} from './phone-contract.mjs';
 import {PUBLIC_PHONE_PATH} from './public-phone-contract.mjs';
@@ -23,7 +23,8 @@ const escape = value => String(value).replace(/[&<>"']/gu, c => ({'&':'&amp;','<
 const reasons = new Set(phoneReasons);
 const viewStates = new Set(['ready','working','needs_user','user_control','returned','closed','outcome_unknown','expired','worker_unavailable','unavailable']);
 const jobStates = new Set(['queued','claimed','completed','needs_user','outcome_unknown','failed','expired','closed','result_expired']);
-const preparationStates = new Set(['active','needs_user','selection_mismatch','review_changed','no_safe_step','stopped','manual_payment']);
+const preparationStates = new Set(['active','needs_user','selection_mismatch','review_changed','no_safe_step','stopped','manual_payment',
+  'owner_options','checking_options','options_confirmed','options_blocked']);
 const actStates = new Set(['queued','accepted','request_conflict','invalid_request','busy','unavailable']);
 const unavailable = () => ({status:'unavailable', reason:'phone_unavailable'});
 const revision = value => Number.isSafeInteger(value) && value >= 1;
@@ -75,7 +76,21 @@ function publicView(raw, id, expiresAt) {
   }
   const snapshot = value.job?.result;
   if (value.canPrepare && (value.status !== 'ready' || value.pending || value.job?.status !== 'completed' ||
-      snapshot?.state !== 'ready' || snapshot.merchantId !== raw.draft.merchantId || value.preparation)) return unavailable();
+      snapshot?.state !== 'ready' || snapshot.merchantId !== raw.draft.merchantId ||
+      (value.preparation && value.preparation !== 'options_confirmed'))) return unavailable();
+  if (['checking_options','options_blocked'].includes(value.preparation)) {
+    // A pending or contradictory receipt must never expose a stale control,
+    // private frame or payment button from the last observed page.
+    if (snapshot) snapshot.controls = [];
+    return value;
+  }
+  if (['owner_options','options_confirmed'].includes(value.preparation)) {
+    const choosing = value.preparation === 'owner_options';
+    if (value.status !== 'ready' || value.pending || value.job?.status !== 'completed' ||
+        raw.draft.modelCode !== 'SM-R640NZKAKOO' || choosing === value.canPrepare) return unavailable();
+    const options = checkoutDraftOptions(raw.draft,snapshot);
+    if (!options || options.length !== snapshot.controls.length || (options.length > 0) !== choosing) return unavailable();
+  }
   const payment = value.draft && ['ready_for_payment','user_control'].includes(snapshot?.state);
   const matches = payment && snapshot.merchantId === raw.draft.merchantId && matchesCheckoutDraft(raw.draft,snapshot.summary);
   if (payment && !matches) value.preparation = 'selection_mismatch';
@@ -176,7 +191,7 @@ function phoneApp(id, csrf) {
   let state = null, busy = false, reading = false, timer = null, dead = false, pointer = null, renderKey = '';
   let session = null, revision = 0, epoch = 0, expiryTimer, frameTimer, review = null, sentReview = 0, sentPrepare = 0;
   const usedFrames = new Set();
-  let boundDraft = null, previewedRevision = 0;
+  let boundDraft = null, previewedRevision = 0, sentOption = 0;
   const messages = {
     ready:'작업 내용을 확인하고 원하는 항목을 선택해 주세요.', working:'JH Station이 작업을 진행하고 있습니다.', needs_user:'주인님 확인이 필요한 단계입니다.',
     user_control:'주인님이 직접 진행하는 단계입니다.', closed:'작업 창이 닫혔습니다.',
@@ -188,6 +203,10 @@ function phoneApp(id, csrf) {
   };
   const preparationHelp = {
     active:'선택하신 상품의 주문서를 준비하고 있습니다. 잠시 기다려 주세요.',
+    owner_options:'신청하지 않을 항목을 하나씩 눌러 주세요. JH는 자동으로 선택하지 않습니다. 부가서비스 신청은 이 화면에서 지원하지 않습니다.',
+    checking_options:'선택한 항목을 확인하고 있습니다. 잠시 기다려 주세요.',
+    options_confirmed:'선택한 내용을 확인했습니다. 같은 주문서를 계속 준비할 수 있습니다.',
+    options_blocked:'부가서비스 선택 결과를 확인할 수 없어 주문서 준비를 멈췄습니다.',
     needs_user:'휴대폰에서 로그인이나 본인인증을 마친 뒤 “인증 후 계속”을 누르세요.',
     selection_mismatch:'선택한 상품과 주문 내역이 일치하는지 확인할 수 없어 결제 화면을 열지 않았습니다.',
     review_changed:'주문 내역이 변경되었습니다. 다시 확인한 뒤 결제 화면을 열어 주세요.',
@@ -205,11 +224,15 @@ function phoneApp(id, csrf) {
     if (dead || busy || !result?.revision || !(Date.now() < state.expiresAt) ||
         ['returned','closed','expired','unavailable','worker_unavailable'].includes(state.status)) return false;
     if (kind === 'cancel') return result.state !== 'closed';
-    if (state?.status === 'working' || state?.pending || ['queued','claimed'].includes(state?.job?.status)) return false;
+    if (state?.status === 'working' || state?.pending || ['queued','claimed'].includes(state?.job?.status) ||
+        ['checking_options','options_blocked'].includes(state.preparation)) return false;
     if (state.status === 'outcome_unknown') return kind === 'frame' && !!mode(result);
     if (!['completed','needs_user'].includes(state.job.status)) return false;
     if (state.draft && result.state === 'ready' && state.preparation === 'active') return false;
     if (kind === 'prepare') return state.canPrepare === true && sentPrepare !== result.revision;
+    if (state.preparation === 'owner_options')
+      return kind === 'control' && state.status === 'ready' && result.state === 'ready' && sentOption !== result.revision;
+    if (state.canPrepare && !result.controls.length) return false;
     if (state.draft && mode(result) === 'payment' && state.preparation !== 'manual_payment') return false;
     if (kind === 'resume') return result.state === 'ready' || ['authentication','challenge'].includes(mode(result));
     if (kind === 'handoff') return result.state === 'ready_for_payment' && state.status === 'ready' &&
@@ -309,13 +332,15 @@ function phoneApp(id, csrf) {
     }
     state = data;
     status.textContent = messages[data.status] || messages.unavailable;
-    const result = snapshot(), currentMode = mode(result);
+    const optionHold = ['checking_options','options_blocked'].includes(data.preparation);
+    const result = snapshot(), currentMode = optionHold ? null : mode(result);
     const ready = data.status === 'ready' && data.job?.status === 'completed' && !data.pending && result?.state === 'ready_for_payment' &&
       (!data.draft || ['manual_payment','review_changed'].includes(data.preparation));
     const manual = data.status === 'user_control' && data.job?.status === 'completed' && currentMode === 'payment' &&
       (!data.draft || data.preparation === 'manual_payment');
     const ended = ['returned','closed'].includes(data.status);
     const preparing = data.preparation === 'active' && result?.state === 'ready';
+    const hideGeneric = preparing || optionHold || (data.canPrepare && !result?.controls.length);
     if (data.draft && !ended && ['ready','working','needs_user','user_control'].includes(data.status))
       status.textContent = preparationHelp[data.preparation] || (data.canPrepare ?
         '선택하신 상품입니다. 주문서를 준비한 뒤 휴대폰에서 금액을 확인해 주세요.' : status.textContent);
@@ -346,7 +371,7 @@ function phoneApp(id, csrf) {
           node('p','판매처 주문서에서 금액을 확인하기 전입니다.','foot'));
       }
       if (ready || manual) renderOrder(result.summary,manual);
-      if (result?.state === 'ready' && !ended && !preparing) {
+      if (result?.state === 'ready' && !ended && !hideGeneric) {
         for (const control of result.controls) {
           const box = node('div',undefined,'control');
           let input;
@@ -382,9 +407,10 @@ function phoneApp(id, csrf) {
         }
       }
     }
+    byId('prepare').textContent = data.preparation === 'options_confirmed' ? '주문서 준비 계속' : '선택한 상품 주문서 준비';
     byId('prepare').hidden = data.canPrepare !== true;
     byId('handoff').hidden = !ready;
-    byId('resume').hidden = ended || preparing || !(result?.state === 'ready' || ['authentication','challenge'].includes(currentMode));
+    byId('resume').hidden = ended || hideGeneric || data.preparation === 'owner_options' || !(result?.state === 'ready' || ['authentication','challenge'].includes(currentMode));
     byId('resume').textContent = result?.state === 'ready' ? '선택을 마치고 대화에서 계속' : '인증 후 계속';
     byId('cancel').hidden = ended || !result || result.state === 'closed';
     byId('manual-heading').textContent = currentMode === 'payment' ? '판매처 결제 화면 직접 조작' : '로그인·본인인증 직접 조작';
@@ -457,6 +483,7 @@ function phoneApp(id, csrf) {
     }
     if (action.kind === 'handoff') sentReview = result.revision;
     if (action.kind === 'prepare') sentPrepare = result.revision;
+    if (action.kind === 'control' && state.preparation === 'owner_options') sentOption = result.revision;
     epoch++; busy = true; notice.textContent = '요청을 전달하고 있습니다.'; lockButtons();
     // One event keeps one UUID and identical bytes on its bounded transport
     // retry. Typed contents are cleared from the input before this request.

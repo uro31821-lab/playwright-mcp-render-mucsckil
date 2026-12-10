@@ -297,11 +297,12 @@ function offlineDraftProfile() {
   return p;
 }
 
-function fixture({authenticationResponse = {}, requireAuthentication = false, paymentAuthentication = false, draft = false} = {}) {
+function fixture({authenticationResponse = {}, requireAuthentication = false, paymentAuthentication = false, draft = false,
+  draftExtras = '', losePaymentReply = false} = {}) {
   const state = {seen: [], prepared: [], payments: 0, authenticated: 0};
   const shell = (title, body) => '<!doctype html><meta charset="utf-8"><title>' + title + '</title><h1>' + title + '</h1>' + body;
   const html = path => {
-    if (draft && path === draftEntry) return shell('Offline synthetic product',
+    if (draft && path === draftEntry) return shell('Offline synthetic product', draftExtras +
       '<select id="color" aria-label="색상"><option value="SM-R640NZWAKOO">화이트</option><option value="' + draftSku + '">블랙</option></select>' +
       '<a id="order" href="' + origin + '/login">주문서 확인</a>');
     if (draft && path === '/review') return shell('Synthetic review',
@@ -342,6 +343,7 @@ function fixture({authenticationResponse = {}, requireAuthentication = false, pa
       if (options.path === '/prepare' && options.method === 'POST') {state.prepared.push(JSON.parse(body)); responseBody = '{}'; headers['content-type'] = 'application/json';}
       else if (options.path === '/pay' && options.method === 'POST') {
         state.payments++; responseBody = JSON.stringify({status: paymentAuthentication ? 'SYNTHETIC_AUTHENTICATION_REQUIRED' : 'SYNTHETIC_PAID'});
+        if (losePaymentReply) {req.emit('error', Error('synthetic_lost_payment_reply')); return;}
         headers['content-type'] = 'application/json';
       }
       else if (options.path === '/authenticate' && options.method === 'POST') {
@@ -394,6 +396,104 @@ async function phonePoint(locator) {
   const box = await locator.boundingBox(); assert.ok(box);
   return {x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2)};
 }
+
+test('offline draft separates identical opt-outs, waits for individual choices and never changes the other radio', live, async t => {
+  const p = offlineDraftProfile(), ids = ['option-mx-careplus-no', 'option-divide-payment-no'];
+  const names = ['삼성케어플러스 신청 안 함', '나눠서 결제 신청 안 함'];
+  p.pages[0].controls.push(...ids.map(id => control(id, 'click', '신청 안 함')));
+  const draftExtras = ids.map(id => '<label><input type="radio" id="' + id + '">신청 안 함</label>').join('');
+  const f = await liveBrowser(t, [p], {draft:true, draftExtras});
+  let s = await f.engine.execute(task(randomUUID(), 'open', {merchantId:p.id, url:p.startUrl, profileBinding:checkoutProfileBinding(p)}));
+  assert.equal(s.state, 'ready', JSON.stringify(s));
+  const page = f.contexts[0].pages()[0];
+  const checks = () => Promise.all(ids.map(id => page.locator('#' + id).isChecked()));
+  assert.deepEqual(await checks(), [false,false]);
+  assert.deepEqual(normalizeCheckoutResult(s).controls.slice(-2).map(c=>c.label), names);
+  s = await f.engine.execute(action(s, names[1]));
+  assert.equal(s.state, 'ready');
+  assert.deepEqual(await checks(), [false,true]);
+  assert.deepEqual(s.controls.filter(c=>names.includes(c.label)).map(c=>c.label), [names[0]]);
+  s = await f.engine.execute(action(s, names[0]));
+  assert.equal(s.state, 'ready');
+  assert.deepEqual(await checks(), [true,true]);
+  assert.equal(s.controls.some(c=>names.includes(c.label)), false);
+  assert.deepEqual(f.state.seen.map(row=>row.path), [draftEntry]);
+  assert.equal(f.state.payments, 0);
+});
+
+test('offline draft refuses a renamed or substituted opt-out instead of trusting its text', live, async t => {
+  const p = offlineDraftProfile();
+  p.pages[0].controls.push(control('unknown-service-no','click','신청 안 함'));
+  const f = await liveBrowser(t, [p], {draft:true, draftExtras:'<label><input type="radio" id="unknown-service-no">신청 안 함</label>'});
+  const s = await f.engine.execute(task(randomUUID(), 'open', {merchantId:p.id, url:p.startUrl, profileBinding:checkoutProfileBinding(p)}));
+  assert.equal(s.reason,'checkout_control_unavailable');
+  assert.deepEqual(s.controls, []);
+  assert.equal(f.state.payments, 0);
+});
+
+// Isolate the terminal state. All routes including the entry are handled in
+// memory with the draft fixture's offline DNS and proxy restrictions.
+async function offlineManualDraft(t, options = {}) {
+  const p = offlineDraftProfile(), sessionId = randomUUID();
+  const destination = origin + '/review';
+  p.pages[0].controls[1] = control('direct','navigate','주문서 확인',{destination});
+  const f = await liveBrowser(t, [p], {...options,draft:true,
+    draftExtras:'<a id="direct" href="' + destination + '">주문서 확인</a>'});
+  const initial = await f.engine.execute(task(sessionId,'open',{merchantId:p.id,url:p.startUrl,profileBinding:checkoutProfileBinding(p)}));
+  const review = await f.engine.execute(action(initial,'주문서 확인'));
+  assert.equal(review.state,'ready_for_payment');
+  const user = await f.engine.execute(task(sessionId,'handoff',{revision:review.revision,reason:'payment'}));
+  assert.equal(user.state,'user_control');
+  const command = phoneChannel(user,p), page = f.contexts[0].pages()[0];
+  const read = async () => {
+    const reply = await f.engine.human(command({kind:'frame'}));
+    assert.equal(reply.status,'frame',reply.reason);
+    return reply.frame;
+  };
+  const tap = async (frame, selector = '#pay') => f.engine.human(command({
+    kind:'click',frameId:frame.frameId,...await phonePoint(page.locator(selector))}));
+  return {...f,page,read,tap};
+}
+
+test('offline draft cannot authorize a changed order by refreshing the phone after payment handoff', live, async t => {
+  const f = await offlineManualDraft(t);
+  for (const [selector,value] of [['#amount','342,000원'],['#line0','모델명 SM-R640NZWAKOO'],['#line4','배송비 3,000원']]) {
+    const locator = f.page.locator(selector), old = await locator.innerText();
+    await locator.evaluate((node,v) => {node.textContent = v;},value);
+    const reply = await f.tap(await f.read());
+    assert.equal(reply.reason,'phone_stale_frame');
+    assert.equal(f.state.payments,0);
+    await locator.evaluate((node,v) => {node.textContent = v;},old);
+  }
+  assert.deepEqual(f.state.seen.map(row=>row.path),[draftEntry,'/review']);
+});
+
+test('offline draft never retries a final request after a lost payment reply, even with a new tap', live, async t => {
+  const f = await offlineManualDraft(t,{losePaymentReply:true});
+  const reply = await f.tap(await f.read());
+  assert.equal(reply.status,'outcome_unknown');
+  assert.equal(f.state.payments,1);
+  assert.equal((await f.tap(await f.read())).reason,'phone_action_already_used');
+  assert.equal(f.state.payments,1);
+});
+
+test('offline draft preserves phone authentication after a final request without a second grant on return', live, async t => {
+  const f = await offlineManualDraft(t,{paymentAuthentication:true,authenticationResponse:{location:'/review'}});
+  await f.page.locator('#pay').evaluate(node => {
+    const send = node.onclick;
+    node.onclick = async () => {await send(); location.href = '/login';};
+  });
+  const first = await f.tap(await f.read());
+  assert.equal(first.status,'frame',first.reason);
+  assert.equal(f.page.url(),origin+'/login');
+  assert.equal(f.state.payments,1);
+  const returned = await f.tap(first.frame,'button');
+  assert.equal(returned.status,'frame',returned.reason);
+  assert.equal(f.state.authenticated,1);
+  assert.equal(f.page.url(),origin+'/review');
+  assert.equal((await f.tap(returned.frame)).reason,'phone_action_already_used');
+  assert.deepEqual(f.state.seen.filter(row=>row.method==='POST').map(row=>row.path),['/pay','/authenticate']);
+});
 
 test('private phone commands cannot create sessions or launch an otherwise idle browser', async t => {
   const engine = createCheckoutBrowser({userDataRoot: directory(t), profiles: [profile()],
@@ -836,13 +936,21 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
   live, t => phoneRoundTrip(t, false));
 test('offline draft selects the SKU and reaches the same authenticated private viewport without submitting payment',
   live, t => phoneRoundTrip(t, true));
+test('offline draft accepts only one fresh phone tap on the final control, never a local click or key',
+  live, t => phoneRoundTrip(t, true, true));
 
-async function phoneRoundTrip(t, draft) {
+test('offline draft opt-outs continue through phone HTTP and private login to the same review without a payment',
+  live, t => phoneRoundTrip(t, true, false, true));
+
+async function phoneRoundTrip(t, draft, simulateFinalTap = false, optOuts = false) {
   let now = Date.now(); const clock = () => now;
   const p = draft ? offlineDraftProfile() : profile();
   if (!draft) p.pages.find(page => page.id === 'results').controls[0].destination = origin + '/login';
   const destination = draft ? '/review' : '/checkout';
-  const f = await liveBrowser(t, [p], {requireAuthentication:true, draft, authenticationResponse:{location:destination}}, {clock});
+  const ids = ['option-mx-careplus-no','option-divide-payment-no'];
+  if (optOuts) p.pages[0].controls.push(...ids.map(id=>control(id,'click','신청 안 함')));
+  const draftExtras = optOuts ? ids.map(id=>'<label><input type="radio" id="' + id + '">신청 안 함</label>').join('') : '';
+  const f = await liveBrowser(t, [p], {requireAuthentication:true, draft, draftExtras, authenticationResponse:{location:destination}}, {clock});
   const sessionId = randomUUID();
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jh-phone-round-trip-')));
   const clientId = 'synthetic-station-phone.apps.googleusercontent.com';
@@ -915,12 +1023,12 @@ async function phoneRoundTrip(t, draft) {
     assert.equal(response.status, 200); return response.json();
   };
   const inputIds = [];
-  async function send(action) {
+  async function send(action, expectedStatus='queued') {
     const view = await state(), requestId = randomUUID();
     const response = await fetch(base + '/station/phone/action', {method: 'POST', headers: {
       origin: config.serverOrigin, cookie, 'content-type': 'application/json'},
     body: JSON.stringify({id, csrf, requestId, revision: view.job.result.revision, action})});
-    const reply = await response.json(); assert.equal(response.status, 200); assert.equal(reply.status, 'queued', reply.reason);
+    const reply = await response.json(); assert.equal(response.status, 200); assert.equal(reply.status, expectedStatus, reply.reason);
     if (['text','click','key','scroll'].includes(action.kind)) inputIds.push(requestId);
     return reply;
   }
@@ -928,6 +1036,27 @@ async function phoneRoundTrip(t, draft) {
     const initial = await state();
     assert.equal(initial.draft.modelCode,draftSku);
     assert.equal(initial.canPrepare,true);
+    if (optOuts) {
+      assert.deepEqual(initial.job.result.controls,[]);
+      await send({kind:'prepare'},'accepted');
+      for (const [index,label] of ['삼성케어플러스 신청 안 함','나눠서 결제 신청 안 함'].entries()) {
+        const view=await state();
+        assert.equal(view.preparation,'owner_options');
+        assert.equal(view.job.result.controls.length,2-index);
+        const choice=view.job.result.controls.find(c=>c.label===label);
+        assert.ok(choice);
+        await send({kind:'control',action:'click',ref:choice.ref});
+        const selected=await completeNext();
+        assert.equal(selected.task.ref,choice.ref);
+        assert.equal((await state()).preparation,'checking_options');
+        assert.equal((await cycle()).status,'idle');
+        assert.equal(await f.contexts[0].pages()[0].locator('#'+ids[index]).isChecked(),true);
+      }
+      const confirmed=await state();
+      assert.equal(confirmed.preparation,'options_confirmed');
+      assert.equal(confirmed.canPrepare,true);
+      assert.equal(queue.claim(workerHash,worker).status,'idle');
+    }
     await send({kind:'prepare'});
     observed = await completeNext();
     assert.equal(observed.task.action,'select');
@@ -992,11 +1121,44 @@ async function phoneRoundTrip(t, draft) {
     assert.equal(manual.status,'user_control');
     assert.equal(manual.preparation,'manual_payment');
     assert.equal(manual.job.result.finalControl.automatable,false);
+    // Chromium generates trusted mouse events even under automation. A local
+    // click must not pass the final route, including before the first frame.
+    const pay = page.locator('#pay');
+    const rejectedLocalClick = async () => {
+      const before = f.state.payments;
+      const failed = page.waitForEvent('requestfailed', {predicate: req => req.url() === origin + '/pay', timeout:3000});
+      await Promise.all([failed, pay.click()]);
+      assert.equal(f.state.payments, before);
+    };
+    await rejectedLocalClick();
+    assert.equal(f.launched[0].options.headless,false);
     const viewport = await privateAction({kind:'frame'});
     assert.equal(viewport.mimeType,'image/jpeg');
     assert.ok(viewport.data.length>100);
     assert.equal(queue.claim(workerHash,worker).status,'idle');
     assert.deepEqual(f.state.seen.map(row => row.path),[draftEntry,'/login','/authenticate','/review']);
+    if (simulateFinalTap) {
+      await rejectedLocalClick();
+      const refreshed = await privateAction({kind:'frame'});
+      // A keyboard event on a focused final button may generate a browser-
+      // trusted click. Only the intended direct tap can arm checkout.
+      assert.equal(await pay.evaluate(node => document.activeElement === node),true);
+      const afterKey = await privateAction({kind:'key',key:'Enter',frameId:refreshed.frameId});
+      assert.equal(f.state.payments,0);
+      const point = await phonePoint(pay);
+      // A faulty checkout script could send two identical final requests
+      // within the one gesture. The second must never reach the mock server.
+      await pay.evaluate(node => {
+        const send = node.onclick;
+        node.onclick = () => Promise.allSettled([send(),send()]);
+      });
+      const duplicate = page.waitForEvent('requestfailed', {predicate:req => req.url() === origin + '/pay', timeout:5000});
+      const [direct] = await Promise.all([privateAction({kind:'click',frameId:afterKey.frameId,...point}),duplicate]);
+      assert.ok(direct.frameId !== afterKey.frameId);
+      assert.equal(f.state.payments,1);
+      await rejectedLocalClick();
+      assert.equal(f.state.payments,1);
+    }
   }
   const returned = await state();
   if (!draft) {
@@ -1012,7 +1174,7 @@ async function phoneRoundTrip(t, draft) {
     assert.ok(!ordinary.includes(secret), 'ordinary checkout receipts exclude private phone content');
   for (const commandId of inputIds) assert.deepEqual(JSON.parse(readFileSync(join(dirname(f.launched[0].path),
     'action-reservations', commandId + '.json'))), {version: 1, commandId});
-  assert.equal(f.state.payments, 0, 'neither the phone login nor workflow return submits a payment');
+  assert.equal(f.state.payments, simulateFinalTap ? 1 : 0, 'only the explicit synthetic phone tap submits a test payment');
 }
 
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {
