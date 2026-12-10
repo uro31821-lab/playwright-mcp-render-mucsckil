@@ -23,11 +23,11 @@ node jh-server/owner-setup/a2ui/browser-check/run.mjs --output artifacts/jh-a2ui
 No dependencies, production flags or credentials are added. The optional
 `PLAYWRIGHT_BROWSERS_PATH` is the ordinary Playwright browser-cache setting.
 
-The runner produces `receipt.json` and `screenshots/*.png`, exits nonzero on a
-failed or blocked case, and records screenshots even when a case fails. Upload
-the output directory with an `always()` artifact step so failures remain
-reviewable. A screenshot hash proves the saved file identity; visual review is
-a separate human/root-agent step.
+The runner produces `receipt.json` and exits nonzero on a failed or blocked
+case. Successful runs do not capture screenshots. A failed case may write one
+viewport diagnostic under `screenshots/*-failure.png`, with its theme, width
+and file hash in the receipt. Upload the output directory even on failure so
+the measured result and any diagnostic remain available.
 
 ## Eight checks
 
@@ -57,14 +57,14 @@ focus outlines against the surrounding canvas need at least **3:1**. The runner
 composites computed alpha colors over observed ancestor backgrounds, and refuses
 to report a simple ratio for gradients, images or unaccounted element opacity.
 Keyboard Tab/Shift+Tab checks cover the selected period button and a source link;
-the estimate bar must retain its dashed cue. These checks supplement visual
-review and are not a complete accessibility audit.
+the estimate bar must retain its dashed cue. Native-1 canvas and selected or
+unselected controls must have neutral computed colors. These checks do not
+constitute a complete accessibility audit.
 
-The existing case screenshot filenames remain the light views. Each of the first
-three cases adds a `-dark.png` capture, and `mcp-1280-source-overview.png` shows the
-1280×900 light viewport for a compact review. Every capture has its actual theme,
-viewport width and file hash in the receipt. A failure during dark review keeps
-the dark filename so an earlier light capture is not mislabeled or overwritten.
+There are no success image or image-review requirements. The tropical runner
+also writes JSON on success, checks the metric and signal tables against their
+supplied values, keeps alignment blue and current profit-signal red, and checks
+neutral canvas and controls. It may capture only a failure diagnostic.
 
 All other standard cases wait for `ui/notifications/initialized`, then send the
 actual synthetic request as `ui/notifications/tool-input` before its matching

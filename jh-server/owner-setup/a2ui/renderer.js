@@ -1,9 +1,9 @@
-// JH A2UI 0.1.1: a deliberately restricted, read-only A2UI 1.0 catalog.
+// JH A2UI 0.1.2: a deliberately restricted, read-only A2UI 1.0 catalog.
 // No remote scripts, styles, fonts, data fetches, tools/call, eval or HTML injection.
 import { formatMetric, formatComparison, comparisonBasisLabel } from './presentation.mjs';
 export { formatMetric, formatComparison, comparisonBasisLabel };
 export const A2UI_VERSION = '1.0';
-export const RENDERER_VERSION = '0.1.1';
+export const RENDERER_VERSION = '0.1.2';
 export const CATALOG_ID = 'urn:jh:a2ui:revenue:0.1.0';
 export const MCP_APPS_PROTOCOL_VERSION = '2026-01-26';
 const MODEL_SCHEMA = 'jh.a2ui.revenue.v1';
@@ -328,13 +328,8 @@ function element(doc, tag, text, className) {
 }
 
 function renderMetrics(doc, metrics, target) {
-  target.replaceChildren();
-  target.className = 'jh-metrics';
-  for (const metric of metrics.filter(m => ['revenue', 'actualWorkdays', 'dailyAverage', 'monthForecast'].includes(m.id))) {
-    const card = element(doc, 'section', undefined, 'jh-card');
-    card.append(element(doc, 'p', metric.label, 'jh-metric-label'), element(doc, 'p', formatMetric(metric), 'jh-metric-value'), element(doc, 'span', KIND_LABEL[metric.value === null ? 'unavailable' : metric.kind], `jh-badge jh-badge-${metric.value === null ? 'unavailable' : metric.kind}`));
-    target.append(card);
-  }
+  // Retain the existing catalog entry for older surfaces, using the same data table.
+  renderTable(doc, metrics.filter(m => ['revenue', 'actualWorkdays', 'dailyAverage', 'monthForecast'].includes(m.id)), target);
 }
 
 function renderTable(doc, metrics, target) {
@@ -345,10 +340,25 @@ function renderTable(doc, metrics, target) {
   for (const label of ['항목', '금액·수치', '구분']) { const th = element(doc, 'th', label); th.scope = 'col'; header.append(th); }
   head.append(header); const body = element(doc, 'tbody');
   for (const metric of metrics) {
-    const row = element(doc, 'tr'); const label = element(doc, 'th', metric.label); label.scope = 'row';
-    row.append(label, element(doc, 'td', formatMetric(metric)), element(doc, 'td', KIND_LABEL[metric.value === null ? 'unavailable' : metric.kind])); body.append(row);
+    const kind = metric.value === null ? 'unavailable' : metric.kind;
+    const row = element(doc, 'tr'); row.dataset.metricId = metric.id; row.dataset.kind = kind;
+    const label = element(doc, 'th', metric.label, 'jh-metric-label'); label.scope = 'row';
+    const status = element(doc, 'td'); status.append(element(doc, 'span', KIND_LABEL[kind], `jh-badge jh-badge-${kind}`));
+    row.append(label, element(doc, 'td', formatMetric(metric), 'jh-metric-value'), status); body.append(row);
   }
   table.append(caption, head, body); target.append(table);
+}
+
+function renderComparison(doc, comparison, target) {
+  target.className = 'jh-table-wrap jh-comparison';
+  const table = element(doc, 'table'), body = element(doc, 'tbody');
+  table.append(element(doc, 'caption', '전년 비교'));
+  for (const [name, value] of [['결과', formatComparison(comparison)], ['비교 기준', comparisonBasisLabel(comparison.basis)]]) {
+    if (!value) continue;
+    const row = element(doc, 'tr'), label = element(doc, 'th', name); label.scope = 'row';
+    row.append(label, element(doc, 'td', value)); body.append(row);
+  }
+  table.append(body); target.replaceChildren(table);
 }
 
 function renderChart(doc, period, target) {
@@ -368,7 +378,7 @@ function renderChart(doc, period, target) {
     const bar = doc.createElementNS(ns, 'rect'); bar.setAttribute('x', '0'); bar.setAttribute('y', '0'); bar.setAttribute('width', `${Math.abs(metric.value) / max * 600}`); bar.setAttribute('height', '27'); bar.setAttribute('rx', '5'); bar.setAttribute('class', metric.kind === 'estimate' ? 'jh-bar-estimate' : 'jh-bar-actual');
     svg.append(track, bar); row.append(labels, svg); target.append(row);
   });
-  target.append(element(doc, 'p', '원 단위 · 점선 막대는 추정입니다. 정확한 수치는 아래 표에서 확인하세요.', 'jh-caption'));
+  target.append(element(doc, 'p', '원 단위 · 점선 막대는 추정입니다.', 'jh-caption'));
 }
 
 function renderSources(doc, sources, target, openSource) {
@@ -458,9 +468,13 @@ export function mountRevenueWidget(win, doc, root) {
           if (c.component === 'RevenueMetrics') renderMetrics(doc, resolveBinding(c.metrics, state.dataModel), node);
           else if (c.component === 'RevenueTable') renderTable(doc, resolveBinding(c.metrics, state.dataModel), node);
           else if (c.component === 'RevenueChart') renderChart(doc, resolveBinding(c.period, state.dataModel), node);
-          else if (c.component === 'RevenueComparison') { const comparison = resolveBinding(c.comparison, state.dataModel); node.className = 'jh-comparison'; node.replaceChildren(element(doc, 'p', formatComparison(comparison)), element(doc, 'p', comparisonBasisLabel(comparison.basis), 'jh-caption')); }
+          else if (c.component === 'RevenueComparison') renderComparison(doc, resolveBinding(c.comparison, state.dataModel), node);
           else if (c.component === 'SourceLinks') renderSources(doc, resolveBinding(c.links, state.dataModel), node, openSource);
-          else if (c.component === 'Notes') { node.className = 'jh-notes'; node.replaceChildren(...resolveBinding(c.notes, state.dataModel).map(note => element(doc, 'p', note))); }
+          else if (c.component === 'Notes') {
+            node.className = 'jh-notes';
+            const details = element(doc, 'details'); details.append(element(doc, 'summary', '계산 기준·자료 한계'));
+            details.append(...resolveBinding(c.notes, state.dataModel).map(note => element(doc, 'p', note))); node.replaceChildren(details);
+          }
         });
       }
       node.dataset.componentId = id;

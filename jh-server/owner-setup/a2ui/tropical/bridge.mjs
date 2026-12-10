@@ -7,8 +7,10 @@ import {createTropicalRequestSchema} from './request-schema.mjs';
 import {tropicalText} from './presentation.mjs';
 import {buildTropicalSurface} from './surface.mjs';
 import {createTropicalOutputContract} from './output-schema.mjs';
+import {RENDERER_VERSION} from './renderer.js';
 
-export const RESOURCE_URI = 'ui://jh-a2ui/tropical-v0.1.0.html';
+export const RESOURCE_URI = 'ui://jh-a2ui/tropical-v0.1.1-native-1.html';
+export const LEGACY_RESOURCE_URI = 'ui://jh-a2ui/tropical-v0.1.0.html';
 export const RESOURCE_MIME = 'text/html;profile=mcp-app';
 export const TOOL_NAME = 'jh_a2ui_tropical';
 export const PILOT_FLAG = 'JH_A2UI_TROPICAL_PILOT';
@@ -75,7 +77,7 @@ export function getTropicalWidgetHtml() {
   return html;
 }
 
-const failure = (status, text) => ({isError: true, content: [{type: 'text', text}],
+const failure = (status, text) => ({isError: true, content: [{type: 'text', text: '🏴‍☠️ 열비서: ' + text}],
   structuredContent: {status, readOnly: true, writesState: false, dispatchesTools: false, ordersEnabled: false}});
 
 export function createTropicalToolHandler({session, validateReady}) {
@@ -90,7 +92,7 @@ export function createTropicalToolHandler({session, validateReady}) {
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       const structuredContent = {status: 'ready', model, a2ui: [buildTropicalSurface(model)], contextBinding,
         readOnly: true, writesState: false, dispatchesTools: false, ordersEnabled: false,
-        provenance: {renderer: 'jh-a2ui-tropical-renderer@0.1.0',
+        provenance: {renderer: 'jh-a2ui-tropical-renderer@' + RENDERER_VERSION,
           adapter: 'jh-a2ui-tropical-adapter@' + ADAPTER_VERSION,
           protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}};
       if (validateReady) validateReady(structuredContent);
@@ -107,13 +109,15 @@ export function createTropicalToolHandler({session, validateReady}) {
 export function registerTropicalA2uiTools({z, register, server, session, env = process.env}) {
   if (!tropicalPilotEnabled(env)) return false;
   const output = createTropicalOutputContract(z, {adapterVersion: ADAPTER_VERSION});
-  server.registerResource('jh-a2ui-tropical', RESOURCE_URI, {
+  for (const [resourceName, resourceUri] of [
+    ['jh-a2ui-tropical', RESOURCE_URI], ['jh-a2ui-tropical-legacy', LEGACY_RESOURCE_URI]
+  ]) server.registerResource(resourceName, resourceUri, {
     title: '열비서 종목·상태 화면', description: '제공된 종목 원자료와 규칙·체결 근거를 구분하는 읽기 전용 화면',
     mimeType: RESOURCE_MIME
-  }, async () => ({contents: [{uri: RESOURCE_URI, mimeType: RESOURCE_MIME, text: getTropicalWidgetHtml(),
-    _meta: {ui: {prefersBorder: true, csp: {connectDomains: [], resourceDomains: []}},
-      'openai/widgetDescription': '종목별 확인된 가격과 규칙 신호·체결 근거를 구분하여 확인합니다. 주문 기능은 없습니다.',
-      'openai/widgetPrefersBorder': true,
+  }, async () => ({contents: [{uri: resourceUri, mimeType: RESOURCE_MIME, text: getTropicalWidgetHtml(),
+    _meta: {ui: {prefersBorder: false, csp: {connectDomains: [], resourceDomains: []}},
+      'openai/widgetDescription': '열비서 본문은 대화에 유지하고 종목 수치·신호·체결 근거 표와 그래프를 표시합니다. 주문 기능은 없습니다.',
+      'openai/widgetPrefersBorder': false,
       'openai/widgetCSP': {connect_domains: [], resource_domains: []}}}]}));
   register(TOOL_NAME, {
     title: '열비서 A2UI 종목·상태 읽기 전용 화면',

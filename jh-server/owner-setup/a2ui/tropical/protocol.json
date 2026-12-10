@@ -1,11 +1,11 @@
 {
   "name": "jh-a2ui-tropical",
   "adapterVersion": "0.1.0",
-  "rendererVersion": "0.1.0",
+  "rendererVersion": "0.1.1",
   "a2uiVersion": "1.0",
   "mcpAppsProtocolVersion": "2026-01-26",
   "catalogId": "urn:jh:a2ui:tropical:0.1.0",
-  "resourceUri": "ui://jh-a2ui/tropical-v0.1.0.html",
+  "resourceUri": "ui://jh-a2ui/tropical-v0.1.1-native-1.html",
   "mimeType": "text/html;profile=mcp-app",
   "modelSchema": "jh.a2ui.tropical.v1",
   "readOnly": true,
@@ -26,5 +26,9 @@
     "https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx",
     "https://developers.openai.com/plugins/build/chatgpt-ui",
     "https://developers.openai.com/plugins/reference"
-  ]
+  ],
+  "resourceAliases": [
+    "ui://jh-a2ui/tropical-v0.1.0.html"
+  ],
+  "theme": "native-1"
 }

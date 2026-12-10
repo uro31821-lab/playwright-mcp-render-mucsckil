@@ -13,7 +13,7 @@ mkdirSync(output, {recursive: true});
 const report = {schema: 'JH_A2UI_TROPICAL_SYNTHETIC_BROWSER_V1', startedAt: new Date().toISOString(),
   synthetic: true, realFinancialData: false, chatgptAcceptance: 'not_run', phoneAcceptance: 'not_run',
   productionChanged: false, externalNetworkRequests: 0, hostToolCalls: 0,
-  screenshotsByDefault: false, cases: [], diagnostics: []};
+  theme: 'native-1', screenshotsByDefault: false, cases: [], diagnostics: []};
 let server, browser;
 const widget = page => page.frameLocator('#revenue-widget');
 const snapshot = page => page.evaluate(() => window.__jhHarness.snapshot());
@@ -41,20 +41,21 @@ async function clickChoice(page, instrument, fallback = false) {
   const observation = await button.evaluate(button => {
     const startedAt = performance.now(); button.click();
     const selected = button.ownerDocument.querySelector('button[aria-pressed="true"]')?.textContent;
-    const cardInstrumentId = button.ownerDocument.querySelector('.jh-tropical-card')?.dataset.instrumentId || null;
+    const tableInstrumentId = button.ownerDocument.querySelector('.jh-tropical-table')?.dataset.instrumentId || null;
     const finishedAt = performance.now();
-    return {startedAt, finishedAt, elapsedMs: finishedAt - startedAt, selectedText: selected, cardInstrumentId};
+    return {startedAt, finishedAt, elapsedMs: finishedAt - startedAt, selectedText: selected, tableInstrumentId};
   });
   await shown(page, instrument, fallback);
   assert(observation.selectedText.includes(instrument.label));
-  if (!fallback) assert.equal(observation.cardInstrumentId, instrument.id);
+  if (!fallback) assert.equal(observation.tableInstrumentId, instrument.id);
   return {instrumentId: instrument.id, ...observation, clock: 'iframe performance.now', operation: 'DOM click and immediate selection observation'};
 }
 async function reviewInstrument(page, instrument) {
   await shown(page, instrument);
-  const card = widget(page).locator('.jh-tropical-card'), table = widget(page).locator('.jh-tropical-table'), chart = widget(page).locator('.jh-tropical-chart');
-  for (const view of [card, table, chart]) assert.equal(await view.getAttribute('data-instrument-id'), instrument.id);
-  assert((await card.innerText()).includes(formatTropicalMetric({value: instrument.quote.value, unit: 'KRW', kind: instrument.quote.value === null ? 'unavailable' : 'observed'})));
+  const table = widget(page).locator('.jh-tropical-table'), statusTable = widget(page).locator('.jh-tropical-signals'), chart = widget(page).locator('.jh-tropical-chart');
+  for (const view of [table, statusTable, chart]) assert.equal(await view.getAttribute('data-instrument-id'), instrument.id);
+  assert.equal(await widget(page).locator('.jh-card, .jh-tropical-card').count(), 0, 'Current surfaces present data without decorative cards');
+  assert.equal(await table.locator('tbody tr').count(), 9);
   const metrics = [];
   for (const metric of instrument.metrics) {
     const row = table.locator('tr[data-metric-id="' + metric.id + '"]'), expected = formatTropicalMetric(metric);
@@ -68,7 +69,6 @@ async function reviewInstrument(page, instrument) {
     assert.equal(await section.locator('.jh-badge').innerText(), instrument[kind].label);
     signals[kind] = await section.locator('.jh-badge').evaluate(node => ({text: node.textContent,
       foreground: getComputedStyle(node).color, background: getComputedStyle(node).backgroundColor, className: node.className}));
-    assert.equal(await table.locator('tr[data-signal-kind="' + kind + '"] td').innerText(), instrument[kind].label);
   }
   if (['aligned', 'new_alignment'].includes(instrument.alignment.status)) assert.equal(signals.alignment.background, 'rgb(37, 99, 235)');
   if (instrument.profit.status === 'signal') {
@@ -80,6 +80,15 @@ async function reviewInstrument(page, instrument) {
     assert.notEqual(signals.profit.background, 'rgb(220, 38, 38)');
   }
   assert(!signals.execution.className.includes('jh-signal-take-profit'));
+  const executionRows = statusTable.locator('.jh-execution-table tbody tr');
+  assert.equal(await executionRows.count(), instrument.execution.events.length);
+  for (const [index, event] of instrument.execution.events.entries()) {
+    const row = executionRows.nth(index), text = await row.innerText();
+    assert.equal(await row.getAttribute('data-source-ref'), event.sourceRef);
+    assert(text.includes({unfilled: '미체결', partial: '부분 체결', completed: '체결 완료', unknown: '체결 상태 미확인'}[event.state]));
+    assert(text.includes(event.quantity === null ? '수량 미확인' : formatTropicalMetric({value: event.quantity, unit: 'shares', kind: 'observed'})));
+    assert(text.includes(event.verification === 'broker_verified' ? '증권사 기록' : '사용자 제공 기록'));
+  }
   const renderedPoints = await chart.locator('.jh-series-point').evaluateAll(nodes => nodes.map(node => ({
     date: node.dataset.date, close: node.dataset.close, sourceRef: node.dataset.sourceRef, x: Number(node.getAttribute('cx')), y: Number(node.getAttribute('cy'))})));
   assert.deepEqual(renderedPoints.map(({date, close, sourceRef}) => ({date, close, sourceRef})), instrument.series.map(({date, close, sourceRef}) => ({date, close, sourceRef})));
@@ -99,11 +108,16 @@ async function reviewInstrument(page, instrument) {
   for (const source of instrument.sources.filter(source => source.ref.startsWith('https://'))) assert(links.some(link => link.href === source.ref && link.text === source.label));
   const dimensions = await widget(page).locator('#jh-a2ui-tropical-root').evaluate(root => ({
     viewportWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+    canvas: getComputedStyle(document.body).backgroundColor,
     buttons: [...root.querySelectorAll('button')].map(button => {
-      const rect = button.getBoundingClientRect(); return {width: rect.width, height: rect.height, left: rect.left, right: rect.right};
+      const rect = button.getBoundingClientRect(); return {width: rect.width, height: rect.height, left: rect.left, right: rect.right,
+        background: getComputedStyle(button).backgroundColor};
     })}));
   assert(dimensions.scrollWidth <= dimensions.viewportWidth + 1, 'Stock selection must not create page-level horizontal overflow');
+  const isGray = value => {const channels = value.match(/[\d.]+/g)?.slice(0, 3).map(Number); return channels?.length === 3 && channels.every(channel => Math.abs(channel - channels[0]) < 0.5);};
+  assert(isGray(dimensions.canvas), 'Canvas must remain neutral');
   for (const button of dimensions.buttons) {
+    assert(isGray(button.background), 'Selection controls must remain neutral');
     assert(button.height >= 48 && button.width >= 48);
     assert(button.left >= -1 && button.right <= dimensions.viewportWidth + 1);
   }
@@ -133,9 +147,9 @@ const cases = [
         const button = [...root.querySelectorAll('button')].find(node => node.textContent === label);
         const startedAt = performance.now(); button.click(); const finishedAt = performance.now();
         clicks.push({label, startedAt, finishedAt, elapsedMs: finishedAt - startedAt,
-          observedInstrumentId: root.querySelector('.jh-tropical-card').dataset.instrumentId});
+          observedInstrumentId: root.querySelector('.jh-tropical-table').dataset.instrumentId});
       }
-      return {clicks, selected: root.querySelector('.jh-tropical-card').dataset.instrumentId};
+      return {clicks, selected: root.querySelector('.jh-tropical-table').dataset.instrumentId};
     }, ['A', 'C', 'D', 'B'].map(id => byId[id].label));
     assert.equal(rapid.selected, 'B'); assert.deepEqual(rapid.clicks.map(click => click.observedInstrumentId), ['A', 'C', 'D', 'B']);
     const host = await poll(() => snapshot(page), value => value.pending === 0 && value.contexts.at(-1)?.structuredContent?.jhTropicalSelection?.selectedInstrumentId === 'B', 'Latest instrument context was lost');

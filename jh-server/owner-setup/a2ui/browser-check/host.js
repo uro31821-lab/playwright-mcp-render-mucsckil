@@ -47,7 +47,7 @@
     reopen: () => {
       frame?.remove(); delivered = false; initialized = false; mount++;
       frame = document.createElement('iframe'); frame.id = 'revenue-widget';
-      frame.title = view === 'tropical' ? '합성 열비서 화면' : '합성 매출 화면';
+      frame.title = view === 'ops' ? '합성 작업 진행표' : view === 'tropical' ? '합성 열비서 화면' : '합성 매출 화면';
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
       frame.src = '/widget?mode=' + encodeURIComponent(mode) + '&view=' + encodeURIComponent(view) + '&mount=' + mount;
       document.getElementById('frame-slot').replaceChildren(frame);

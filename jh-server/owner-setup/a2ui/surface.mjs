@@ -6,13 +6,11 @@ export function buildRevenueSurface(model) {
   validateRevenueModel(model);
   const periodButtons = model.periods.map((period, index) => `period_${index}`);
   const components = [
-    { id: 'root', component: 'Column', children: ['title', 'description', 'periods', 'period_title', 'through', 'summary', 'comparison', 'chart', 'table', 'sources', 'notes'] },
-    { id: 'title', component: 'Text', text: '매출비서', variant: 'heading' },
-    { id: 'description', component: 'Text', text: '같은 원자료로 기간을 바꾸어 확인하세요.', variant: 'caption' },
+    { id: 'root', component: 'Column', children: ['title', 'periods', 'period_title', 'through', 'table', 'comparison', 'chart', 'sources', 'notes'] },
+    { id: 'title', component: 'Text', text: '매출 자료', variant: 'heading' },
     { id: 'periods', component: 'Row', children: periodButtons },
     { id: 'period_title', component: 'Text', text: { '@path': '/selected/label' }, variant: 'subheading' },
     { id: 'through', component: 'Text', text: { '@path': '/selected/through' }, variant: 'caption' },
-    { id: 'summary', component: 'RevenueMetrics', metrics: { '@path': '/selected/metrics' } },
     { id: 'comparison', component: 'RevenueComparison', comparison: { '@path': '/selected/comparison' } },
     { id: 'chart', component: 'RevenueChart', period: { '@path': '/selected' } },
     { id: 'table', component: 'RevenueTable', metrics: { '@path': '/selected/metrics' } },

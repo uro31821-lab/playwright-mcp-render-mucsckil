@@ -28,9 +28,14 @@ const ENVIRONMENT = {
   JH_PEER_PREPARATION_NOTICE_JSON: '{"event":"Synthetic A2UI event","pickup":"Synthetic A2UI counter"}'
 };
 
-for (const [enabled, tropicalEnabled] of [[false, false], [true, false], [false, true], [true, true]]) {
+// Preserve the four existing revenue/tropical combinations and add the new
+// board alone and all three together to check its independent registration.
+for (const [enabled, tropicalEnabled, opsEnabled] of [
+  [false, false, false], [true, false, false], [false, true, false],
+  [true, true, false], [false, false, true], [true, true, true]
+]) {
   test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
-    ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
+    ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'jh-a2ui-runtime-'));
     try {
       const host = path.join(directory, 'jh-server');
@@ -62,7 +67,8 @@ for (const [enabled, tropicalEnabled] of [[false, false], [true, false], [false,
       const run = spawnSync(process.execPath, [path.join(root, 'a2ui/runtime-fixtures/owner-http-probe.mjs'), root, fixture], {
         cwd: host, encoding: 'utf8', timeout: 65000, maxBuffer: 4 * 1024 * 1024,
         env: {PATH: process.env.PATH, ...ENVIRONMENT, ...(enabled ? {JH_A2UI_REVENUE_PILOT: '1'} : {}),
-          ...(tropicalEnabled ? {JH_A2UI_TROPICAL_PILOT: '1'} : {})}
+          ...(tropicalEnabled ? {JH_A2UI_TROPICAL_PILOT: '1'} : {}),
+          ...(opsEnabled ? {JH_A2UI_OPS_PILOT: '1'} : {})}
       });
       assert.equal(run.status, 0, String(run.error || '') + '\n' + run.stderr + '\n' + run.stdout);
       const line = run.stdout.split('\n').find(value => value.startsWith(LABEL));
@@ -70,6 +76,7 @@ for (const [enabled, tropicalEnabled] of [[false, false], [true, false], [false,
       const receipt = JSON.parse(line.slice(LABEL.length));
       assert.equal(receipt.pilotEnabled, enabled);
       assert.equal(receipt.tropicalEnabled, tropicalEnabled);
+      assert.equal(receipt.opsEnabled, opsEnabled);
       assert.equal(receipt.generatedRuntime, true);
       assert.equal(receipt.noAuth, 401);
       assert.equal(receipt.wrongBearer, 401);
@@ -85,6 +92,8 @@ for (const [enabled, tropicalEnabled] of [[false, false], [true, false], [false,
       assert.equal(receipt.structuredErrorResult, enabled);
       assert.equal(receipt.tropicalCatalogues, tropicalEnabled ? 2 : 0);
       assert.equal(receipt.tropicalOwnerResult, tropicalEnabled);
+      assert.equal(receipt.opsCatalogues, opsEnabled ? 2 : 0);
+      assert.equal(receipt.opsOwnerResult, opsEnabled);
       assert.equal(receipt.externalFetchAttempts, 0);
       assert.equal(receipt.phoneJobs, 0);
       assert.equal(receipt.production, false);

@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Script} from 'node:vm';
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {z} from 'zod';
+import {syntheticSession, syntheticMetadata} from '../fixtures.mjs';
+import {opsFixture} from './fixtures.mjs';
+import {opsText} from './presentation.mjs';
+import {createOpsOutputContract} from './output-schema.mjs';
+import {registerOpsA2uiTools, opsPilotEnabled, getOpsWidgetHtml,
+  TOOL_NAME, RESOURCE_URI, RESOURCE_MIME, PILOT_FLAG, ADAPTER_VERSION} from './bridge.mjs';
+
+async function fixture(t, {enabled = true, session = syntheticSession, mutateResult} = {}) {
+  const server = new McpServer({name: 'jh-ops-isolated-test', version: '0.1.0'}, {capabilities: {tools: {}}});
+  server.registerTool('existing_read_tool', {inputSchema: {}}, () => ({content: [{type: 'text', text: 'unchanged'}]}));
+  const registered = registerOpsA2uiTools({z, server, session, env: enabled ? {[PILOT_FLAG]: '1'} : {},
+    register: (name, options, handler) => server.registerTool(name, {...options,
+      _meta: {...options._meta, securitySchemes: [{type: 'oauth2', scopes: ['jh.secure']}]}
+    }, (args, extra) => {
+      const result = handler(args, extra);
+      return mutateResult ? mutateResult(result) : result;
+    })});
+  const client = new Client({name: 'jh-ops-isolated-client', version: '0.1.0'}, {capabilities: {}});
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {await client.close(); await server.close();});
+  await server.connect(a); await client.connect(b);
+  const tools = (await client.listTools()).tools;
+  const call = (request = opsFixture(), meta = syntheticMetadata) =>
+    client.callTool({name: TOOL_NAME, arguments: {request}, _meta: meta});
+  return {server, client, registered, tools, call};
+}
+
+const failure = status => ({status, readOnly: true, writesState: false,
+  dispatchesTools: false, authorizesExecution: false});
+
+test('board defaults OFF independently of existing pilots and does not change the old catalog', async t => {
+  const {client, tools, registered} = await fixture(t, {enabled: false});
+  assert.equal(registered, false);
+  assert.deepEqual(tools.map(tool => tool.name), ['existing_read_tool']);
+  assert.equal(client.getServerCapabilities().resources, undefined);
+  assert.equal((await client.callTool({name: 'existing_read_tool', arguments: {}})).content[0].text, 'unchanged');
+  assert.equal(opsPilotEnabled({[PILOT_FLAG]: '0'}), false);
+  assert.equal(opsPilotEnabled({JH_A2UI_REVENUE_PILOT: '1', JH_A2UI_TROPICAL_PILOT: '1'}), false);
+  assert.throws(() => opsPilotEnabled({[PILOT_FLAG]: 'true'}), /A2UI_OPS_PILOT_FLAG_INVALID/);
+});
+
+test('SDK publishes a concrete source contract and neutral code-only resource', async t => {
+  const {tools, client} = await fixture(t);
+  assert.deepEqual(tools.map(tool => tool.name), ['existing_read_tool', TOOL_NAME]);
+  const tool = tools[1];
+  assert.equal(tool._meta.ui.resourceUri, RESOURCE_URI);
+  assert.equal(tool._meta['openai/outputTemplate'], RESOURCE_URI);
+  assert.deepEqual(tool._meta.ui.visibility, ['model']);
+  assert.equal(tool._meta['openai/widgetAccessible'], false);
+  assert.deepEqual(tool.annotations, {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true});
+  assert.deepEqual(tool._meta.securitySchemes, [{type: 'oauth2', scopes: ['jh.secure']}]);
+  assert.equal(tool.outputSchema.type, 'object');
+  assert.equal(tool.outputSchema.additionalProperties, false);
+  assert.equal(typeof client.getToolOutputValidator(TOOL_NAME), 'function');
+  const schemaText = JSON.stringify(tool.inputSchema);
+  for (const field of ['view', 'card', 'statusLabel', 'conditionRevision', 'storeRevision', 'recordedAt',
+    'observedAt', 'externalResultsCheckedAt', 'resultNotice', 'nextStepUsable'])
+    assert.ok(schemaText.includes('"' + field + '"'), 'Concrete input field missing: ' + field);
+  const resources = (await client.listResources()).resources;
+  assert.deepEqual(resources.map(resource => resource.uri), [RESOURCE_URI]);
+  const content = (await client.readResource({uri: RESOURCE_URI})).contents[0];
+  assert.equal(content.uri, RESOURCE_URI);
+  assert.equal(content.mimeType, RESOURCE_MIME);
+  assert.equal(content._meta.ui.prefersBorder, false);
+  assert.deepEqual(content._meta.ui.csp, {connectDomains: [], resourceDomains: []});
+  assert.deepEqual(content._meta['openai/widgetCSP'], {connect_domains: [], resource_domains: []});
+  assert.equal(content.text, getOpsWidgetHtml());
+  assert.doesNotMatch(content.text, /JH_A2UI_(?:SCRIPT|STYLE)/);
+  assert.doesNotMatch(content.text, /<script[^>]+src\s*=/i);
+  assert.doesNotMatch(content.text, /id="jh-a2ui-root"/);
+  for (const secret of Object.values(syntheticMetadata)) assert.ok(!content.text.includes(secret));
+  const code = content.text.match(/<script type="module">([\s\S]*)<\/script>/)?.[1];
+  assert.ok(code);
+  assert.doesNotMatch(code, /^\s*(?:import\s|export\s)|\bimport\s*\(/m);
+  new Script(code);
+});
+
+test('authenticated SDK calls preserve management cards and never dispatch or save', async t => {
+  const {call} = await fixture(t);
+  const request = opsFixture(), before = structuredClone(request);
+  const result = await call(request);
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  const payload = result.structuredContent;
+  assert.equal(payload.status, 'ready');
+  for (const [key, value] of Object.entries(failure('ready'))) assert.equal(payload[key], value);
+  assert.equal(result.content[0].text, opsText(payload.model));
+  assert.match(result.content[0].text, /^🏴‍☠️ 비서관리비서:/);
+  assert.match(payload.contextBinding, /^[a-f0-9]{64}$/);
+  for (const row of payload.model.tasks) {
+    const original = request.view.tasks.find(task => task.id === row.id);
+    assert.deepEqual(row.card, original.card);
+    assert.equal(row.status, original.status);
+    assert.equal(row.updatedAt, original.updatedAt);
+  }
+  assert.deepEqual(request, before);
+  const changed = await call(request, {...syntheticMetadata, 'openai/session': 'synthetic-board-second-chat'});
+  assert.equal(changed.structuredContent.status, 'ready');
+  assert.notEqual(changed.structuredContent.contextBinding, payload.contextBinding);
+  assert.notEqual(changed.structuredContent.model.taskId, payload.model.taskId);
+  for (const secret of Object.values(syntheticMetadata)) assert.ok(!JSON.stringify(result).includes(secret));
+});
+
+test('authorization and current chat are required even for an otherwise valid display', async t => {
+  const untrusted = await fixture(t, {session: () => null});
+  const denied = await untrusted.call();
+  assert.equal(denied.isError, true);
+  assert.deepEqual(denied.structuredContent, failure('owner_authorization_required'));
+  const trusted = await fixture(t);
+  const noChat = await trusted.call(opsFixture(), {});
+  assert.equal(noChat.isError, true);
+  assert.deepEqual(noChat.structuredContent, failure('chat_session_required'));
+  assert.match(noChat.content[0].text, /^🏴‍☠️ 비서관리비서:/);
+});
+
+test('unknown selection and contradictory source bindings produce typed errors, not empty or completed views', async t => {
+  const {call} = await fixture(t);
+  const missing = await call({...opsFixture(), selectedTaskId: 'not-in-existing-view'});
+  assert.equal(missing.isError, true);
+  assert.equal(missing.structuredContent.authorizesExecution, false);
+  assert.equal(missing.structuredContent.model, undefined);
+  const mismatch = opsFixture(); mismatch.source.storeRevision++;
+  const invalid = await call(mismatch);
+  assert.equal(invalid.isError, true);
+  assert.equal(invalid.structuredContent.model, undefined);
+  assert.equal(invalid.structuredContent.readOnly, true);
+});
+
+test('ready validation requires the complete matching result, and the actual client rejects malformed output', async t => {
+  const {call} = await fixture(t);
+  const payload = (await call()).structuredContent;
+  const output = createOpsOutputContract(z, {adapterVersion: ADAPTER_VERSION});
+  assert.doesNotThrow(() => output.validateReady(payload));
+  const incomplete = structuredClone(payload); delete incomplete.model;
+  assert.throws(() => output.validateReady(incomplete));
+  const wrong = structuredClone(payload); wrong.provenance.sourceRevision += '-changed';
+  assert.throws(() => output.validateReady(wrong));
+  const unsafe = structuredClone(payload); unsafe.authorizesExecution = true;
+  assert.throws(() => output.validateReady(unsafe));
+  const malformed = await fixture(t, {mutateResult: result => {
+    if (result.structuredContent?.status === 'ready') result.structuredContent.model.schema = 'unknown-model';
+    return result;
+  }});
+  const rejected = await malformed.call();
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.content[0].text, /Output validation error/);
+});

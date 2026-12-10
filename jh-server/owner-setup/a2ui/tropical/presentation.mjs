@@ -37,12 +37,12 @@ export function formatTropicalMetric(metric) {
 
 export function tropicalText(model, {includeSources = true} = {}) {
   const instrument = model?.instruments?.find(row => row.id === model.selectedInstrumentId);
-  if (!instrument) return '선택한 종목의 자료를 확인해 주세요.';
+  if (!instrument) return '🏴‍☠️ 열비서: 선택한 종목의 자료를 확인해 주세요.';
   const alignmentMark = ['aligned', 'new_alignment'].includes(instrument.alignment.status) ? '🔵 ' : '';
   const profitMark = instrument.profit.status === 'signal' ? '🔴 ' : '';
   const alignmentLine = alignmentMark + instrument.alignment.label + (instrument.alignment.formedOn ? ' · 발생일 ' + instrument.alignment.formedOn : '');
   const profitLine = profitMark + instrument.profit.label;
-  const lines = ['🏴‍☠️ 열비서 · ' + instrument.label, '자료 기준 ' + model.asOf,
+  const lines = ['🏴‍☠️ 열비서: ' + instrument.label, '자료 기준 ' + model.asOf,
     ...(instrument.profit.status === 'signal' ? [profitLine, alignmentLine] : [alignmentLine, profitLine]),
     ...(instrument.profit.signalDate ? ['익절 신호일 ' + instrument.profit.signalDate] : []),
     ...(instrument.profit.stages.length ? ['확인한 익절 단계: ' + instrument.profit.stages.map(stage => stage + '일선').join(', ')] : []),

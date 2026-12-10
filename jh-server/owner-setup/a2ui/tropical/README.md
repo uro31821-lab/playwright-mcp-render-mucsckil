@@ -1,4 +1,4 @@
-# JH A2UI tropical candidate
+# JH A2UI tropical — adapter 0.1.0 / renderer 0.1.1
 
 This is the separate, read-only second development unit of integrated plan
 edition 25 §12.8. It presents provided instrument observations and their rule and
@@ -9,8 +9,12 @@ revenue pilot's outstanding actual-phone acceptance.
 ## Registration and identity
 
 `JH_A2UI_TROPICAL_PILOT=1` opts in to `jh_a2ui_tropical` and
-`ui://jh-a2ui/tropical-v0.1.0.html`. The flag is off by default and independent
+`ui://jh-a2ui/tropical-v0.1.1-native-1.html`. The flag is off by default and independent
 of the revenue pilot. This candidate does not enable it in production.
+
+The earlier `ui://jh-a2ui/tropical-v0.1.0.html` remains an alias serving the same
+current HTML under its requested URI. Refresh the connection's metadata for the
+new renderer version and URI; an existing iframe cannot be forced to reload.
 
 The handler reuses the existing owner/session authorization binding. It requires
 the current authenticated owner and the host-provided conversation identifier;
@@ -24,6 +28,14 @@ Errors retain the read-only flags without a successful payload. A separate
 provenance, including agreement between duplicated source data.
 
 ## UI delivery
+
+The explanatory response keeps the `🏴‍☠️ 열비서:` text format in tool content.
+The native-1 screen concentrates on the nine supplied metrics, signal and
+execution evidence tables, series and sources. Canvas and instrument controls
+use white, black and gray; alignment blue and current profit-signal red retain
+their existing meanings. The price card, duplicate status rows and decorative
+intro are removed from new surfaces. Existing catalog entries remain supported
+for older surfaces. No rule or financial calculation changes with this layout.
 
 The resource is self-contained `text/html;profile=mcp-app`. The tropical root
 `jh-a2ui-tropical-root` is distinct from the revenue root. The packager embeds
@@ -50,5 +62,5 @@ Focused tests use the actual pinned SDK and synthetic data to inspect flag
 registration, model-visible schemas, resource contents, authorized calls and
 structured error responses. They do not call a brokerage or the production JH
 server. Browser rendering and actual ChatGPT/phone acceptance must be recorded
-separately; a server-side tool result is not evidence that a card painted on a
+separately; a server-side tool result is not evidence that the screen painted on a
 phone.
