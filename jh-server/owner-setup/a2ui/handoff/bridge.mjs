@@ -115,6 +115,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
   if(!handoffPilotEnabled(env))return false;
   const output=createHandoffOutputContract(z,{adapterVersion:ADAPTER_VERSION}),resolved=createHandoffResolveOutputContract(z);
   for(const [name,uri] of [['jh-a2ui-handoff',RESOURCE_URI],['jh-a2ui-handoff-mobile',MOBILE_RESOURCE_URI],
+    ['jh-a2ui-handoff-cancel','ui://jh-a2ui/handoff-v0.1.2.html'],
     ['jh-a2ui-handoff-legacy',LEGACY_RESOURCE_URI]])
   server.registerResource(name,uri,{title:'Station·피클뮤즈 업무 이어가기',
     description:'기존 업무의 준비·응답·미확인 결과를 구분하는 선택 화면',mimeType:RESOURCE_MIME},

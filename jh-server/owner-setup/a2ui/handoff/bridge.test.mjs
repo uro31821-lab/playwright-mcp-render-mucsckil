@@ -44,8 +44,8 @@ test('SDK publishes strict contracts and code-only isolated resource without sto
   assert.equal(f.tools[1]._meta['openai/outputTemplate'],RESOURCE_URI);assert.equal(f.tools[2]._meta['openai/outputTemplate'],undefined);
   const resource=(await f.client.readResource({uri:RESOURCE_URI})).contents[0];assert.equal(resource.text,getHandoffWidgetHtml());
   assert.equal(resource.uri,RESOURCE_URI);
-  assert.equal(RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.2.html');
-  for(const uri of [LEGACY_RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.1.html']){
+  assert.equal(RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.3.html');
+  for(const uri of [LEGACY_RESOURCE_URI,'ui://jh-a2ui/handoff-v0.1.1.html','ui://jh-a2ui/handoff-v0.1.2.html']){
     const legacy=(await f.client.readResource({uri})).contents[0];
     assert.equal(legacy.uri,uri);assert.equal(legacy.mimeType,resource.mimeType);
     assert.equal(legacy.text,resource.text);

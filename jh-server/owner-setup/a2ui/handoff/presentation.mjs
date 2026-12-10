@@ -42,14 +42,20 @@ export function handoffText(model, selectedActionId = model.selectedActionId, {i
 export function handoffSelectionMessage(model, selection) {
   const action = model.actions.find(item => item.id === selection.actionId);
   if (!action) throw new Error('UNKNOWN_ACTION');
-  const lines = [`비서관리비서에게: “${model.subject.label}”의 “${action.label}”을 선택했습니다.`,
-    action.detail, '현재 원자료와 같은 업무인지 다시 대조한 뒤 이 검토를 이어가 주세요.'];
   // Source fields (including report.next) are shown for review only.
   // The host message carries the chosen operation, never report instructions.
+  if (model.domain === 'pickle') {
+    return [`비서관리비서님, “${model.subject.label}”에서 “${action.label}”을 선택했습니다.`,
+      '같은 업무인지 현재 원본과 대조하고, 앞선 결과와 조건만 다시 검토해 주세요.',
+      '외부 처리 결과는 미확인입니다. 중복 요청이나 발송·제출·취소·환급 신청은 하지 마세요.',
+      '새 외부 조회·발송 요청이 아닙니다.',
+      '인증·결제 승인이나 외부 실행 권한을 부여하지 않습니다.'].join('\n');
+  }
+  const lines = [`비서관리비서에게: “${model.subject.label}”의 “${action.label}”을 선택했습니다.`,
+    action.detail, '현재 원자료와 같은 업무인지 다시 대조한 뒤 이 검토를 이어가 주세요.'];
   if (model.safety.requiresResultInspection || action.intent === 'inspect_result')
     lines.push('앞선 요청의 원 결과를 먼저 확인하고 중복 요청을 보내지 말아 주세요.');
   if (model.safety.requiresNewReview) lines.push('현재 원 기록의 조건을 다시 검토해 주세요.');
-  if (model.domain === 'pickle') lines.push('제공된 원보고서의 검토 인계이며 새 외부 조회·발송 요청이 아닙니다.');
   lines.push('이 메시지는 같은 업무의 인계이며 인증·결제 승인이나 외부 실행 권한을 부여하지 않습니다.');
   return lines.join('\n');
 }
