@@ -172,6 +172,9 @@ export function createHostBridge(win, handlers = {}, options = {}) {
   const compactSelection = options.selectionProject || (snapshot => ({ taskId: snapshot.taskId, sourceRevision: snapshot.sourceRevision, selectedPeriod: snapshot.selectedPeriod }));
   const contextKey = options.contextKey || 'jhRevenueSelection';
   const cancelledMessage = options.cancelledMessage || '조회가 취소되었습니다. 대화의 기간과 수치를 확인해 주세요.';
+  const allowUserMessages = options.allowUserMessages === true;
+  const emptyHostResult = result => isObject(result) && Object.keys(result).every(key => key === '_meta') &&
+    (!has(result, '_meta') || isObject(result._meta));
   const pending = new Map();
   const prefix = `jh_revenue_${Math.random().toString(36).slice(2)}_`;
   let counter = 0;
@@ -293,12 +296,29 @@ export function createHostBridge(win, handlers = {}, options = {}) {
     if (!ready || stopped || !isObject(hostCapabilities.updateModelContext?.structuredContent)) return false;
     try {
       const result = await request('ui/update-model-context', { structuredContent: { [contextKey]: compactSelection(snapshot) } });
-      return isObject(result) && result.isError !== true;
+      return allowUserMessages ? emptyHostResult(result) : isObject(result) && result.isError !== true;
     } catch { return false; }
   };
   const persistSelection = async snapshot => {
     const stateSaved = saveWidgetState(snapshot);
     return { stateSaved, contextSaved: await updateModelContext(snapshot) };
+  };
+  const canSendUserMessage = () => allowUserMessages && ready && !stopped &&
+    isObject(hostCapabilities.message?.text) && isObject(hostCapabilities.updateModelContext?.structuredContent);
+  const sendUserMessage = async text => {
+    if (!canSendUserMessage()) return { status: 'unsupported' };
+    if (typeof text !== 'string' || !text.trim()) return { status: 'rejected' };
+    try {
+      const result = await request('ui/message', { role: 'user', content: [{ type: 'text', text }] });
+      if (isObject(result) && result.isError === true) return { status: 'rejected' };
+      // Only the standard empty result (with optional MCP metadata) confirms
+      // acceptance. An unexpected reply cannot prove that delivery failed.
+      return { status: emptyHostResult(result) ? 'accepted' : 'unknown' };
+    } catch (error) {
+      // A post exception, timeout or teardown may follow a delivered message.
+      // The caller preserves this uncertainty and must not automatically retry.
+      return { status: error?.message === 'HOST_REQUEST_REJECTED' ? 'rejected' : 'unknown' };
+    }
   };
   const openSource = async ref => {
     const href = safeSourceHref(ref);
@@ -316,7 +336,7 @@ export function createHostBridge(win, handlers = {}, options = {}) {
   };
   // MCP update-model-context is one-way model context, not a UI-state store.
   // Only the documented, optional OpenAI widgetState extension restores state.
-  return { connect, persistSelection, saveWidgetState, updateModelContext, openSource, notifySize, dispose,
+  return { connect, persistSelection, saveWidgetState, updateModelContext, canSendUserMessage, sendUserMessage, openSource, notifySize, dispose,
     getRecoveredSelection: () => recoveredWidgetState || win.openai?.widgetState || null };
 }
 

@@ -288,6 +288,104 @@ test('standard context is not treated as a widget-state store and missing capabi
   bridge.dispose();
 });
 
+test('user messages require explicit opt-in and standard text plus structured-context capabilities', async () => {
+  const supported = { message: { text: {} }, updateModelContext: { structuredContent: {} } };
+  for (const [options, hostCapabilities] of [
+    [{}, supported],
+    [{ allowUserMessages: true }, { message: { text: {} } }],
+    [{ allowUserMessages: true }, { updateModelContext: { structuredContent: {} } }],
+    [{ allowUserMessages: true }, { message: { text: true }, updateModelContext: { structuredContent: {} } }],
+  ]) {
+    const fixture = windowFixture(); const legacyMessages = [];
+    fixture.win.openai = { sendFollowUpMessage: message => legacyMessages.push(message) };
+    const bridge = createHostBridge(fixture.win, {}, options);
+    assert.equal(bridge.canSendUserMessage(), false);
+    const connected = bridge.connect(); fixture.initialize({ hostCapabilities }); await connected;
+    assert.equal(bridge.canSendUserMessage(), false);
+    assert.deepEqual(await bridge.sendUserMessage('선택한 항목을 같은 업무에서 검토해 주세요.'), { status: 'unsupported' });
+    assert.equal(fixture.sent.some(s => s.message.method === 'ui/message'), false);
+    assert.equal(legacyMessages.length, 0);
+    bridge.dispose();
+  }
+  const fixture = windowFixture(); fixture.win.parent = fixture.win;
+  const legacyMessages = [];
+  fixture.win.openai = { sendFollowUpMessage: message => legacyMessages.push(message) };
+  const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true });
+  await bridge.connect();
+  assert.equal(bridge.canSendUserMessage(), false);
+  assert.deepEqual(await bridge.sendUserMessage('선택을 검토해 주세요.'), { status: 'unsupported' });
+  assert.equal(legacyMessages.length, 0); bridge.dispose();
+});
+
+test('user message acceptance requires the standard empty acknowledgement and uses a text content array', async () => {
+  for (const [result, expected] of [
+    [{}, 'accepted'], [{ _meta: { receipt: 'synthetic' } }, 'accepted'],
+    [{ unexpected: true }, 'unknown'], [{ isError: false }, 'unknown'],
+    [null, 'unknown'], [{ _meta: null }, 'unknown'],
+  ]) {
+    const fixture = windowFixture();
+    const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true });
+    const connected = bridge.connect();
+    fixture.initialize({ hostCapabilities: { message: { text: {} }, updateModelContext: { structuredContent: {} } } });
+    await connected;
+    assert.equal(bridge.canSendUserMessage(), true);
+    const contextUpdate = bridge.updateModelContext({ taskId: 'synthetic-task', sourceRevision: 'synthetic-source', selectedPeriod: '2026-12' });
+    const contextRequest = fixture.sent.at(-1).message;
+    assert.equal(contextRequest.method, 'ui/update-model-context');
+    fixture.emit({ jsonrpc: '2.0', id: contextRequest.id, result });
+    assert.equal(await contextUpdate, expected === 'accepted');
+    assert.equal(fixture.sent.some(s => s.message.method === 'ui/message'), false);
+    const text = '선택한 항목을 같은 업무에서 검토해 주세요. 주문·예약·결제 요청이 아닙니다.';
+    const sent = bridge.sendUserMessage(text); const request = fixture.sent.at(-1).message;
+    assert.equal(request.method, 'ui/message');
+    assert.deepEqual(request.params, { role: 'user', content: [{ type: 'text', text }] });
+    fixture.emit({ jsonrpc: '2.0', id: request.id, result });
+    assert.deepEqual(await sent, { status: expected });
+    assert.equal(fixture.sent.some(s => s.message.method === 'tools/call'), false);
+    bridge.dispose();
+  }
+});
+
+test('an explicit user-message denial is rejected without a legacy retry', async () => {
+  for (const denial of ['rpc_error', 'isError']) {
+    const fixture = windowFixture(); const legacyMessages = [];
+    fixture.win.openai = { sendFollowUpMessage: message => legacyMessages.push(message) };
+    const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true });
+    const connected = bridge.connect();
+    fixture.initialize({ hostCapabilities: { message: { text: {} }, updateModelContext: { structuredContent: {} } } });
+    await connected;
+    const sent = bridge.sendUserMessage('선택을 검토해 주세요.'); const request = fixture.sent.at(-1).message;
+    fixture.emit(denial === 'rpc_error'
+      ? { jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Denied' } }
+      : { jsonrpc: '2.0', id: request.id, result: { isError: true } });
+    assert.deepEqual(await sent, { status: 'rejected' });
+    assert.equal(fixture.sent.filter(s => s.message.method === 'ui/message').length, 1);
+    assert.equal(legacyMessages.length, 0); bridge.dispose();
+  }
+});
+
+test('user-message timeout, teardown and post exception preserve an unknown delivery outcome', async () => {
+  for (const interruption of ['timeout', 'teardown', 'post_exception']) {
+    const fixture = windowFixture(); const legacyMessages = [];
+    fixture.win.openai = { sendFollowUpMessage: message => legacyMessages.push(message) };
+    const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true });
+    const connected = bridge.connect();
+    fixture.initialize({ hostCapabilities: { message: { text: {} }, updateModelContext: { structuredContent: {} } } });
+    await connected;
+    if (interruption === 'post_exception') {
+      const post = fixture.win.parent.postMessage;
+      fixture.win.parent.postMessage = (message, origin) => { post(message, origin); throw new Error('Delivery uncertain'); };
+    }
+    const sent = bridge.sendUserMessage('선택을 검토해 주세요.');
+    if (interruption === 'timeout') fixture.expireTimers();
+    else if (interruption === 'teardown') fixture.emit({ jsonrpc: '2.0', id: 'close-widget', method: 'ui/resource-teardown', params: {} });
+    assert.deepEqual(await sent, { status: 'unknown' });
+    assert.equal(fixture.sent.filter(s => s.message.method === 'ui/message').length, 1);
+    assert.equal(legacyMessages.length, 0);
+    assert.equal(fixture.timers.size, 0); bridge.dispose();
+  }
+});
+
 test('source opening uses the declared standard capability only for safe HTTPS URLs', async () => {
   const fixture = windowFixture(); const bridge = createHostBridge(fixture.win);
   const connected = bridge.connect(); fixture.initialize(); await connected;

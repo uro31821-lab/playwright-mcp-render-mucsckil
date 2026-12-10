@@ -9,12 +9,21 @@ import {createTropicalToolHandler, getTropicalWidgetHtml} from '../tropical/brid
 import {tropicalFixture} from '../tropical/fixtures.mjs';
 import {createOpsToolHandler, getOpsWidgetHtml} from '../ops/bridge.mjs';
 import {opsFixture} from '../ops/fixtures.mjs';
+import {createChoicesToolHandler, getChoicesWidgetHtml} from '../choices/bridge.mjs';
+import {choicesFixture} from '../choices/fixtures.mjs';
 
 const DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_ORIGIN = 'https://example.invalid/jh-a2ui/synthetic';
 const jsonForScript = value => JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
 
-export function syntheticFixture({invalidCatalog = false, view = 'revenue'} = {}) {
+export function syntheticFixture({invalidCatalog = false, view = 'revenue', domain = 'food'} = {}) {
+  if (view === 'choices') {
+    const request = choicesFixture(domain);
+    const result = createChoicesToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
+    if (result.isError || result.structuredContent?.status !== 'ready') throw Error('SYNTHETIC_CHOICES_RESULT_UNAVAILABLE');
+    if (invalidCatalog) result.structuredContent.a2ui[0].createSurface.catalogId = 'urn:jh:a2ui:synthetic-unsupported-catalog';
+    return {toolInput: {arguments: {request}}, result};
+  }
   if (view === 'ops') {
     const request = opsFixture();
     const result = createOpsToolHandler({session: syntheticSession})({request}, {_meta: syntheticMetadata});
@@ -64,12 +73,15 @@ function hostPage(fixture) {
     '<script src="/host.js"></script></body></html>';
 }
 
-function widgetPage(mode, view) {
-  const html = view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
-  if (mode !== 'openai') return html;
+function widgetPage(mode, view, widgetState = false) {
+  const html = view === 'choices' ? getChoicesWidgetHtml() : view === 'ops' ? getOpsWidgetHtml() : view === 'tropical' ? getTropicalWidgetHtml() : getRevenueWidgetHtml();
+  if (mode !== 'openai' && !widgetState) return html;
   // This deliberately emulates only the documented compatibility API. Pure MCP
   // mode receives no window.openai object and no invented state-recovery field.
-  const bootstrap = `<script>
+  const bootstrap = mode === 'mcp' ? `<script>
+    const harness=window.parent.__jhHarness;
+    window.openai={widgetState:harness.widgetState,setWidgetState:snapshot=>harness.saveWidgetState(snapshot)};
+  </script>` : `<script>
     const harness=window.parent.__jhHarness;
     window.openai={
       toolInput:harness.toolInput.arguments,
@@ -91,14 +103,17 @@ export async function startHarness() {
     if (request.method !== 'GET') return send(response, 405, 'text/plain', 'Synthetic GET-only host');
     try {
       const view = url.searchParams.get('view') || 'revenue';
-      if (!['revenue', 'tropical', 'ops'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      if (!['revenue', 'tropical', 'ops', 'choices'].includes(view)) return send(response, 400, 'text/plain', 'Invalid synthetic view');
+      const domain = url.searchParams.get('domain') || 'food';
+      if (!['food', 'shopping', 'reservation'].includes(domain)) return send(response, 400, 'text/plain', 'Invalid synthetic domain');
       if (url.pathname === '/') return send(response, 200, 'text/html', hostPage(syntheticFixture({view,
+        domain,
         invalidCatalog: url.searchParams.get('invalidCatalog') === '1'})));
       if (url.pathname === '/host.js') return send(response, 200, 'text/javascript', readFileSync(path.join(DIRECTORY, 'host.js'), 'utf8'));
       if (url.pathname === '/widget') {
         const mode = url.searchParams.get('mode') || 'mcp';
         if (!['mcp', 'openai', 'unsupported'].includes(mode)) return send(response, 400, 'text/plain', 'Invalid synthetic mode');
-        return send(response, 200, 'text/html', widgetPage(mode, view));
+        return send(response, 200, 'text/html', widgetPage(mode, view, url.searchParams.get('widgetState') === '1'));
       }
       if (url.pathname === '/favicon.ico') {response.writeHead(204).end(); return;}
       return send(response, 404, 'text/plain', 'Synthetic route not found');

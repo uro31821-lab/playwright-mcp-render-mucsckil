@@ -28,14 +28,16 @@ const ENVIRONMENT = {
   JH_PEER_PREPARATION_NOTICE_JSON: '{"event":"Synthetic A2UI event","pickup":"Synthetic A2UI counter"}'
 };
 
-// Preserve the four existing revenue/tropical combinations and add the new
-// board alone and all three together to check its independent registration.
-for (const [enabled, tropicalEnabled, opsEnabled] of [
-  [false, false, false], [true, false, false], [false, true, false],
-  [true, true, false], [false, false, true], [true, true, true]
+// Retain all six prior flag combinations; add choices alone and all four.
+// This observes the new registration in isolation and the actual combined tree.
+for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled] of [
+  [false, false, false, false], [true, false, false, false], [false, true, false, false],
+  [true, true, false, false], [false, false, true, false], [true, true, true, false],
+  [false, false, false, true], [true, true, true, true]
 ]) {
   test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
-    ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
+    ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF') +
+    ', choices ' + (choicesEnabled ? 'ON' : 'OFF'), {timeout: 90000}, () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'jh-a2ui-runtime-'));
     try {
       const host = path.join(directory, 'jh-server');
@@ -68,7 +70,8 @@ for (const [enabled, tropicalEnabled, opsEnabled] of [
         cwd: host, encoding: 'utf8', timeout: 65000, maxBuffer: 4 * 1024 * 1024,
         env: {PATH: process.env.PATH, ...ENVIRONMENT, ...(enabled ? {JH_A2UI_REVENUE_PILOT: '1'} : {}),
           ...(tropicalEnabled ? {JH_A2UI_TROPICAL_PILOT: '1'} : {}),
-          ...(opsEnabled ? {JH_A2UI_OPS_PILOT: '1'} : {})}
+          ...(opsEnabled ? {JH_A2UI_OPS_PILOT: '1'} : {}),
+          ...(choicesEnabled ? {JH_A2UI_CHOICES_PILOT: '1'} : {})}
       });
       assert.equal(run.status, 0, String(run.error || '') + '\n' + run.stderr + '\n' + run.stdout);
       const line = run.stdout.split('\n').find(value => value.startsWith(LABEL));
@@ -77,6 +80,7 @@ for (const [enabled, tropicalEnabled, opsEnabled] of [
       assert.equal(receipt.pilotEnabled, enabled);
       assert.equal(receipt.tropicalEnabled, tropicalEnabled);
       assert.equal(receipt.opsEnabled, opsEnabled);
+      assert.equal(receipt.choicesEnabled, choicesEnabled);
       assert.equal(receipt.generatedRuntime, true);
       assert.equal(receipt.noAuth, 401);
       assert.equal(receipt.wrongBearer, 401);
@@ -94,6 +98,8 @@ for (const [enabled, tropicalEnabled, opsEnabled] of [
       assert.equal(receipt.tropicalOwnerResult, tropicalEnabled);
       assert.equal(receipt.opsCatalogues, opsEnabled ? 2 : 0);
       assert.equal(receipt.opsOwnerResult, opsEnabled);
+      assert.equal(receipt.choicesCatalogues, choicesEnabled ? 2 : 0);
+      assert.equal(receipt.choicesOwnerResult, choicesEnabled);
       assert.equal(receipt.externalFetchAttempts, 0);
       assert.equal(receipt.phoneJobs, 0);
       assert.equal(receipt.production, false);

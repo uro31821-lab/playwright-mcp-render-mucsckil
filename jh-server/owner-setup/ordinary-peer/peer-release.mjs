@@ -18,6 +18,7 @@ export function composePeer(source){
     'import {registerA2uiTools} from "../a2ui/bridge.mjs";\n'+
     'import {registerTropicalA2uiTools} from "../a2ui/tropical/bridge.mjs";\n'+
     'import {registerOpsA2uiTools} from "../a2ui/ops/bridge.mjs";\n'+
+    'import {registerChoicesA2uiTools} from "../a2ui/choices/bridge.mjs";\n'+
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
@@ -56,6 +57,8 @@ export function composePeer(source){
     registerTropicalA2uiTools({z,register,server,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
     registerOpsA2uiTools({z,register,server,
+      session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
+    registerChoicesA2uiTools({z,register,server,
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
