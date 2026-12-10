@@ -71,7 +71,9 @@ test('철회·상충·순서 미확인·미지원·중복 항목에는 기존 �
   }
   assert.ok(f.run([pref('출력 형식','요약'),pref('출력 형식','전체')]).startsWith(f.text));
   assert.ok(f.run([pref('출력 형식','요약',{records:[]})]).startsWith(f.text));
-  assert.match(f.run([pref('출력 형식','요약',{records:[record('출력 형식','요약'),record('출력 형식',null,{scope:'once',occasion:binding,action:'set'})]},)]),/개인 맞춤 표시/);
+  const missingOnce=pref('출력 형식','요약',{occasion:binding,records:[record('출력 형식','요약'),record('출력 형식',null,{scope:'once',occasion:binding,action:'set'})]});
+  assert.ok(f.run([missingOnce]).startsWith(f.text));
+  assert.match(f.run([missingOnce]),/상충 또는 값 미확인/);
 });
 test('변경 기록·복구 안내를 선호 요약으로 덮지 않고 다른 업무를 자동 선택하지 않는다',()=>{
   const f=setup();
