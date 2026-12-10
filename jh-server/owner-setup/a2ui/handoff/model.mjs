@@ -1,3 +1,4 @@
+import {displayedChoiceMatches} from '../numbered-choice.mjs';
 /** A source-bound display and handoff, never an approval or transaction engine. */
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
@@ -115,6 +116,7 @@ export async function resolveHandoffSelection(input,selectionInput,options={}){
   const {model,projection}=await build(input,options),selection=s.data;
   if(selection.taskId!==model.taskId||selection.sourceRevision!==model.sourceRevision||
     selection.contextBinding!==handoffContextBinding(options.bindingKey,model))fail('SELECTION_BINDING_MISMATCH');
+  if(!displayedChoiceMatches(model.actions,selection.actionId,selection.displayedChoice))fail('DISPLAYED_CHOICE_MISMATCH');
   const action=projection.actions.find(a=>a.id===selection.actionId);if(!action)fail('ACTION_NOT_FOUND');
   return resolutionSchema.parse({status:'selection_checked_against_current_source',domain:model.domain,taskId:model.taskId,
     actionId:action.id,label:action.label,sourceRevision:model.sourceRevision,resolution:action.resolution,
