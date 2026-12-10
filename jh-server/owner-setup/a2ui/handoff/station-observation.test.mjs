@@ -436,3 +436,88 @@ test('연결 중단과 복구는 기존 선택 결속을 무효화하며 결과 
   assert.notEqual(recovered.sourceRevision,interrupted.sourceRevision);
   await assert.rejects(resolveHandoffSelection(request,choice(interrupted,'inspect-record'),options),/SELECTION_BINDING_MISMATCH/);
 });
+
+test('검토 범위와 원 서비스 결제 대상을 구분하고 원래 금액·조건을 표시한다',async()=>{
+  const raw=job(),before=clone(raw),f=ports([raw]),key='a'.repeat(64);
+  const options={bindingKey:key,service:f.service,session,metadata,now:NOW};
+  const model=await buildHandoffModel(request,options);
+  const inspect=model.actions.find(a=>a.id==='inspect-record'),open=model.actions.find(a=>a.id==='open-user-surface');
+  const values=Object.fromEntries(open.fields.map(x=>[x.label,x.value]));
+  assert.equal(inspect.fields.find(x=>x.label==='이번 선택의 범위').value,'같은 업무의 원 기록 조회만 준비');
+  assert.equal(values['이번 선택의 범위'],'기존 사용자 작업창 연결 준비만');
+  assert.match(values['승인·외부 실행'],/승인이 아님/);
+  assert.equal(values['원 기록 판매처'],'합성 판매처');
+  assert.equal(values['원 기록 상품·업무'],'합성 상품');
+  assert.equal(values['원 기록 총액'],'230,000원 (KRW)');
+  assert.equal(values['원 선택 조건 1'],'수량 1');
+  assert.equal(values['원 선택 조건 2'],'선택 색상 검정');
+  assert.match(values['관찰된 최종 버튼'],/결제하기 · 사용자 직접 조작 전용/);
+  assert.match(values['입력·승인 위치'],/비밀번호·OTP·카드정보는 대화에 입력하지 않음/);
+  assert.match(handoffText(model),/이번 선택의 범위: 기존 사용자 작업창 연결 준비만/);
+  assert.match(handoffText(model),/승인·외부 실행: 인증·결제·예약 확정 또는 외부 실행 승인이 아님/);
+  const selection={schema:'jh.a2ui.handoff-selection.v1',taskId:model.taskId,sourceRevision:model.sourceRevision,
+    contextBinding:handoffContextBinding(key,model),actionId:open.id};
+  const resolved=await resolveHandoffSelection(request,selection,options);
+  assert.equal(resolved.resolution.kind,'station_phone');
+  assert.equal(resolved.externalExecutionAllowed,false);
+  assert.equal(resolved.authorizesExecution,false);
+  assert.deepEqual(raw,before);
+  assert.deepEqual(f.calls.map(x=>x[0]),['status','health','status','health']);
+});
+
+test('본인인증·보안 확인·일반 입력은 결제 승인으로 표시하지 않고 누락 금액을 추측하지 않는다',async()=>{
+  for(const reason of ['authentication','challenge',null]){
+    const raw=job();
+    delete raw.result.summary;delete raw.result.finalControl;
+    if(reason){
+      raw.status='needs_user';raw.result.state='needs_user';
+      raw.result.reason=reason==='authentication'?'checkout_authentication_required':'checkout_challenge_required';
+      raw.result.handoff={surface:'hospital_pc_window',reason};
+    }else{
+      raw.result.state='ready';delete raw.result.reason;delete raw.result.handoff;
+    }
+    const out=await ports([raw]).project();
+    const open=out.actions.find(a=>a.id==='open-user-surface');
+    assert.ok(open);
+    const v=Object.fromEntries(open.fields.map(x=>[x.label,x.value]));
+    assert.match(v['다음 확인'],reason==='authentication'?/로그인·본인인증/:reason==='challenge'?/보안 확인/:/옵션·필수 입력/);
+    assert.equal(v['원 기록 총액'],null);
+    assert.equal(v['관찰된 최종 버튼'],null);
+    assert.match(v['승인·외부 실행'],/승인이 아님/);
+    assert.match(v['입력·승인 위치'],/사용자 전용 화면/);
+  }
+});
+
+test('조건 변경 또는 진행 미확인 시 원 기록 확인만 제공하고 이전 금액은 원 기록으로 표시한다',async()=>{
+  const changed=job();changed.result.reason='checkout_review_changed';
+  for(const [raw,receiver,notice] of [[changed,health(),/변경된 주문 내용/],
+    [job(),{status:'service_unavailable'},/현재 단계 미확인/],
+    [{status:'outcome_unknown',jobId:id(1),taskDigest:'1'.repeat(64)},health(),/현재 단계 미확인/]]){
+    const out=await ports([raw],{receiver}).project();
+    assert.deepEqual(out.actions.map(a=>a.id),['inspect-record']);
+    const v=Object.fromEntries(out.actions[0].fields.map(x=>[x.label,x.value]));
+    assert.match(v['다음 확인'],notice);
+    assert.equal(v['원 기록 총액'],raw.result?'230,000원 (KRW)':null);
+    assert.match(v['승인·외부 실행'],/승인이 아님/);
+    assert.equal(out.safety.currentExternalResultVerified,false);
+  }
+});
+
+test('선택 조건 표시 한도를 지키고 생략된 조건 변경도 새 검토가 필요하다',async()=>{
+  const raw=job();raw.result.summary.amount=Number.MAX_SAFE_INTEGER;
+  raw.result.summary.selectedOptions=Array.from({length:30},(_,i)=>'합성 조건 '+(i+1));
+  const f=ports([raw]),key='a'.repeat(64),options={bindingKey:key,service:f.service,session,metadata,now:NOW};
+  const old=await buildHandoffModel(request,options);
+  const open=old.actions.find(a=>a.id==='open-user-surface');
+  assert.equal(open.fields.length,20);
+  const v=Object.fromEntries(open.fields.map(x=>[x.label,x.value]));
+  assert.equal(v['원 기록 총액'],'9,007,199,254,740,991원 (KRW)');
+  assert.equal(v['추가 원 선택 조건'],'21개 · 전체 조건은 원 작업창에서 확인');
+  const selection={schema:'jh.a2ui.handoff-selection.v1',taskId:old.taskId,sourceRevision:old.sourceRevision,
+    contextBinding:handoffContextBinding(key,old),actionId:open.id};
+  raw.result.summary.selectedOptions[29]='변경된 마지막 합성 조건';
+  await assert.rejects(resolveHandoffSelection(request,selection,options),/SELECTION_BINDING_MISMATCH/);
+  raw.result.summary.selectedOptions[29]='합성 조건 30';
+  raw.result.finalControl.label='다시 확인할 결제 버튼';
+  await assert.rejects(resolveHandoffSelection(request,selection,options),/SELECTION_BINDING_MISMATCH/);
+});

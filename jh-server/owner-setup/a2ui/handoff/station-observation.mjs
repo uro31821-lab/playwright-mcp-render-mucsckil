@@ -189,6 +189,38 @@ function jobPresentation(job) {
   return ['ready', '주문 준비 기록 확인', '원 PC 단계의 준비 결과입니다. 현재 판매처 결과를 재조회하거나 거래 완료를 확인한 상태는 아닙니다.'];
 }
 
+/** Review scope and historical approval subject from the normalized receipt.
+ * Never collect input values or prepare a final payment/approval operation. */
+function stationReviewFields(job,{open,uncertain,changed,showTerms}) {
+  const result=job.result,summary=result?.summary,reason=result?.handoff?.reason;
+  const directCheck=uncertain?'현재 단계 미확인 · 기존 원 결과 확인 우선':
+    changed?'변경된 주문 내용·금액·선택 조건의 재검토':
+    reason==='authentication'?'원 서비스 로그인·본인인증을 사용자가 직접 확인':
+    reason==='challenge'?'원 서비스 보안 확인을 사용자가 직접 수행':
+    ['ready_for_payment','user_control'].includes(result?.state)?'최신 주문 조건·총액·최종 결제를 원 서비스 화면에서 직접 확인':
+    result?.state==='ready'?'원 작업창의 옵션·필수 입력 항목 확인':
+    result?.state==='needs_user'?'원 작업창의 사용자 확인 항목 확인':'원 작업 기록과 현재 상태 대조';
+  const fields=[
+    field('이번 선택의 범위',open?'기존 사용자 작업창 연결 준비만':'같은 업무의 원 기록 조회만 준비'),
+    field('승인·외부 실행', '인증·결제·예약 확정 또는 외부 실행 승인이 아님'),
+    field('원 기록 단계',jobPresentation(job)[1]),
+    field('다음 확인',directCheck)
+  ];
+  if(!showTerms)return fields;
+  fields.push(field('입력·승인 위치','해당 서비스의 사용자 전용 화면 · 비밀번호·OTP·카드정보는 대화에 입력하지 않음'),
+    field('원 결과 기록 시각',result?iso(result.execution.finishedAt):null),
+    field('원 기록 판매처',summary?.merchant??null),
+    field('원 기록 상품·업무',summary?.purpose??null),
+    field('원 기록 총액',summary?`${summary.amount.toLocaleString('ko-KR')}원 (KRW)`:null),
+    field('관찰된 최종 버튼',result?.finalControl?result.finalControl.label+' · 사용자 직접 조작 전용':null));
+  const conditions=summary?.selectedOptions??[];
+  const available=20-fields.length;
+  const shown=conditions.length>available?available-1:available;
+  conditions.slice(0,shown).forEach((value,i)=>fields.push(field('원 선택 조건 '+(i+1),value)));
+  if(conditions.length>shown)fields.push(field('추가 원 선택 조건',`${conditions.length-shown}개 · 전체 조건은 원 작업창에서 확인`));
+  return fields;
+}
+
 function jobRecord(job, index, checkedAt) {
   const [state, statusLabel, initialDetail] = jobPresentation(job), result = job.result;
   const fields = [], sources = originalSources(result);
@@ -321,16 +353,17 @@ export async function projectStationHandoff(request, {service, session, metadata
     detail: '수신기 준비 상태와 개별 주문·인증·결제 결과는 별도로 확인합니다. 기존 작업 기록만 조회했으며 판매처 결과를 새로 조회하지 않았습니다.',
     recordedAt: iso(health?.lastSeenAt), checkedAt,
     fields: [field('검토된 사이트 설정', healthMissing || health.checkoutProfiles.status === 'unavailable' ? '현재 확인 불가' : `${health.checkoutProfiles.profiles.length}개`)], sources: []});
+  const canPrepareUserSurface = !uncertain && !changed && userRequired && receiverReady && !['returned', 'closed'].includes(phone?.status);
   const actions = [{id: 'inspect-record', label: changed ? '변경된 주문 내용 다시 확인' : '같은 작업 기록 다시 확인',
     intent: changed ? 'review_changed_terms' : 'inspect_result',
     detail: changed ? '같은 주문창의 새 조건을 검토합니다. 원 작업 기록 조회만 준비하며, 이전 확인이나 결제 권한을 넘기지 않습니다.' :
       '기존 작업 상태 조회를 준비합니다. 판매처 거래 조회·새 주문·재결제를 시작하지 않습니다.',
-    fields: [], sources: originalSources(latest.result),
+    fields: stationReviewFields(latest,{open:false,uncertain,changed,showTerms:!canPrepareUserSurface}), sources: originalSources(latest.result),
     resolution: {kind: 'station_status', tool: 'jh_station_checkout_status', arguments: {jobId: latest.jobId}}}];
-  if (!uncertain && !changed && userRequired && receiverReady && !['returned', 'closed'].includes(phone?.status)) {
+  if (canPrepareUserSurface) {
     actions.push({id: 'open-user-surface', label: '같은 작업의 휴대폰 창으로 이어가기', intent: 'open_user_surface',
       detail: '기존 사용자 작업창 연결 요청만 준비합니다. 실제 연결은 원 도구가 다시 대조하며, 인증과 최종 결제는 사용자가 해당 화면에서 직접 처리합니다.',
-      fields: [], sources: originalSources(latest.result),
+      fields: stationReviewFields(latest,{open:true,uncertain,changed,showTerms:true}), sources: originalSources(latest.result),
       resolution: {kind: 'station_phone', tool: 'jh_station_phone', arguments: {operation: 'open', jobId: latest.jobId}}});
   }
   const {lastSeenAt: _lastSeenAt, phoneControl, ...healthConditions} = health ?? {status:'service_unavailable',phoneControl:{status:'unavailable'}};
