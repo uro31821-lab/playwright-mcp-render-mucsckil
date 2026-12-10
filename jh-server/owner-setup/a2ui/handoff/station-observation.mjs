@@ -219,12 +219,26 @@ export async function projectStationHandoff(request, {service, session, metadata
       !UUID.test(request.jobId) || (request.channelId != null && !HEX.test(request.channelId)) || !timestamp(now))
     fail('A2UI_HANDOFF_STATION_INVALID_REQUEST');
   const checkout = service?.checkout;
-  if (!checkout || typeof checkout.status !== 'function' || typeof checkout.health !== 'function' ||
-      typeof session !== 'function' || (request.channelId && typeof checkout.phone !== 'function'))
+  if (!checkout || typeof checkout.status !== 'function' || typeof session !== 'function')
     fail('A2UI_HANDOFF_STATION_UNAVAILABLE');
   const call = async (method, args) => {
     try {return await checkout[method](args, session, metadata);}
     catch {fail('A2UI_HANDOFF_STATION_UNAVAILABLE');}
+  };
+  // After a complete, authorized original job read, a supplemental connection
+  // outage may hide current progress but must not erase its historical receipt.
+  // Explicit access denial, malformed data and unexpected exceptions still fail.
+  const supplemental = async (method,args) => {
+    if (typeof checkout[method] !== 'function') return {missing:true};
+    let raw;
+    try {raw=await checkout[method](args,session,metadata);}
+    catch (error) {
+      if (['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH',
+        'UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT'].includes(error?.code)) return {missing:true};
+      fail('A2UI_HANDOFF_STATION_UNAVAILABLE');
+    }
+    if (exact(raw,['status']) && raw.status==='service_unavailable') return {missing:true};
+    return {missing:false,raw};
   };
   const jobs = [], visited = new Set();
   let next = request.jobId, sourceSession = null, sourceMerchant = null, sourceWorker = null;
@@ -245,8 +259,12 @@ export async function projectStationHandoff(request, {service, session, metadata
     jobs.push(job);
     next = job.phoneContinuationJobId;
   }
-  let phone = request.channelId ? normalizePhone(await call('phone', {operation: 'status', channelId: request.channelId}), request.channelId, jobs, now) : null;
-  const health = normalizeHealth(await call('health', {}), now);
+  const phoneRead = request.channelId ? await supplemental('phone',{operation:'status',channelId:request.channelId}) : null;
+  const phoneMissing = phoneRead?.missing === true;
+  let phone = phoneRead && !phoneMissing ? normalizePhone(phoneRead.raw,request.channelId,jobs,now) : null;
+  const healthRead = await supplemental('health',{});
+  const healthMissing = healthRead.missing;
+  const health = healthMissing ? null : normalizeHealth(healthRead.raw,now);
   // A live channel may expire while the final receiver read is pending.
   // Preserve the original status action, but retire the phone resolution.
   if (phone?.expiresAt !== undefined) {
@@ -259,7 +277,22 @@ export async function projectStationHandoff(request, {service, session, metadata
   const changed = draftChanged || latest.reason === 'checkout_review_changed' || latest.result?.reason === 'checkout_review_changed';
   const phoneUncertain = phone && (['unavailable', 'outcome_unknown', 'working', ...UNCERTAIN_STATES].includes(phone.status) ||
     phone.jobId !== latest.jobId || draftChanged || heldSteps.includes(phone.preparation));
-  const uncertain = UNCERTAIN_STATES.includes(latest.status) || !latest.result || !!phoneUncertain;
+  const progressGap = healthMissing || phoneMissing || health?.status !== 'ready' || phone?.status === 'unavailable';
+  const uncertain = UNCERTAIN_STATES.includes(latest.status) || !latest.result || !!phoneUncertain || progressGap;
+  if (progressGap) {
+    // A prior receipt is historical, not evidence of the current execution
+    // stage. Queue states without a receipt have no confirmed result time.
+    const lastReceipt = [...jobs].reverse().find(job=>job.result);
+    const missing = [];
+    if (healthMissing || health?.status !== 'ready') missing.push('실행기 연결');
+    if (phoneMissing || phone?.status === 'unavailable') missing.push('휴대폰 채널');
+    records.unshift({id:'station-progress-gap',label:'현재 진행 상황',state:'unconfirmed',
+      statusLabel:'현재 단계 미확인',
+      detail:'현재 '+missing.join('·')+' 응답이 확인되지 않았습니다. 아래 원 작업 기록은 확인된 당시 기록이며 현재 진행이나 거래 완료를 뜻하지 않습니다. 원 결과 확인 전 재전송·재결제하지 않습니다.',
+      recordedAt:lastReceipt ? iso(lastReceipt.result.execution.finishedAt) : null,checkedAt,
+      fields:[field('마지막 실행기 결과 기록',lastReceipt ? jobPresentation(lastReceipt)[1] : null),
+        field('마지막 결과 기록 시각',lastReceipt ? iso(lastReceipt.result.execution.finishedAt) : null)],sources:originalSources(lastReceipt?.result)});
+  }
   const userRequired = ['ready', 'needs_user', 'ready_for_payment', 'user_control'].includes(latest.result?.state);
   if (phone) {
     const returned = phone.status === 'returned', closed = phone.status === 'closed';
@@ -278,13 +311,16 @@ export async function projectStationHandoff(request, {service, session, metadata
         '기존 채널의 상태만 읽었습니다. 이 화면은 인증이나 결제를 실행하지 않으며 비공개 화면·입력을 받지 않습니다.',
       recordedAt: null, checkedAt, fields, sources: []});
   }
-  const receiverReady = health.status === 'ready' && health.phoneControl.status === 'ready' &&
+  if (phoneMissing) records.push({id:'station-phone',label:'기존 휴대폰 채널',state:'unconfirmed',
+    statusLabel:'휴대폰 응답 미확인',detail:'현재 채널 상태를 확인할 수 없습니다. 기존 작업 기록을 유지하며 새 채널을 열지 않습니다.',
+    recordedAt:null,checkedAt,fields:[],sources:[]});
+  const receiverReady = health?.status === 'ready' && health.phoneControl.status === 'ready' &&
     sameWorker(health.worker, latest.worker) && sameWorker(health.worker, health.phoneControl.worker);
   records.push({id: 'station-receiver', label: '원 실행기 연결', state: receiverReady ? 'ready' : 'unconfirmed',
-    statusLabel: receiverReady ? '휴대폰 채널 수신 준비 확인' : '휴대폰 연결 준비 미확인',
+    statusLabel: receiverReady ? '휴대폰 채널 수신 준비 확인' : healthMissing ? '원 실행기 응답 미확인' : '휴대폰 연결 준비 미확인',
     detail: '수신기 준비 상태와 개별 주문·인증·결제 결과는 별도로 확인합니다. 기존 작업 기록만 조회했으며 판매처 결과를 새로 조회하지 않았습니다.',
-    recordedAt: iso(health.lastSeenAt), checkedAt,
-    fields: [field('검토된 사이트 설정', health.checkoutProfiles.status === 'unavailable' ? '현재 확인 불가' : `${health.checkoutProfiles.profiles.length}개`)], sources: []});
+    recordedAt: iso(health?.lastSeenAt), checkedAt,
+    fields: [field('검토된 사이트 설정', healthMissing || health.checkoutProfiles.status === 'unavailable' ? '현재 확인 불가' : `${health.checkoutProfiles.profiles.length}개`)], sources: []});
   const actions = [{id: 'inspect-record', label: changed ? '변경된 주문 내용 다시 확인' : '같은 작업 기록 다시 확인',
     intent: changed ? 'review_changed_terms' : 'inspect_result',
     detail: changed ? '같은 주문창의 새 조건을 검토합니다. 원 작업 기록 조회만 준비하며, 이전 확인이나 결제 권한을 넘기지 않습니다.' :
@@ -297,16 +333,16 @@ export async function projectStationHandoff(request, {service, session, metadata
       fields: [], sources: originalSources(latest.result),
       resolution: {kind: 'station_phone', tool: 'jh_station_phone', arguments: {operation: 'open', jobId: latest.jobId}}});
   }
-  const {lastSeenAt: _lastSeenAt, phoneControl, ...healthConditions} = health;
+  const {lastSeenAt: _lastSeenAt, phoneControl, ...healthConditions} = health ?? {status:'service_unavailable',phoneControl:{status:'unavailable'}};
   const {observedAt: _phoneObservedAt, ...phoneConditions} = phoneControl;
   return {
     domain: 'station', identity: {kind: 'checkout', jobId: request.jobId},
-    revisionInputs: {jobId: request.jobId, channelId: request.channelId ?? null, jobs, phone,
+    revisionInputs: {jobId: request.jobId, channelId: request.channelId ?? null, jobs, phone:phoneMissing ? {status:'service_unavailable'} : phone,
       receiver: {...healthConditions, phoneControl: phoneConditions}},
     source: {ref: SOURCE_REF, label: '기존 Station 작업 기록', recordedAt: latest.result ? iso(latest.result.execution.finishedAt) : null,
-      observedAt: checkedAt, kind: 'station_records', freshnessLabel: '원 작업 기록 조회 · 현재 판매처 거래 결과 재확인 없음'},
+      observedAt: checkedAt, kind: 'station_records', freshnessLabel: progressGap ? '원 작업 기록 조회 · 현재 진행 단계 미확인 · 판매처 거래 결과 재확인 없음' : '원 작업 기록 조회 · 현재 판매처 거래 결과 재확인 없음'},
     subject: {label: '같은 주문·예약 준비 작업', kind: 'checkout'}, records, actions,
-    safety: {requiresResultInspection: uncertain, requiresNewReview: changed, userControlsRequired: userRequired,
+    safety: {requiresResultInspection: uncertain, requiresNewReview: changed, userControlsRequired: userRequired && !progressGap,
       currentExternalResultVerified: false, automaticReplayAllowed: false}
   };
 }
