@@ -174,7 +174,9 @@ function jobRecord(job, index, checkedAt) {
 
 /** The caller supplies only locators; every observed state comes from the
  * original Station service, with its own owner/chat authorization unchanged. */
-export async function projectStationHandoff(request, {service, session, metadata, now = Date.now()} = {}) {
+export async function projectStationHandoff(request, {service, session, metadata, now: startedAt,
+  clock = startedAt === undefined ? Date.now : () => startedAt} = {}) {
+  const now = startedAt === undefined ? clock() : startedAt;
   if (!exact(request, ['domain', 'jobId'], ['channelId']) || request.domain !== 'station' ||
       !UUID.test(request.jobId) || (request.channelId != null && !HEX.test(request.channelId)) || !timestamp(now))
     fail('A2UI_HANDOFF_STATION_INVALID_REQUEST');
@@ -205,8 +207,15 @@ export async function projectStationHandoff(request, {service, session, metadata
     jobs.push(job);
     next = job.phoneContinuationJobId;
   }
-  const phone = request.channelId ? normalizePhone(await call('phone', {operation: 'status', channelId: request.channelId}), request.channelId, jobs, now) : null;
+  let phone = request.channelId ? normalizePhone(await call('phone', {operation: 'status', channelId: request.channelId}), request.channelId, jobs, now) : null;
   const health = normalizeHealth(await call('health', {}), now);
+  // A live channel may expire while the final receiver read is pending.
+  // Preserve the original status action, but retire the phone resolution.
+  if (phone?.expiresAt !== undefined) {
+    const finishedAt = clock();
+    if (!timestamp(finishedAt)) invalid();
+    if (phone.expiresAt <= finishedAt) phone = {status: 'unavailable', reason: 'phone_expired'};
+  }
   const latest = jobs.at(-1), checkedAt = iso(now), records = jobs.map((job, i) => jobRecord(job, i, checkedAt));
   const changed = latest.reason === 'checkout_review_changed' || latest.result?.reason === 'checkout_review_changed';
   const phoneUncertain = phone && (['unavailable', 'outcome_unknown', 'working', ...UNCERTAIN_STATES].includes(phone.status) || phone.jobId !== latest.jobId);

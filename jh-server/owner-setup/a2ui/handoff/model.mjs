@@ -68,10 +68,11 @@ const semanticRecords=(records,domain)=>records.map(({checkedAt,...rest})=>{
   return rest;
 });
 
-async function build(input,{bindingKey:key,service,session,metadata,now=Date.now()}={}){
+async function build(input,{bindingKey:key,service,session,metadata,now:fixedAt,clock=fixedAt===undefined?Date.now:()=>fixedAt}={}){
+  const now=clock();
   bindingKey(key);if(!Number.isSafeInteger(now)||now<0)fail('TIME_INVALID');
   const request=validateHandoffRequest(input);
-  const projection=request.domain==='station'?await projectStationHandoff(request,{service,session,metadata,now})
+  const projection=request.domain==='station'?await projectStationHandoff(request,{service,session,metadata,now,clock})
     :projectPickleHandoff(request,{now});
   assertHandoffJson(projection,2*MAX_HANDOFF_REQUEST_BYTES);
   if(!object(projection)||Object.keys(projection).sort().join(',')!==

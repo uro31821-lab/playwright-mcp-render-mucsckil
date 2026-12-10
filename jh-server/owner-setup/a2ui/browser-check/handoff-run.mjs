@@ -4,6 +4,8 @@ import {mkdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {chromium} from 'playwright';
 import {startHarness} from './server.mjs';
+import {syntheticMetadata, syntheticSession} from '../fixtures.mjs';
+import {createHandoffResolveHandler} from '../handoff/bridge.mjs';
 
 const args = process.argv.slice(2);
 if (args.length && (args.length !== 2 || args[0] !== '--output')) throw Error('Usage: node browser-check/handoff-run.mjs [--output DIRECTORY]');
@@ -61,8 +63,9 @@ async function choose(page, item, keyboard = false) {
   await actionDetails(page, item);
   return {...timing, clock: 'iframe performance.now', operation: 'DOM selection and immediate detail observation'};
 }
-async function review(page, data, item) {
-  await action(page, 'review').click(); await widget(page).locator('.jh-handoff-review').waitFor({state: 'visible'});
+async function review(page, data, item, touch = false) {
+  if (touch) await action(page, 'review').tap(); else await action(page, 'review').click();
+  await widget(page).locator('.jh-handoff-review').waitFor({state: 'visible'});
   const preview = await widget(page).locator('.jh-message-preview').innerText();
   assert(preview.includes(item.label)); assert(preview.includes(data.model.subject.label));
   assert(preview.includes('인증·결제 승인이나 외부 실행 권한을 부여하지 않습니다'));
@@ -281,14 +284,48 @@ async function acceptedRevision(page, data) {
   await poll(() => root(page).getAttribute('data-source-revision'), value => value === data.model.sourceRevision, 'New source facts were not displayed');
 }
 
+async function unselected(page) {
+  assert.equal(await root(page).getAttribute('data-view'), 'browse');
+  assert.equal(await widget(page).locator('button[aria-pressed="true"]').count(), 0);
+  assert.equal(await widget(page).locator('.jh-handoff-detail').isHidden(), true);
+  const state = (await snapshot(page)).widgetState;
+  assert.equal(state.selectedActionId, null); assert.equal(state.handoff, null);
+}
+async function reopenByTouch(page) {
+  const before = await snapshot(page);
+  await page.locator('#reopen').tap();
+  await poll(() => snapshot(page), host => host.ready === before.ready + 1 && host.widgetWrites.length > before.widgetWrites.length,
+    'Reopened frame did not process its source');
+}
+async function checkCapturedSelection(page, entry) {
+  // Pass the actual conversation context through the resolver in Node. The
+  // widget has no tool access, even in this synthetic host.
+  const selection = entry.contextAtSend.structuredContent.jhHandoffSelection.confirmedSelection;
+  const request = await page.evaluate(() => window.__jhHarness.toolInput.arguments.request);
+  const resolve = createHandoffResolveHandler({session: syntheticSession, now: () => Date.parse(request.source.observedAt)});
+  const result = await resolve({request, selection}, {_meta: syntheticMetadata});
+  assert.equal(result.structuredContent.status, 'selection_checked_against_current_source');
+  const checked = result.structuredContent.resolution;
+  assert.equal(checked.taskId, selection.taskId); assert.equal(checked.actionId, selection.actionId);
+  assert.equal(checked.sourceRevision, selection.sourceRevision); assert.equal(checked.resolution.kind, 'pickle_source_review');
+  assert.equal(checked.externalExecutionAllowed, false); assert.equal(checked.authorizesExecution, false);
+  const changed = structuredClone(request); changed.report.summary += ' · 가상 원문 수정';
+  const other = structuredClone(request); other.source.taskId += '-other';
+  for (const [source, metadata] of [[changed, syntheticMetadata], [other, syntheticMetadata],
+    [request, {...syntheticMetadata, 'openai/session': 'another-synthetic-chat'}]]) {
+    const denied = await resolve({request: source, selection}, {_meta: metadata});
+    assert.equal(denied.isError, true); assert.equal(denied.structuredContent.status, 'A2UI_HANDOFF_SELECTION_BINDING_MISMATCH');
+  }
+}
+
 const cases = [
   {id: 'handoff-station-changed-and-uncertain', width: 390, parameters: {domain: 'station', widgetState: '1', delay: '1000'}, run: async page => {
     const base = await payload(page), item = base.model.actions[0], initial = await layout(page, base), initialRecords = await records(page, base);
     assert.equal(await widget(page).locator('button[aria-pressed="true"]').count(), 0);
     const selection = await choose(page, item, true); await review(page, base, item); await action(page, 'back').click(); await selected(page, item);
-    await review(page, base, item); await action(page, 'cancel').click(); await selected(page, item);
+    await review(page, base, item); await action(page, 'cancel').click(); await unselected(page);
     const local = await snapshot(page); assert.equal(local.contexts.length, 0); assert.equal(local.userMessages.length, 0);
-    await review(page, base, item);
+    await choose(page, item); await review(page, base, item);
     const immediate = await action(page, 'confirm').evaluate(button => {
       const node = button.ownerDocument.getElementById('jh-a2ui-handoff-root'), startedAt = performance.now(); button.click();
       const delivery = node.dataset.delivery; window.parent.__jhHarness.deliverVariant('changed');
@@ -319,6 +356,62 @@ const cases = [
       sourceChangeStopsOldAckMessage: true, oldRevisionIgnored: true, equalTimeConflictBlocked: true,
       unresolvedDeliverySurvivesFreshFactsAndReopen: true, expectedUserMessageRequests: 0};
   }},
+  {id: 'handoff-mobile-touch-roundtrip', width: 360, touch: true,
+    parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1'}, run: async page => {
+      const data = await payload(page), item = data.model.actions[0];
+      await buttonFor(page, item).tap(); await selected(page, item); await review(page, data, item, true);
+      await action(page, 'back').tap(); await selected(page, item);
+      await review(page, data, item, true); await action(page, 'cancel').tap(); await unselected(page);
+      await reopenByTouch(page); await unselected(page);
+      const local = await snapshot(page); assert.equal(local.contexts.length, 0); assert.equal(local.userMessages.length, 0);
+      await buttonFor(page, item).tap(); const preview = await review(page, data, item, true);
+      await action(page, 'confirm').tap();
+      const sent = await poll(() => snapshot(page), host => host.widgetState?.delivery === 'accepted', 'Expected one explicit handoff');
+      assert.equal(sent.contexts.length, 1); assert.equal(sent.userMessages.length, 1);
+      checkMessage(sent.userMessages[0], data, item, preview); await checkCapturedSelection(page, sent.userMessages[0]);
+      await reopenByTouch(page); assert.equal(await root(page).getAttribute('data-delivery'), 'accepted');
+      assert.equal(await action(page, 'confirm').isDisabled(), true);
+      await action(page, 'confirm').evaluate(button => button.click());
+      // On the final reopen, defer the host's saved checkpoint until after a
+      // local review is already visible. A late lock must prevent a repeat.
+      await page.evaluate(() => Object.defineProperty(window.__jhHarness, 'widgetState', {value: null}));
+      await reopenByTouch(page); await unselected(page);
+      await buttonFor(page, item).tap(); await review(page, data, item, true);
+      await root(page).evaluate((node, widgetState) => window.dispatchEvent(new CustomEvent('openai:set_globals',
+        {detail: {globals: {widgetState}}})), sent.widgetState);
+      assert.equal(await root(page).getAttribute('data-delivery'), 'accepted');
+      assert.equal(await action(page, 'confirm').isDisabled(), true);
+      await action(page, 'confirm').evaluate(button => button.click());
+      const end = await snapshot(page); checkpointOnly(end);
+      assert.equal(end.contexts.length, 1); assert.equal(end.userMessages.length, 1);
+      return {touch: true, backKeepsDraft: true, cancelClearsOnReopen: true, capturedSelectionResolved: true,
+        changedSourceRejected: true, otherTaskRejected: true, otherChatRejected: true,
+        acceptedAndLateRecoveryNoReplay: true, expectedUserMessageRequests: 1};
+    }},
+  {id: 'handoff-mobile-host-cancel-before-ack', width: 390, touch: true,
+    parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1', delay: '1000'}, run: async page => {
+      const data = await payload(page), item = data.model.actions[0];
+      await buttonFor(page, item).tap(); await review(page, data, item, true);
+      await page.evaluate(() => {
+        const frame = document.querySelector('#revenue-widget').contentWindow;
+        window.addEventListener('message', function cancel(event) {
+          if (event.source !== frame || event.data?.method !== 'ui/update-model-context') return;
+          window.removeEventListener('message', cancel);
+          frame.postMessage({jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: {}}, location.origin);
+        });
+      });
+      await action(page, 'confirm').tap();
+      await poll(() => snapshot(page), host => host.widgetState?.recheckRequired, 'Cancellation left the prior confirmation live');
+      const after = await poll(() => snapshot(page), host => host.pending === 0 && host.contexts.length === 1, 'Delayed ACK did not finish');
+      assert.equal(after.userMessages.length, 0); assert.equal(after.widgetState.delivery, 'unknown');
+      assert.equal(await root(page).getAttribute('data-view'), 'browse');
+      await reopenByTouch(page);
+      assert.equal(await root(page).getAttribute('data-recheck-required'), 'true');
+      assert.equal(await buttonFor(page, item).isDisabled(), true);
+      const end = await snapshot(page); checkpointOnly(end);
+      assert.equal(end.userMessages.length, 0);
+      return {touch: true, hostCancellationBlocksLateAck: true, recheckRequiredOnReopen: true, expectedUserMessageRequests: 0};
+    }},
   {id: 'handoff-pickle-refund-and-support', width: 1280, parameters: {domain: 'pickle', producer: 'refund_trace', widgetState: '1'}, run: async page => {
     let data = await payload(page), item = data.model.actions[0]; const desktop = await layout(page, data), refundRecords = await records(page, data);
     assert.equal(data.model.source.kind, 'supplied_report'); assert(data.model.records.some(record => record.state === 'pending'));
@@ -392,6 +485,7 @@ try {
   for (const scenario of cases) {
     const startedAt = Date.now(), external = [], errors = [], methods = [];
     const context = await browser.newContext({viewport: {width: scenario.width, height: 900}, deviceScaleFactor: 1,
+      isMobile: !!scenario.touch, hasTouch: !!scenario.touch,
       colorScheme: 'light', locale: 'ko-KR', serviceWorkers: 'block'});
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     await context.exposeBinding('__recordHandoffRequest', (_source, method) => {methods.push(method);});

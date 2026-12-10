@@ -3,7 +3,7 @@
 This is the source pilot for integrated plan edition 25, §12.8 step 6. The
 default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
 `jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
-`ui://jh-a2ui/handoff-v0.1.1.html` to the existing authenticated owner runtime.
+`ui://jh-a2ui/handoff-v0.1.2.html` to the existing authenticated owner runtime.
 Source availability is separate from deployment, flag activation, actual
 ChatGPT/phone acceptance and formal adoption.
 
@@ -89,13 +89,13 @@ links and numbered choices remain available as text if the widget or handoff
 API is unsupported. A local message delivery never says that a merchant
 transaction query has started.
 
-The local catalog and adapter remain version 0.1.0; the renderer is 0.1.1. Emitted messages use A2UI
+The local catalog and adapter remain version 0.1.0. The renderer is 0.1.2. Emitted messages use A2UI
 1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
 Strict SDK-compatible root objects cover success and structured error results;
 full success validation additionally matches the model to its exact surface.
 Validating emitted messages is not a claim of full A2UI conformance.
 
-### Mobile summary, renderer 0.1.1
+### Mobile summary and handoff, renderer 0.1.2
 
 The phone layout presents a short two-column result summary before original
 details. Refund states and exact remaining amounts are visible together;
@@ -103,18 +103,29 @@ pending, provisional, reversed, disputed and excess amounts retain their
 original meaning and are never added across currencies or payments. Every
 original record, full field list and precise timestamp remains available in
 closed disclosures instead of three narrow, fully expanded columns. Report
-limitations and omitted-record notices remain visible. Selection, review,
-acknowledgement, duplicate prevention and authorization logic are unchanged.
+limitations and omitted-record notices remain visible.
+
+**뒤로** keeps the local choice. **선택 취소** clears the unsubmitted choice
+and closes review. Neither sends a message or cancels the underlying task.
+The preview shows the exact outgoing handoff. Supplied report fields stay
+in the review panel and are excluded from the outgoing instructions.
+
+A host cancellation while awaiting the model-context acknowledgement
+invalidates that confirmation. No delayed acknowledgement can then send
+the message. A message already posted cannot be recalled. Late widget
+state can lock a previously sent or uncertain handoff. It cannot restore
+a cancelled draft. A stale first result on reopen preserves the newer
+checkpoint until current source data returns. These protections apply
+when the host provides the corresponding notifications or stored state.
+Station checks phone expiry after the final read in both tools.
 
 Ordinary responses use the existing assistant prose and concise chat tables.
 The widget is used when expandable source records or workflow selection help.
 This is a phone layout at 360/390 pixels, not a desktop table scaled down.
 
-The old `ui://jh-a2ui/handoff-v0.1.0.html` remains a compatible alias returning
-the current HTML under the URI requested by the host. New descriptors point
-to v0.1.1 so hosts have a new cache key. An already-open widget does not update
-itself; live host rendering is verified separately from deployment and local
-browser checks.
+Both v0.1.0 and v0.1.1 resource URIs return current HTML on a fresh read.
+New descriptors point to v0.1.2 for a new cache key. Already-open or cached
+widgets may retain earlier code. Verify live host rendering separately.
 
 ## Verification boundaries
 
@@ -123,8 +134,10 @@ continuation, source changes, original status semantics, strict input/output,
 report numeric invariants, explicit delivery, reopening and replay guards.
 The generated owner HTTP test retains all previous flag combinations and adds
 handoff alone and all six pilots. The browser harness uses synthetic source
-records and loopback HTTP at 360, 390 and 1280 pixels, with no actual user
-accounts or normal screenshots. The existing CI gates are retained.
+records and loopback HTTP at 360, 390 and 1280 pixels. Mobile touch tests
+pass the captured selection to the real resolver in the test process and
+check changed reports, other tasks and other chats. The iframe cannot
+call any tools. No real account, device or external transaction is used.
 
 The common Primary PIN source is inherited unchanged from the current operating
 branch. No production environment setting, real account, physical phone,

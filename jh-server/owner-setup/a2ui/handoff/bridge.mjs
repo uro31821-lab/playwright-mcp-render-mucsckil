@@ -7,7 +7,8 @@ import {handoffText} from './presentation.mjs';
 import {buildHandoffSurface} from './surface.mjs';
 import {createHandoffOutputContract,createHandoffResolveOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
-export const RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.1.html';
+export const RESOURCE_URI='ui://jh-a2ui/handoff-v'+RENDERER_VERSION+'.html';
+export const MOBILE_RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.1.html';
 export const LEGACY_RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.0.html';
 export const RESOURCE_MIME='text/html;profile=mcp-app';
 export const TOOL_NAME='jh_a2ui_handoff';
@@ -75,7 +76,7 @@ function ownerFor(session,extra){
 function optionsFor(owner,service,extra,now){
   // Freeze this request's ordinary owner claims across every original read.
   return {bindingKey:owner.digest,service:typeof service==='function'?service():service,session:()=>owner.claims,
-    metadata:extra?._meta,...(now?{now:now()}: {})};
+    metadata:extra?._meta,clock:now??Date.now};
 }
 export function createHandoffToolHandler({session,service,validateReady,now}={}){
   return async(args,extra={})=>{
@@ -113,7 +114,8 @@ export function createHandoffResolveHandler({session,service,validateResolved,no
 export function registerHandoffA2uiTools({z,register,server,session,service,env=process.env}){
   if(!handoffPilotEnabled(env))return false;
   const output=createHandoffOutputContract(z,{adapterVersion:ADAPTER_VERSION}),resolved=createHandoffResolveOutputContract(z);
-  for(const [name,uri] of [['jh-a2ui-handoff',RESOURCE_URI],['jh-a2ui-handoff-legacy',LEGACY_RESOURCE_URI]])
+  for(const [name,uri] of [['jh-a2ui-handoff',RESOURCE_URI],['jh-a2ui-handoff-mobile',MOBILE_RESOURCE_URI],
+    ['jh-a2ui-handoff-legacy',LEGACY_RESOURCE_URI]])
   server.registerResource(name,uri,{title:'Station·피클뮤즈 업무 이어가기',
     description:'기존 업무의 준비·응답·미확인 결과를 구분하는 선택 화면',mimeType:RESOURCE_MIME},
   async()=>({contents:[{uri,mimeType:RESOURCE_MIME,text:getHandoffWidgetHtml(),
