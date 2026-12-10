@@ -26,7 +26,7 @@ export function opsText(model, {includeSources = true} = {}) {
   if (!model.tasks.length) lines.push('기록된 작업 없음');
   else {
     lines.push('', '작업 목록');
-    for (const row of model.tasks) lines.push((row.id === model.selectedTaskId ? '선택 · ' : '') +
+    for (const [index, row] of model.tasks.entries()) lines.push((index + 1) + '. ' + (row.id === model.selectedTaskId ? '선택 · ' : '') +
       row.card.title + ' — ' + row.card.statusLabel + ' · ' + row.card.owner);
   }
   const row = model.tasks.find(item => item.id === model.selectedTaskId);
