@@ -1,5 +1,5 @@
 /** Strict SDK object roots plus complete matching success payload validation. */
-import {createHandoffModelSchema,createHandoffResolutionSchema,handoffTypes} from './request-schema.mjs';
+import {createHandoffModelSchema,createHandoffResolutionSchema,createStationProgressSnapshotSchema,handoffTypes} from './request-schema.mjs';
 import {A2UI_VERSION,CATALOG_ID,RENDERER_VERSION,validateHandoffModel,validateSurface} from './renderer.js';
 const flags=z=>({readOnly:z.literal(true),dispatchesTools:z.literal(false),authorizesExecution:z.literal(false)});
 const errorStatus=z=>z.union([z.enum(['owner_authorization_required','chat_session_required','invalid_handoff_request']),
@@ -27,6 +27,7 @@ export function createHandoffOutputContract(z,{adapterVersion}){
   const envelope=z.object({version:z.literal(A2UI_VERSION),createSurface:z.object({surfaceId:t.text(256),catalogId:z.literal(CATALOG_ID),
     sendDataModel:z.literal(false),components,dataModel}).strict()}).strict();
   const fields={model,a2ui:z.array(envelope).length(1),contextBinding:t.digest,
+    progressSnapshot:createStationProgressSnapshotSchema(z).optional(),
     provenance:z.object({renderer:z.literal('jh-a2ui-handoff-renderer@'+RENDERER_VERSION),adapter:z.literal('jh-a2ui-handoff-adapter@'+adapterVersion),
       protocol:z.literal('A2UI '+A2UI_VERSION),sourceRevision:s.sourceRevision}).strict()};
   const schema=z.object({status:z.union([z.literal('ready'),errorStatus(z)]),...flags(z),
@@ -34,7 +35,11 @@ export function createHandoffOutputContract(z,{adapterVersion}){
     .describe('Same-task Station records or supplied original Pickle report. Preparation, handoff delivery and external success remain separate. Existing Station expiry maintenance may run; no pure-storage claim.');
   const ready=z.object({status:z.literal('ready'),...flags(z),...fields}).strict();
   return {schema,validateReady:value=>{const p=ready.parse(value);validateHandoffModel(p.model);validateSurface(p.a2ui[0],p.model);
-    if(p.provenance.sourceRevision!==p.model.sourceRevision)throw Error('A2UI_HANDOFF_OUTPUT_SOURCE_MISMATCH');return p;}};
+    if(p.provenance.sourceRevision!==p.model.sourceRevision)throw Error('A2UI_HANDOFF_OUTPUT_SOURCE_MISMATCH');
+    if(p.progressSnapshot&&(p.model.domain!=='station'||p.progressSnapshot.taskId!==p.model.taskId||
+       p.progressSnapshot.sourceRevision!==p.model.sourceRevision||p.progressSnapshot.observedAt!==p.model.source.observedAt))
+      throw Error('A2UI_HANDOFF_PROGRESS_SOURCE_MISMATCH');
+    return p;}};
 }
 export function createHandoffResolveOutputContract(z){
   const resolution=createHandoffResolutionSchema(z),status=z.literal('selection_checked_against_current_source');
