@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.5';
+export const RENDERER_VERSION = '0.1.6';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
