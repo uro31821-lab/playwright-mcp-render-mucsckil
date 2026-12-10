@@ -113,6 +113,18 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.notEqual(fallback.isError,true,JSON.stringify(fallback));
   assert.match(fallback.content[0].text,/부분 갱신 보류: 같은 대화·업무의 이전 기록을 대조할 수 없습니다/);
   assert.equal(fallback.structuredContent.authorizesExecution,false);
+  const displayPreferences=[{preferenceQuery:{context:'A2UI 비서관리비서',item:'출력 형식'},
+    preferenceRecords:[{context:'A2UI 비서관리비서',item:'출력 형식',ref:'합성-선호',order:1,scope:'standing',action:'set',value:'요약'}]}];
+  const personal=await owner.callTool({name:TOOL_NAME,arguments:{request,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(personal.isError,true,JSON.stringify(personal));
+  assert.match(personal.content[0].text,/작업 진행표 · 요약/);
+  assert.match(personal.content[0].text,/개인 맞춤 표시 · 제공된 에비서 기록 기준/);
+  assert.deepEqual(personal.structuredContent,payload);
+  const personalDelta=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(personalDelta.isError,true,JSON.stringify(personalDelta));
+  assert.match(personalDelta.content[0].text,/추가 표시 0건 · 변경 1건 · 표시 제외 0건/);
+  assert.match(personalDelta.content[0].text,/변경·복구 안내 우선 유지/);
+  assert.deepEqual(personalDelta.structuredContent,delta.structuredContent);
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);
