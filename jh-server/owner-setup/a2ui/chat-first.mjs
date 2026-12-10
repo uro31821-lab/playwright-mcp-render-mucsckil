@@ -5,6 +5,8 @@
  * authenticates an owner, writes original data, or grants execution authority.
  * Native interactive controls are optional; plain chat is always sufficient.
  */
+import {menuScope} from './menu-scope.mjs';
+
 export const PRESENTATION_FLAG = 'JH_A2UI_PRESENTATION';
 export const DEFAULT_PRESENTATION = 'chat';
 
@@ -21,11 +23,13 @@ export const CHAT_NUMBER_HINT = '화면이나 버튼이 없어도 위 목록의 
 const DISPLAY_GUIDANCE = ' 기본 표시는 ChatGPT 대화창의 짧은 요약·연한 배경의 내용별 묶음·번호 선택입니다. ' +
   '현재 선택한 GPT 모델과 사고 수준을 유지합니다. 화면 요소를 지원하지 않으면 일반 글자 번호 목록으로 표시하며 모델 변경을 요구하지 않습니다. ' +
   '클라이언트에서 플러그인 도구를 직접 호출하지 말고 사용자의 선택을 이 대화에 전달한 후 담당 비서가 같은 소유자·대화의 원자료를 다시 확인합니다. ' +
-  '직전 표시 목록의 번호와 정확한 항목·원자료 버전을 함께 보존합니다. 번호가 겹치거나 원자료·조건·목록이 바뀌면 다시 검토받으며 옛 선택을 새 번호로 치환하지 않습니다. ' +
+  '직전 표시 목록의 담당 비서와 업무 구분, 번호, 정확한 항목 및 원자료 버전을 함께 보존합니다. 여러 목록이 열려 번호가 모호하면 어느 업무인지 먼저 확인합니다. ' +
+  '원자료·조건·목록이 바뀌면 다시 검토받으며 옛 선택을 새 번호로 치환하지 않습니다. ' +
   '실제 실행·결제·환급·인증 승인 권한은 기존 절차를 따릅니다.';
 const RESOLVE_GUIDANCE = ' 대화창 모드에서는 직전 실제 표시 메뉴에 대한 사용자의 명시적 번호·항목명 선택도 기존 선택 대조 경로를 사용할 수 있습니다. ' +
   'selection의 taskId/sourceRevision/contextBinding/항목 식별자 및 원 메뉴 결속은 반드시 직전에 실제 표시한 원결과에서 복원합니다. ' +
-  '번호·항목명 선택인 경우 displayedChoice의 number와 label도 직전 실제 표시 목록에서 복원하여 전달합니다. 사용자는 번호만 입력해도 됩니다. ' +
+  '번호·항목명 선택인 경우 displayedChoice의 number, label, menuRef를 직전 실제 표시 목록과 원결과에서 복원하여 전달합니다. 목록 구분값은 사용자에게 입력을 강요하지 않습니다. ' +
+  '여러 담당 업무에서 같은 번호가 겹치면 원 목록을 먼저 확인합니다. 다른 업무 목록의 구분값을 붙이거나 새 구분값으로 이전 선택을 바꾸지 않습니다. ' +
   '이전 목록을 복원할 수 없으면 새 선택을 받습니다. 기존 위젯 호환 경로에서는 이 추가 증거를 생략할 수 있습니다. ' +
   'request는 현재 원자료를 다시 읽은 값으로 준비하고 기존 resolver가 양쪽을 대조하도록 합니다. ' +
   '새 조회의 결속으로 오래된 선택을 덮어쓰거나 사용자 선택을 추정하지 않습니다. ' +
@@ -64,8 +68,10 @@ export function chatFirstToolResult(name, result, env = process.env) {
       !payload.model[list].length || !Array.isArray(result.content)) return result;
   const index = result.content.findIndex(part => part?.type === 'text' && typeof part.text === 'string');
   if (index === -1 || result.content[index].text.endsWith(CHAT_NUMBER_HINT)) return result;
+  const scope=menuScope(name,payload.model,payload.contextBinding);
+  const routing=scope ? '업무 구분: '+scope.label+'\n목록 구분값: '+scope.ref+'\n' : '';
   const content = result.content.map((part, i) => i === index
-    ? {...part, text: part.text + '\n\n' + CHAT_NUMBER_HINT} : part);
+    ? {...part, text: part.text + '\n\n' + routing + CHAT_NUMBER_HINT} : part);
   return {...result, content};
 }
 
