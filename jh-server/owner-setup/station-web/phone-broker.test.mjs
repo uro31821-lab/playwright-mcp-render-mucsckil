@@ -420,3 +420,100 @@ test('private contract has no URL, script, selector, OS shortcut or oversized te
   assert.equal(normalizePhoneCommand({...command,expiresAt:at},at),null);
   assert.equal(normalizePhoneCommand({...command,profileBinding:{...profileBinding,profileDigest:'bad'}},at),null);
 });
+
+const care={ref:'r_'+'d'.repeat(32),action:'click',label:'삼성케어플러스 신청 안 함'};
+const split={ref:'r_'+'e'.repeat(32),action:'click',label:'나눠서 결제 신청 안 함'};
+const choose=control=>({kind:'control',action:'click',ref:control.ref});
+const clickStep=(control,revision)=>({operation:'action',revision,action:'click',ref:control.ref});
+const optionalFixture=(t,items)=>fixture(t,{...buds,initialData:{controls:[...items,review]}});
+
+test('phone choices preserve the completed color step and need another owner tap before review',async t=>{
+  const f=await fixture(t,buds),link=await f.link(),view=()=>f.broker.view(link.channelId);
+  await f.act(link,{kind:'prepare'});
+  f.completeJob(claimStep(f,selectBlack),'ready',{controls:[color,care,review,split]});
+  await f.poll();
+  assert.equal(view().preparation,'owner_options');
+  assert.deepEqual(view().job.result.controls,[care,split]);
+  for(const bad of [choose(review),{kind:'resume'},{kind:'prepare'},{...choose(care),value:'1'}])
+    assert.notEqual((await f.act(link,bad)).status,'queued');
+  expectIdle(f);
+  const id=randomUUID(),req=()=>f.act(link,choose(split),2,id);
+  const result=await req();assert.equal(result.status,'queued');
+  assert.deepEqual(await req(),result);
+  assert.equal(view().preparation,'checking_options');
+  assert.deepEqual(view().job.result.controls,[]);
+  const refreshed={...care,ref:'r_'+'f'.repeat(32)};
+  f.completeJob(claimStep(f,clickStep(split,2)),'ready',{controls:[refreshed,review,color],revision:4});
+  assert.equal(view().preparation,'checking_options');
+  assert.notEqual((await f.act(link,choose(refreshed))).status,'queued');
+  await f.poll();
+  assert.deepEqual(view().job.result.controls,[refreshed]);
+  assert.deepEqual(await req(),result);
+  assert.notEqual((await f.act(link,choose(care),4)).status,'queued');
+  assert.notEqual((await f.act(link,choose(refreshed),2)).status,'queued');
+  expectIdle(f);
+  assert.equal((await f.act(link,choose(refreshed))).status,'queued');
+  f.completeJob(claimStep(f,clickStep(refreshed,4)),'ready',{controls:[review,color]});
+  await f.poll();await f.poll();
+  assert.equal(view().preparation,'options_confirmed');
+  assert.deepEqual(view().job.result.controls,[]);
+  assert.equal(view().canPrepare,true);
+  for(const bad of [choose(review),choose(care),{kind:'resume'},{kind:'handoff'}])
+    assert.notEqual((await f.act(link,bad)).status,'queued');
+  expectIdle(f);
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  const last=claimStep(f,clickStep(review,5));
+  f.completeJob(last,'needs_user');
+  assert.equal(view().preparation,'needs_user');
+  assert.equal(view().channelId,link.channelId);
+  expectIdle(f);
+});
+
+test('options on the initial page hide all bypasses, wait without any automated opt-out and allow cancel',async t=>{
+  const f=await optionalFixture(t,[care,split]), link=await f.link(),view=()=>f.broker.view(link.channelId);
+  assert.equal(view().canPrepare,true);
+  assert.deepEqual(view().job.result.controls,[]);
+  for (const bad of [choose(review),choose(split),{kind:'resume'}])assert.notEqual((await f.act(link,bad)).status,'queued');
+  const startId=randomUUID(),start=()=>f.act(link,{kind:'prepare'},1,startId);
+  const response=await start();
+  assert.equal(response.status,'accepted');
+  await f.poll();assert.deepEqual(await start(),response);
+  assert.equal(view().preparation,'owner_options');
+  expectIdle(f);
+  await f.act(link,{kind:'cancel'});
+  f.completeJob(claimStep(f,{operation:'close'}),'closed');
+  assert.equal(view().status,'closed');expectIdle(f);
+});
+
+test('unknown or duplicate raw labels cannot be clicked or skipped by resuming',async t=>{
+  for(const items of [[{...care,label:'신청 안 함'}],[care,{...split,label:care.label}],[{...care,action:'navigate'}]]) {
+    const f=await optionalFixture(t,items),link=await f.link(),view=f.broker.view(link.channelId);
+    assert.equal(view.preparation,'options_blocked');assert.equal(view.canPrepare,false);
+    assert.deepEqual(view.job.result.controls,[]);
+    for(const a of [choose(care),choose(review),{kind:'resume'},{kind:'prepare'}])assert.notEqual((await f.act(link,a)).status,'queued');
+    expectIdle(f);
+  }
+});
+
+test('one owner input cannot silently resolve a second option, change the page, replay or jump to payment',async t=>{
+  for(const [state,extra] of [['ready',{controls:[review]}],['ready',{controls:[care,review]}],
+      ['ready',{controls:[care,split,review]}],['ready',{controls:[split,review],url:'https://www.samsung.com/sec/'}],
+      ['ready',{controls:[split,review],revision:1}],['ready_for_payment',{summary}]]) {
+    const f=await optionalFixture(t,[care,split]),link=await f.link();
+    await f.act(link,{kind:'prepare'}); await f.act(link,choose(care));
+    const click=claimStep(f,clickStep(care,1));
+    if(extra.revision===1) {
+      f.completeJob(click,state,extra,'evidence_unverified');
+      await f.poll();
+      assert.equal(f.broker.view(link.channelId).preparation,'checking_options');
+      expectIdle(f);
+      continue;
+    }
+    f.completeJob(click,state,extra);
+    await f.poll();
+    assert.equal(f.broker.view(link.channelId).preparation,'options_blocked');
+    for(const action of [choose(review),{kind:'resume'},{kind:'prepare'},{kind:'handoff'}])
+      assert.notEqual((await f.act(link,action)).status,'queued');
+    expectIdle(f);
+  }
+});

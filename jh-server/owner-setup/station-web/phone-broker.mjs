@@ -1,6 +1,6 @@
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {workerInfo,normalizeTask,normalizeCheckoutResult,validateSnapshotAction} from '../station-checkout/contract.mjs';
-import {matchesCheckoutDraft,nextCheckoutDraftAction} from '../station-checkout/selection.mjs';
+import {matchesCheckoutDraft,nextCheckoutDraftAction,checkoutDraftOptions} from '../station-checkout/selection.mjs';
 import {PHONE_PATH,PHONE_WORKER_PATH,PHONE_PROTOCOL,PHONE_TTL_MS,PHONE_COMMAND_MS,PHONE_READY_MS,PHONE_MAX_BODY,
   phoneId,phoneEventId,normalizePhoneAction,normalizePhoneCommand,normalizePhoneResult} from './phone-contract.mjs';
 
@@ -101,6 +101,14 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
   const authStep = s => s?.state==='needs_user' && ['authentication','challenge'].includes(s.handoff?.reason);
   const reviewMatches = (record,s) => s?.merchantId===record.draft?.merchantId &&
     s?.sessionId===record.sessionId && matchesCheckoutDraft(record.draft,s.summary);
+  const optionState = plan => ['owner_options','checking_options','options_confirmed','options_blocked'].includes(plan?.state);
+  const optionsFor = (record,s) => s?.state==='ready' && record.draft ? checkoutDraftOptions(record.draft,s) : [];
+  function confirmedOptions(record,value,s) {
+    const plan=record.plan;
+    return plan?.state==='options_confirmed' && !record.pending && !record.finished && !record.uncertain &&
+      !value.manualOnly && value.job.status==='completed' && s?.state==='ready' &&
+      s.sessionId===record.sessionId && plan.optionRevision===s.revision && optionsFor(record,s)?.length===0;
+  }
   // This projection has no side effects. In particular a GET, status read,
   // duplicate request or reopened phone link must never dispatch a step.
   function preparation(record,value) {
@@ -108,6 +116,7 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     const s=bodySnapshot(value.job),plan=record.plan;
     let state;
     if(record.finished||record.uncertain||value.taskOperation==='close')state='stopped';
+    else if(optionState(plan))state=plan.state;
     else if(['queued','claimed'].includes(value.job.status))state=plan?.state;
     else if(value.job.status==='needs_user'&&authStep(s))state='needs_user';
     else if(!s||value.job.status!=='completed'||s.state==='closed')state='stopped';
@@ -116,7 +125,8 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       else if(s.reason==='checkout_review_changed')state='review_changed';
       else state=s.state==='ready_for_payment'&&plan?.state==='active'?'active':'manual_payment';
     }else state=plan?.state;
-    return {draft:record.draft,canPrepare:!plan&&!state&&!record.pending&&!value.manualOnly&&
+    if(!plan && s?.state==='ready' && !optionsFor(record,s))state='options_blocked';
+    return {draft:record.draft,canPrepare:((!plan&&!state)||confirmedOptions(record,value,s))&&!record.pending&&!value.manualOnly&&
       s?.state==='ready'&&value.job.status==='completed'&&receiver().status==='ready',
       ...(state?{preparation:state}:{})};
   }
@@ -137,7 +147,15 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     const status=record.finished?'returned':record.uncertain?'outcome_unknown':working?'working':
       receiver().status!=='ready'?'worker_unavailable':snapshot?.state==='closed'?'closed':
       snapshot?.state==='user_control'?'user_control':snapshot?.state==='needs_user'?'needs_user':'ready';
-    return {status,channelId:id,expiresAt:record.expiresAt,job,...preparation(record,value),
+    const progress=preparation(record,value);
+    if(record.draft && snapshot) {
+      const options=optionsFor(record,snapshot);
+      if(optionState(record.plan) || !options || options.length) {
+        job.result={...snapshot,controls:progress.preparation==='owner_options' &&
+          snapshot.revision===record.plan.optionRevision && status==='ready' ? options??[] : []};
+      }
+    }
+    return {status,channelId:id,expiresAt:record.expiresAt,job,...progress,
       ...(record.pending?{pending:{status:record.pending.claimed?'claimed':'queued',commandId:record.pending.commandId}}:{}),
       ...(record.frame&&!working&&status!=='worker_unavailable'?{frame:record.frame}:{}),
       ...(record.reason?{reason:record.reason}:{})};
@@ -149,6 +167,36 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     record.jobId=queued.jobId;record.frame=null;record.reason=null;
     if(returnAfter)record.returnJob=queued.jobId;
     return {status:'queued',jobId:queued.jobId};
+  }
+  // A click gets one receipt. Remaining labels must match exactly, even
+  // when refs rotate. A poll may confirm an input but never continue it.
+  function checkOptions(record,value) {
+    const plan=record.plan;
+    if(plan?.state!=='checking_options'||['queued','claimed'].includes(value.job.status))return;
+    const s=bodySnapshot(value.job), options=optionsFor(record,s);
+    plan.state='options_blocked';
+    if(record.uncertain||record.finished||value.manualOnly||value.job.status!=='completed'||
+       s?.state!=='ready'||s.sessionId!==record.sessionId||s.actionId!==plan.choiceId||
+       s.revision<=plan.revision||!options||options.length!==plan.remaining.length||
+       options.some(c=>!plan.remaining.includes(c.label)))return;
+    plan.optionRevision=s.revision;
+    plan.state=options.length?'owner_options':'options_confirmed';
+  }
+  function chooseOption(record,value,s,action,eventId) {
+    const plan=record.plan,options=optionsFor(record,s);
+    if(plan?.state!=='owner_options'||value.job.status!=='completed'||value.manualOnly||
+       s.sessionId!==record.sessionId||s.revision!==plan.optionRevision||!options?.length||
+       action.kind!=='control'||!exact(action,['kind','action','ref'])||action.action!=='click'||
+       !options.some(c=>c.ref===action.ref))return unavailable('phone_input_rejected');
+    const task=validateSnapshotAction({kind:'checkout',operation:'action',sessionId:record.sessionId,
+      actionId:eventId,action:'click',ref:action.ref,revision:s.revision},s);
+    if(!task)return unavailable('phone_input_rejected');
+    const result=queueTask(record,task,eventId);
+    if(result.status==='queued') {
+      plan.state='checking_options';plan.choiceId=eventId;plan.revision=s.revision;
+      plan.remaining=options.filter(c=>c.ref!==action.ref).map(c=>c.label);
+    }
+    return result;
   }
   // Only an authenticated owner POST can arm a plan. Every continuation
   // consumes one newer, successful receipt in the same locked session. A
@@ -174,6 +222,12 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       task={...base,operation:'handoff',reason:'payment'};
       step='handoff';
     }else if(s.state==='ready'){
+      const options=optionsFor(record,s);
+      if(!options || (options.length && plan.optionRevision))return stop('options_blocked');
+      if(options.length) {
+        plan.state='owner_options';plan.optionRevision=s.revision;
+        return {status:'accepted',jobId:value.job.jobId};
+      }
       const choice=nextCheckoutDraftAction(record.draft,s,plan.steps);
       if(!choice)return stop('no_safe_step');
       const {kind,...action}=choice;
@@ -222,6 +276,15 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     if(record.draft&&!cancelling) {
       if(!bodySnapshot(value.job)||!['completed','needs_user'].includes(value.job.status))
         return unavailable('phone_session_changed');
+      const options=optionsFor(record,snapshot);
+      if(optionState(record.plan) || !options || options.length) {
+        const start=action.kind==='prepare' && exact(action,['kind']) && preparation(record,value).canPrepare;
+        if(!start) {
+          const reply=chooseOption(record,value,snapshot,action,eventId);
+          if(reply.status==='queued')record.requests.set(eventId,{digest:requestDigest,reply:{...reply}});
+          return reply;
+        }
+      }
       if(['ready_for_payment','user_control'].includes(snapshot.state)&&!reviewMatches(record,snapshot))
         return unavailable('phone_selection_mismatch');
       if(record.plan?.state==='active'&&['ready','ready_for_payment'].includes(snapshot.state))
@@ -229,7 +292,8 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     }
     if(action.kind==='prepare'&&exact(action,['kind'])) {
       if(!preparation(record,value).canPrepare)return unavailable('phone_input_rejected');
-      record.plan={steps:[],revision:0,state:'active'};
+      if(confirmedOptions(record,value,snapshot))record.plan.state='active';
+      else record.plan={steps:[],revision:0,state:'active'};
       result=advance(record,value,eventId)??unavailable('phone_input_rejected');
     } else if(action.kind==='control'&&exact(action,['kind','ref','action'],['value'])) {
       const task={...base,operation:'action',revision:snapshot.revision,ref:action.ref,action:action.action,
@@ -267,7 +331,8 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       if(!same(record.workerHash,workerHash)||!sameWorker(record.worker,info))continue;
       const value=refresh(record);
       if(!value)continue;
-      if(record.plan?.state==='active')advance(record,value);
+      if(record.plan?.state==='checking_options')checkOptions(record,value);
+      else if(record.plan?.state==='active')advance(record,value);
       const pending=record.pending;
       if(!pending||pending.claimed||!pending.command)continue;
       const command=structuredClone(pending.command);

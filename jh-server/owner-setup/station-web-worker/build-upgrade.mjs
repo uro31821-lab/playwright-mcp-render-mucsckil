@@ -17,6 +17,9 @@ export const UPGRADE_RECEIVER_COMMIT='4e7914c15c15bc7a37a41a6ae944e3c9aeef18a6';
 export const UPGRADE_RECEIVER_MANIFEST_SHA256='10f9a66145f8b03a2119abf4805cbbb4b106219d48e4c60dced3bfdf492347cc';
 export const UPGRADE_PHONE_COMMIT='cd540ac9bc4de1646987d89778ae936d6b48c460';
 export const UPGRADE_PHONE_RUNTIME_ID='dfc7ce297c7e995b';
+export const UPGRADE_CONTINUATION_COMMIT='0e244ae79223752e69736edda10141552d2b90e1';
+export const UPGRADE_CONTINUATION_MANIFEST_SHA256='4861b399aacdc1e5686390768240e32341d10c62530bd6df3999c032e9a9d4dd';
+export const UPGRADE_CONTINUATION_RUNTIME_ID=UPGRADE_CONTINUATION_MANIFEST_SHA256.slice(0,16);
 
 // Reviewed Git inputs, not hashes collected from a target PC. Missing history
 // or any mismatch is a build failure; no observed installation is promoted.
@@ -82,6 +85,33 @@ const phoneBaseline=[
   ['station-web/public-phone-contract.mjs','3a55aa3bf40e880bb3a78a7e52527e20c3c1cb1a','d268e9c937deea88dcaf6a5c134771916a9cbd4c375244cad1af82a552d677d9'],
 ];
 
+// The delivered continuation release changed four of the same 22 paths.
+// Every entry, including each unchanged pin, is independently checked against
+// the continuation commit. No hashes from the installed PC are trusted.
+const continuationChanges=new Map([
+  ['station-web-worker/checkout-browser.mjs',['9a91cf4652b0be3f15d2a483e0ec56854ac1a5a2','598523e66f594201ff6357b2f0b3ce618f56187840a8c2cfaf7ee69a4d8a1332']],
+  ['station-web-worker/interactive-google.mjs',['74fb80928521c83be14ecf3c5a718f7cb7b4cae7','68d8a306764bcceb7aef4121ba6ec5a5cac81a921bb0493e273de8f645b9a072']],
+  ['station-web-worker/public-google-session.mjs',['c768f9e41fbba1751e061c3c3d794b2e4661fb87','68d232be44839ff821f06f9396acea09fbcfd5f996a0b3235eb03dd25857eab5']],
+  ['station-web-worker/public-phone-client.mjs',['c62afac0eb26e82373abcb9092c978be40143f41','9d1a1e4c31edb76268a1d386d066b44bb1b228a5cab75762d279ed96001eef15']],
+]);
+const continuationBaseline=phoneBaseline.map(([path,blob,sha256])=>
+  [path,...(continuationChanges.get(path)??[blob,sha256])]);
+
+// This pure check can run without a Git checkout. Building still requires all
+// five commits and every pinned Git blob, and checks the exact delivered bytes
+// again using the verified inputs before returning the fifth predecessor.
+export function verifyContinuationManifest(manifest) {
+  if(hash(Buffer.from(json(manifest)))!==UPGRADE_CONTINUATION_MANIFEST_SHA256)
+    fail('BUILD_UPGRADE_BASELINE_MISMATCH');
+}
+export function pinnedContinuationManifest() {
+  const files=entries=>entries.map(([path,,sha256])=>({path,sha256}));
+  const repaired=baseline.map(file=>file[0]===repairedBrowser[0]?repairedBrowser:file);
+  return {version:1,operation:'upgrade_station_receiver',taskName:'JHStation-PublicWeb',
+    previous:[baseline,repaired,receiverBaseline,phoneBaseline].map(entries=>({files:files(entries)})),
+    files:files(continuationBaseline)};
+}
+
 function git(root,args) {
   try{return execFileSync('git',args,{cwd:root,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe']});}
   catch{fail('BUILD_UPGRADE_GIT_UNAVAILABLE');}
@@ -119,6 +149,7 @@ function assertWorkingSource(root,revision,files) {
 }
 function approvedBaselines(root) {
   commit(root,UPGRADE_BASE_COMMIT);commit(root,UPGRADE_SEARCH_COMMIT);commit(root,UPGRADE_RECEIVER_COMMIT);commit(root,UPGRADE_PHONE_COMMIT);
+  commit(root,UPGRADE_CONTINUATION_COMMIT);
   const verified=(revision,[path,blob,sha256])=>{
     const actual=sourceFile(root,revision,path);
     if(actual.blob!==blob||actual.sha256!==sha256)fail('BUILD_UPGRADE_BASELINE_MISMATCH');
@@ -129,14 +160,19 @@ function approvedBaselines(root) {
   const repaired=original.map(file=>file.path===replacement.path?replacement:file);
   const receiver=receiverBaseline.map(entry=>verified(UPGRADE_RECEIVER_COMMIT,entry));
   const phone=phoneBaseline.map(entry=>verified(UPGRADE_PHONE_COMMIT,entry));
+  const continuation=continuationBaseline.map(entry=>verified(UPGRADE_CONTINUATION_COMMIT,entry));
   const files=entries=>entries.map(({path,sha256})=>({path,sha256}));
   const previous=[original,repaired].map(entries=>({files:files(entries)}));
   const deliveredManifest={version:1,operation:'upgrade_station_receiver',taskName:'JHStation-PublicWeb',previous,files:files(receiver)};
   if(hash(Buffer.from(json(deliveredManifest)))!==UPGRADE_RECEIVER_MANIFEST_SHA256)fail('BUILD_UPGRADE_BASELINE_MISMATCH');
-  return {previous:[...previous,{files:files(receiver)},{files:files(phone)}],
+  const firstFour=[...previous,{files:files(receiver)},{files:files(phone)}];
+  verifyContinuationManifest({...deliveredManifest,previous:firstFour,files:files(continuation)});
+  return {previous:[...firstFour,{files:files(continuation)}],
     evidence:{baseCommit:UPGRADE_BASE_COMMIT,baseFiles:original,searchCommit:UPGRADE_SEARCH_COMMIT,searchReplacement:replacement,
       receiverCommit:UPGRADE_RECEIVER_COMMIT,receiverManifestSha256:UPGRADE_RECEIVER_MANIFEST_SHA256,receiverFiles:receiver,
-      phoneCommit:UPGRADE_PHONE_COMMIT,phoneRuntimeId:UPGRADE_PHONE_RUNTIME_ID,phoneFiles:phone}};
+      phoneCommit:UPGRADE_PHONE_COMMIT,phoneRuntimeId:UPGRADE_PHONE_RUNTIME_ID,phoneFiles:phone,
+      continuationCommit:UPGRADE_CONTINUATION_COMMIT,continuationRuntimeId:UPGRADE_CONTINUATION_RUNTIME_ID,
+      continuationManifestSha256:UPGRADE_CONTINUATION_MANIFEST_SHA256,continuationFiles:continuation}};
 }
 function writeNew(root,path,bytes) {
   const target=join(root,path);mkdirSync(dirname(target),{recursive:true});writeFileSync(target,bytes,{flag:'wx'});
