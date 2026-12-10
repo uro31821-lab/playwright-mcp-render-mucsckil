@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI,TOOL_NAME,RESOLVE_TOOL_NAME} from '../device/bridge.mjs';
 import {deviceFixture} from '../device/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
+import {checkPilotPresentation} from './presentation-http-checks.mjs';
 const failure=status=>({status,readOnly:true,writesState:false,dispatchesTools:false,authorizesExecution:false});
 const selectionFor=p=>({schema:'jh.a2ui.device-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,optionId:'option-a'});
@@ -21,6 +22,7 @@ export async function checkDeviceCatalog({client,tools,enabled,base,suffix,token
     assert.equal(tool._meta['openai/widgetAccessible'],false);assert.deepEqual(wire.securitySchemes,tool._meta.securitySchemes);
     assert(wire.securitySchemes.some(s=>s.type==='oauth2'));assert.deepEqual(wire.outputSchema,tool.outputSchema);
   }
+  checkPilotPresentation(tools.find(t=>t.name===TOOL_NAME), RESOURCE_URI);
   const resource=(await client.readResource({uri:RESOURCE_URI})).contents[0];
   assert.match(resource.text,/id="jh-a2ui-device-root"/);assert.deepEqual(resource._meta.ui.csp,{connectDomains:[],resourceDomains:[]});
   for(const secret of [ownerSubject,token,syntheticMetadata['openai/session']])assert.equal(resource.text.includes(secret),false);
