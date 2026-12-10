@@ -60,29 +60,35 @@ export function opsContinuationLines(model) {
   return lines;
 }
 
-export function opsText(model, {includeSources = true} = {}) {
+export function opsText(model, {includeSources = true, compact = false} = {}) {
   const source = model.source, summary = model.summary;
-  const lines = ['🏴‍☠️ 비서관리비서: 작업 진행표', source.freshnessLabel,
+  const lines = ['🏴‍☠️ 비서관리비서: 작업 진행표'+(compact?' · 요약':''), source.freshnessLabel,
     '원장 기록 시각: ' + formatOpsTime(model.sourceUpdatedAt),
     '자료 조회 시각: ' + formatOpsTime(model.observedAt),
     '외부 결과 확인 기록 시각: ' + formatOpsTime(source.externalResultsCheckedAt),
     '작업 기록 전체 ' + summary.totalTasks + '건 · 표시 ' + summary.shownTasks + '건 · 생략 ' + summary.omittedTasks + '건'];
   if (source.latestObservedAt !== null)
     lines.push('원장 버전 대조 시각: ' + formatOpsTime(source.latestObservedAt));
-  lines.push('표시된 작업 상태: ' + summary.counts.map(row => row.label + ' ' + row.count + '건').join(' · '));
+  if(!compact)lines.push('표시된 작업 상태: ' + summary.counts.map(row => row.label + ' ' + row.count + '건').join(' · '));
   lines.push(...opsContinuationLines(model));
   if (!model.tasks.length) lines.push('기록된 작업 없음');
   else {
     lines.push('', '작업 목록');
-    for (const [index, row] of model.tasks.entries()) lines.push((index + 1) + '. ' + (row.id === model.selectedTaskId ? '선택 · ' : '') +
-      row.card.title + ' — ' + row.card.statusLabel + ' · ' + row.card.owner);
+    for (const [index, row] of model.tasks.entries()) {
+      const warnings=compact?[(row.requiresResultInspection||row.receiptRecoveryOnly||row.nextAction==='inspect_result')?'원 결과 확인 필요':null,
+        row.requiresReview?'조건 재검토 필요':null,row.requiresUserRequest?'사용자 요청 필요':null].filter(Boolean):[];
+      lines.push((index + 1) + '. ' + (row.id === model.selectedTaskId ? '선택 · ' : '') +
+        row.card.title + ' — ' + row.card.statusLabel + ' · ' + row.card.owner+(warnings.length?' · '+warnings.join(' · '):''));
+    }
   }
   const row = model.tasks.find(item => item.id === model.selectedTaskId);
   const references = new Map([[source.ref, source.label]]);
   const addRefs = (refs, label) => {for (const ref of refs) if (!references.has(ref)) references.set(ref, label);};
   if (row) {
     const card = row.card;
-    lines.push('', '선택 상세: ' + card.title, '기록 상태: ' + card.statusLabel,
+    if(compact)lines.push('', '선택 상세: '+card.title+' — '+card.statusLabel+' · '+card.owner,
+      '작업 기록 시각: '+formatOpsTime(row.updatedAt));
+    else lines.push('', '선택 상세: ' + card.title, '기록 상태: ' + card.statusLabel,
       '담당: ' + card.owner, '작업 기록 시각: ' + formatOpsTime(row.updatedAt));
     if (card.resultNotice) lines.push(card.resultNotice);
     if (card.reviewNotice) lines.push(card.reviewNotice);

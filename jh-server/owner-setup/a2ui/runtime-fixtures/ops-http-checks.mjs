@@ -113,6 +113,44 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.notEqual(fallback.isError,true,JSON.stringify(fallback));
   assert.match(fallback.content[0].text,/부분 갱신 보류: 같은 대화·업무의 이전 기록을 대조할 수 없습니다/);
   assert.equal(fallback.structuredContent.authorizesExecution,false);
+  const displayPreferences=[{preferenceQuery:{context:'A2UI 비서관리비서',item:'출력 형식'},
+    preferenceRecords:[{context:'A2UI 비서관리비서',item:'출력 형식',ref:'합성-선호',order:1,scope:'standing',action:'set',value:'요약'}]}];
+  const personal=await owner.callTool({name:TOOL_NAME,arguments:{request,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(personal.isError,true,JSON.stringify(personal));
+  assert.match(personal.content[0].text,/작업 진행표 · 요약/);
+  assert.match(personal.content[0].text,/개인 맞춤 표시 · 제공된 에비서 기록 기준/);
+  // 화면마다 새 식별자를 발급하되 원자료, 구성, 번호, 결속 및 권한은 동일해야 한다.
+  const withoutSurfaceId=value=>{
+    const copy=structuredClone(value);
+    for(const envelope of copy.a2ui){
+      assert.match(envelope.createSurface.surfaceId,/^ops_[0-9a-f_]+$/);
+      delete envelope.createSurface.surfaceId;
+    }
+    return copy;
+  };
+  assert.notEqual(personal.structuredContent.a2ui[0].createSurface.surfaceId,payload.a2ui[0].createSurface.surfaceId);
+  assert.deepEqual(withoutSurfaceId(personal.structuredContent),withoutSurfaceId(payload));
+  const personalDelta=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(personalDelta.isError,true,JSON.stringify(personalDelta));
+  assert.match(personalDelta.content[0].text,/추가 표시 0건 · 변경 1건 · 표시 제외 0건/);
+  assert.match(personalDelta.content[0].text,/변경·복구 안내 우선 유지/);
+  assert.deepEqual(withoutSurfaceId(personalDelta.structuredContent),withoutSurfaceId(delta.structuredContent));
+  const interfaceFeedback={taskId:payload.model.taskId,sourceRevision:payload.model.sourceRevision,
+    contextBinding:payload.contextBinding,events:[
+      {id:'synthetic-1',taskRef:payload.model.tasks[0].id,stage:'selection',kind:'reselection',reason:'lost_selection'},
+      {id:'synthetic-2',taskRef:payload.model.tasks[0].id,stage:'selection',kind:'reselection',reason:'lost_selection'},
+      {id:'synthetic-3',taskRef:payload.model.tasks[0].id,stage:'approval',kind:'repeat_input',reason:'required_confirmation'}
+    ]};
+  const reviewed=await owner.callTool({name:TOOL_NAME,arguments:{request,interfaceFeedback,displayPreferences},_meta:syntheticMetadata});
+  assert.notEqual(reviewed.isError,true,JSON.stringify(reviewed));
+  assert.match(reviewed.content[0].text,/작업 진행표 · 요약/);
+  assert.match(reviewed.content[0].text,/항목 선택 \/ 재선택 \/ 기존 선택 유실 2건/);
+  assert.match(reviewed.content[0].text,/필수 확인 유지 1건/);
+  assert.deepEqual(withoutSurfaceId(reviewed.structuredContent),withoutSurfaceId(payload));
+  const rejectedFeedback=await owner.callTool({name:TOOL_NAME,arguments:{request,interfaceFeedback:{...interfaceFeedback,contextBinding:'f'.repeat(64)}},_meta:syntheticMetadata});
+  assert.notEqual(rejectedFeedback.isError,true,JSON.stringify(rejectedFeedback));
+  assert.match(rejectedFeedback.content[0].text,/인터페이스 개선 검토 보류/);
+  assert.deepEqual(withoutSurfaceId(rejectedFeedback.structuredContent),withoutSurfaceId(payload));
   const invalid = await owner.callTool({name: TOOL_NAME,
     arguments: {request: {...request, selectedTaskId: 'missing-synthetic-task'}}, _meta: syntheticMetadata});
   assert.equal(invalid.isError, true);
