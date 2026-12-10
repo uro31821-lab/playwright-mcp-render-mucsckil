@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME, RESOLVE_TOOL_NAME} from '../choices/bridge.mjs';
 import {choicesFixture} from '../choices/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult, checkNumberedRecovery} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkNumberedRecovery, checkPilotSurface} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false});
 const selectionFor = (payload, choiceId) => ({schema: 'jh.a2ui.choice-selection.v1',
@@ -76,7 +76,7 @@ export async function checkChoicesOwner({owner, tools, token, ownerSubject}) {
   assert.equal(payload.status, 'ready');
   assert.equal(payload.model.domain, 'reservation');
   assert.equal(payload.model.selectedChoiceId, null);
-  assert.equal(payload.a2ui.length, 1);
+  checkPilotSurface(payload);
   assert.match(result.content[0].text, /^🏴‍☠️ 예약비서:/);
   const choiceId = request.task.menu.choices[0].id, selection = selectionFor(payload, choiceId);
   const noChat = await owner.callTool({name: RESOLVE_TOOL_NAME, arguments: {request, selection}, _meta: {}});
