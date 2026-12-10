@@ -63,7 +63,7 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   assert.equal(missing.isError, true);
   assert.deepEqual(missing.structuredContent, failure('chat_session_required'));
   const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
-  checkPilotChatResult(result);
+  checkPilotChatResult(result,TOOL_NAME);
   assert.notEqual(result.isError, true, JSON.stringify(result));
   const payload = result.structuredContent;
   assert.equal(payload.status, 'ready');
