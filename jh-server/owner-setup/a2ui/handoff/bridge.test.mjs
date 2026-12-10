@@ -151,3 +151,89 @@ test('real SDK output validation rejects fabricated external-success and extra a
     const f=await fixture(t,{mutateResult}),result=await f.call();assert.equal(result.isError,true);assert.match(result.content[0].text,/Output validation error/);
   }
 });
+
+test('단절 이후 같은 원 작업의 변경 기록과 연결 준비를 대조한다',async t=>{
+  let station=stationFixture(),clock=station.now;
+  t.mock.method(Date,'now',()=>clock);
+  station.service.checkout.health=()=>({status:'service_unavailable'});
+  const f=await fixture(t,{service:()=>station.service});
+  const earlier=await f.call(station.request),prior=earlier.structuredContent.progressSnapshot;
+  assert.equal(earlier.structuredContent.status,'ready');
+  assert.equal(prior.connectionConfirmed,false);
+  assert.equal(prior.taskId,earlier.structuredContent.model.taskId);
+  assert.ok(prior.records.some(r=>r.id==='station-progress-gap'));
+  station=stationFixture('changed');clock=station.now;
+  const result=await f.client.callTool({name:TOOL_NAME,arguments:{request:station.request,previousProgress:prior},_meta:syntheticMetadata});
+  assert.notEqual(result.isError,true,JSON.stringify(result));
+  const current=result.structuredContent,text=result.content[0].text;
+  assert.equal(current.progressSnapshot.connectionConfirmed,true);
+  assert.equal(current.model.taskId,prior.taskId);
+  assert.match(text,/실행기 연결 준비 상태가 다시 확인됐습니다/);
+  assert.match(text,/실제 휴대폰 채널 복귀나 거래 성공을 뜻하지 않습니다/);
+  assert.match(text,/새로 표시: 후속 작업 기록 1/);
+  assert.match(text,/250,000원/);
+  assert.match(text,/표시 목록에서 빠짐: 현재 진행 상황/);
+  assert.match(text,/이전 선택을 재사용하지 않고 다시 확인/);
+  assert.equal(current.model.safety.requiresNewReview,true);
+  assert.deepEqual(current.model.actions.map(a=>a.id),['inspect-record']);
+  assert.equal(current.authorizesExecution,false);
+  assert.equal(current.dispatchesTools,false);
+  assert.deepEqual(station.calls.map(c=>c.method),['status','status','health']);
+  for(const secret of Object.values(syntheticMetadata))assert.equal(JSON.stringify(current).includes(secret),false);
+});
+
+test('조회 시각과 연결 확인 시각만 바뀌면 원업무 변경으로 계산하지 않는다',async t=>{
+  const station=stationFixture();let clock=station.now;
+  t.mock.method(Date,'now',()=>clock);
+  const f=await fixture(t,{service:station.service});
+  const earlier=await f.call(station.request),prior=earlier.structuredContent.progressSnapshot;
+  clock+=1000;station.health.lastSeenAt=clock-100;station.health.phoneControl.observedAt=clock-100;
+  const result=await f.client.callTool({name:TOOL_NAME,arguments:{request:station.request,previousProgress:prior},_meta:syntheticMetadata});
+  assert.notEqual(result.isError,true,JSON.stringify(result));
+  assert.match(result.content[0].text,/추가 기록 0건 · 변경 0건 · 표시 제외 0건/);
+  assert.match(result.content[0].text,/비교한 표시 기록에는 변경이 없습니다/);
+  assert.equal(result.structuredContent.model.sourceRevision,prior.sourceRevision);
+  assert.notEqual(result.structuredContent.progressSnapshot.observedAt,prior.observedAt);
+});
+
+test('변조된 이전 기록과 다른 대화는 현재 원자료 전체 표시로 복구한다',async t=>{
+  const station=stationFixture();let clock=station.now;
+  t.mock.method(Date,'now',()=>clock);
+  const f=await fixture(t,{service:station.service});
+  const earlier=await f.call(station.request),prior=earlier.structuredContent.progressSnapshot;
+  clock+=1000;
+  const tampered=structuredClone(prior);tampered.records[0].statusLabel='다른 결과';
+  for(const [previousProgress,meta] of [[tampered,syntheticMetadata],
+    [prior,{...syntheticMetadata,'openai/session':'different-synthetic-chat'}]]){
+    const result=await f.client.callTool({name:TOOL_NAME,arguments:{request:station.request,previousProgress},_meta:meta});
+    assert.notEqual(result.isError,true,JSON.stringify(result));
+    assert.match(result.content[0].text,/진행 기록 비교 보류/);
+    assert.match(result.content[0].text,/현재 원자료를 전체 표시/);
+    assert.doesNotMatch(result.content[0].text,/다른 결과/);
+    assert.equal(result.structuredContent.authorizesExecution,false);
+  }
+  const resolved=await f.client.callTool({name:RESOLVE_TOOL_NAME,arguments:{request:station.request,
+    selection:selectionFor(earlier.structuredContent),previousProgress:prior},_meta:syntheticMetadata});
+  assert.equal(resolved.isError,true);
+  assert.match(resolved.content[0].text,/Input validation error/);
+});
+
+test('역순 자료와 같은 조회 시각의 상충 기록은 복구로 판정하지 않는다',async t=>{
+  let station=stationFixture(),clock=station.now+4000;
+  t.mock.method(Date,'now',()=>clock);
+  const f=await fixture(t,{service:()=>station.service});
+  const first=await f.call(station.request),prior=first.structuredContent.progressSnapshot;
+  station=stationFixture('changed');
+  const conflict=await f.client.callTool({name:TOOL_NAME,arguments:{request:station.request,previousProgress:prior},_meta:syntheticMetadata});
+  assert.notEqual(conflict.isError,true,JSON.stringify(conflict));
+  assert.match(conflict.content[0].text,/같은 조회 시각의 원자료가 서로 다릅니다/);
+  station=stationFixture();clock=station.now;
+  const old=await f.client.callTool({name:TOOL_NAME,arguments:{request:station.request,previousProgress:prior},_meta:syntheticMetadata});
+  assert.notEqual(old.isError,true,JSON.stringify(old));
+  assert.match(old.content[0].text,/시간 순서를 확인할 수 없습니다/);
+  assert.equal(old.structuredContent.authorizesExecution,false);
+  const pickle=await f.client.callTool({name:TOOL_NAME,arguments:{request:pickleFixture(),previousProgress:prior},_meta:syntheticMetadata});
+  assert.notEqual(pickle.isError,true,JSON.stringify(pickle));
+  assert.match(pickle.content[0].text,/Station 진행 비교는 같은 Station 업무에만 적용/);
+  assert.equal(pickle.structuredContent.progressSnapshot,undefined);
+});
