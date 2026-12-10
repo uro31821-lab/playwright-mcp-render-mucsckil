@@ -1,23 +1,27 @@
-:root { color-scheme:light dark; font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:18px;
-  --jh-bg:#ffffff; --jh-ink:#202020; --jh-muted:#555555; --jh-line:#b5b5b5; --jh-selected:#ededed; }
+:root { color-scheme:light dark; font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:16px;
+  --jh-bg:#ffffff; --jh-ink:#202020; --jh-muted:#555555; --jh-line:#b5b5b5; --jh-selected:#ededed; --jh-panel:#f5f5f5; --jh-subpanel:#ffffff; --jh-panel-border:#dddddd; --jh-control:#ffffff; }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
 body { margin:0; color:var(--jh-ink); background:var(--jh-bg); line-height:1.5; }
 main { width:100%; max-width:840px; margin:0 auto; padding:12px; word-break:keep-all; overflow-wrap:break-word; }
 h1,h2,h3,p { margin:0; }
-h1 { font-size:1.15rem; } h2,h3 { font-size:1rem; }
-.jh-column { display:flex; flex-direction:column; gap:14px; }
+h1 { font-size:1.08rem; } h2,h3 { font-size:.98rem; }
+.jh-column { display:flex; flex-direction:column; gap:10px; }
+/* Group content by meaning, not by a fixed number of vertical tiers. */
+.jh-handoff-snapshot,.jh-handoff-records,.jh-handoff-table,.jh-handoff-detail,.jh-handoff-review,.jh-handoff-sources {
+  min-width:0; padding:12px; background:var(--jh-panel); border:1px solid var(--jh-panel-border); border-radius:10px;
+}
 .jh-column > *, .jh-handoff-records > * { min-width:0; }
-.jh-caption,.jh-live { color:var(--jh-muted); font-size:1rem; }
+.jh-caption,.jh-live { color:var(--jh-muted); font-size:.875rem; }
 button { min-width:48px; min-height:48px; max-width:100%; padding:9px 12px; border:1px solid var(--jh-line); border-radius:5px;
-  color:var(--jh-ink); background:var(--jh-bg); font:inherit; word-break:keep-all; overflow-wrap:break-word; cursor:pointer; }
+  color:var(--jh-ink); background:var(--jh-control); font:inherit; font-size:.94rem; word-break:keep-all; overflow-wrap:break-word; cursor:pointer; }
 button[aria-pressed="true"] { background:var(--jh-selected); border-color:var(--jh-ink); font-weight:700; }
 button:disabled { cursor:default; color:var(--jh-muted); }
 button:focus-visible,a:focus-visible,summary:focus-visible { outline:3px solid var(--jh-ink); outline-offset:3px; }
 a { color:var(--jh-ink); text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere; }
-table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:1rem; }
+table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:.94rem; }
 caption { text-align:left; color:var(--jh-muted); margin-bottom:4px; }
-th,td { text-align:left; vertical-align:top; padding:8px 4px; border-bottom:1px solid var(--jh-line); }
+th,td { text-align:left; vertical-align:top; padding:7px 4px; border-bottom:1px solid var(--jh-panel-border); }
 th { font-weight:700; }
 .jh-record-summary th:first-child { width:31%; padding-left:0; padding-right:10px; }
 .jh-record-summary td { padding-right:0; }
@@ -27,29 +31,29 @@ th { font-weight:700; }
 .jh-summary-field > span { color:var(--jh-muted); }
 .jh-exact-value { white-space:nowrap; overflow-wrap:normal; font-variant-numeric:tabular-nums; }
 .jh-handoff-snapshot { display:flex; flex-direction:column; gap:6px; }
-.jh-handoff-records { display:flex; flex-direction:column; gap:10px; }
-.jh-next-check { padding:2px 0; }
+.jh-handoff-records { display:flex; flex-direction:column; gap:8px; }
+.jh-next-check { padding:8px 10px; background:var(--jh-subpanel); border:1px solid var(--jh-panel-border); border-radius:7px; font-size:.94rem; }
 details { min-width:0; }
-summary { min-height:48px; padding:10px 0; cursor:pointer; color:var(--jh-ink); }
+summary { min-height:44px; padding:8px 0; cursor:pointer; color:var(--jh-ink); font-size:.94rem; }
 details[open] > summary { font-weight:700; }
 .jh-source-details { border-bottom:1px solid var(--jh-line); }
 .jh-source-details > p, .jh-source-details dl { margin-bottom:8px; }
 .jh-source-details dl, .jh-record-times { display:grid; grid-template-columns:1fr; gap:2px; margin:10px 0; }
 .jh-source-details dd + dt, .jh-record-times dd + dt { margin-top:8px; }
 .jh-all-record-details { border-top:1px solid var(--jh-line); border-bottom:1px solid var(--jh-line); }
-.jh-record-details { padding:0 0 12px; border-top:1px solid var(--jh-line); }
+.jh-record-details { margin:6px 0; padding:0 9px 9px; background:var(--jh-subpanel); border:1px solid var(--jh-panel-border); border-radius:7px; }
 .jh-record-details:not([open]) { padding-bottom:0; }
 .jh-record-text { white-space:pre-wrap; overflow-wrap:break-word; margin:10px 0; }
 .jh-field-list { display:grid; grid-template-columns:1fr; gap:2px; margin:0; }
 .jh-field-list dd + dt { margin-top:8px; }
 dt { font-weight:650; } dd { margin:0; min-width:0; }
 .jh-handoff-table { display:flex; flex-direction:column; gap:8px; }
-.jh-action-options { display:flex; flex-direction:column; gap:8px; }
+.jh-action-options { display:flex; flex-direction:column; gap:7px; }
 .jh-action-options button { width:100%; text-align:left; }
-.jh-handoff-detail,.jh-handoff-review { display:flex; flex-direction:column; gap:12px; border-top:2px solid var(--jh-line); padding-top:12px; }
+.jh-handoff-detail,.jh-handoff-review { display:flex; flex-direction:column; gap:10px; }
 .jh-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .jh-message-preview,.jh-fallback { white-space:pre-line; }
-.jh-message-preview { padding:12px 0; border-top:1px solid var(--jh-line); border-bottom:1px solid var(--jh-line); }
+.jh-message-preview { padding:10px; background:var(--jh-subpanel); border:1px solid var(--jh-panel-border); border-radius:8px; font-size:.94rem; }
 .jh-notice { border-left:3px solid var(--jh-ink); padding-left:10px; }
 .jh-handoff-sources ul { margin:6px 0; padding-left:1.2rem; }
 .jh-live:not(:empty) { margin-top:12px; }
@@ -57,10 +61,10 @@ dt { font-weight:650; } dd { margin:0; min-width:0; }
 .jh-review-details[open] p { margin-bottom:10px; }
 @media (max-width:599px) {
   /* Include the text fallback, which has no catalog Column. */
-  [data-view="review"] .jh-handoff-content { display:flex; flex-direction:column; gap:14px; }
+  [data-view="review"] .jh-handoff-content { display:flex; flex-direction:column; gap:10px; }
   [data-view="review"] .jh-handoff-content, [data-view="review"] .jh-column { reading-flow:flex-visual; }
-  .jh-handoff-review { order:-1; padding-top:0; border-top:0; gap:8px; }
-  .jh-message-preview { padding:8px 0; }
+  .jh-handoff-review { order:-1; gap:8px; }
+  .jh-message-preview { padding:10px; }
   .jh-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .jh-actions [data-action="confirm"] { grid-column:1/-1; font-weight:700; }
 }
@@ -76,5 +80,5 @@ dt { font-weight:650; } dd { margin:0; min-width:0; }
   .jh-record-summary th:first-child { width:30%; }
 }
 @media (prefers-color-scheme:dark) {
-  :root { --jh-bg:#171717; --jh-ink:#f1f1f1; --jh-muted:#bfbfbf; --jh-line:#777777; --jh-selected:#383838; }
+  :root { --jh-bg:#171717; --jh-ink:#f1f1f1; --jh-muted:#bfbfbf; --jh-line:#777777; --jh-selected:#383838; --jh-panel:#262626; --jh-subpanel:#1c1c1c; --jh-panel-border:#4d4d4d; --jh-control:#2d2d2d; }
 }

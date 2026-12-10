@@ -3,7 +3,7 @@
 This is the source pilot for integrated plan edition 25, §12.8 step 6. The
 default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
 `jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
-`ui://jh-a2ui/handoff-v0.1.5.html` to the existing authenticated owner runtime.
+`ui://jh-a2ui/handoff-v0.1.6.html` to the existing authenticated owner runtime.
 Source availability is separate from deployment, flag activation, actual
 ChatGPT/phone acceptance and formal adoption.
 
@@ -89,13 +89,23 @@ links and numbered choices remain available as text if the widget or handoff
 API is unsupported. A local message delivery never says that a merchant
 transaction query has started.
 
-The local catalog and adapter remain version 0.1.0. The renderer is 0.1.5. Emitted messages use A2UI
+The local catalog and adapter remain version 0.1.0. The renderer is 0.1.6. Emitted messages use A2UI
 1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
 Strict SDK-compatible root objects cover success and structured error results;
 full success validation additionally matches the model to its exact surface.
 Validating emitted messages is not a claim of full A2UI conformance.
 
-### Mobile summary and handoff, renderer 0.1.5
+### Mobile summary and handoff, renderer 0.1.6
+
+The phone layout groups **related** information inside a variable number of pale gray
+panels with thin borders: source/context, result records, follow-up choices,
+selected-work detail, review and original links each receive their own grouping
+when present. This is **not** a mandated three-tier layout; hidden groups do not
+consume space. Text is reduced from an 18px base to 16px, with smaller section
+headings/captions; tap targets remain at least 48px. Panels use matching neutral
+surfaces in dark mode. The fallback view uses the same semantic group styles.
+These presentation changes never modify the original source, selection binding,
+review gates, send path, payment authority or business logic.
 
 The phone layout presents a short two-column result summary before original
 details. Refund states and exact remaining amounts are visible together;
@@ -158,8 +168,8 @@ Ordinary responses use the existing assistant prose and concise chat tables.
 The widget is used when expandable source records or workflow selection help.
 This is a phone layout at 360/390 pixels, not a desktop table scaled down.
 
-The resource URIs from v0.1.0 through v0.1.4 return current HTML on a fresh read.
-New descriptors point to v0.1.5 for a new cache key. Already-open or cached
+The resource URIs from v0.1.0 through v0.1.5 return current HTML on a fresh read.
+New descriptors point to v0.1.6 for a new cache key. Already-open or cached
 widgets may retain earlier code. Verify live host rendering separately.
 
 ## Verification boundaries
