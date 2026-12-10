@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME, RESOLVE_TOOL_NAME} from '../choices/bridge.mjs';
 import {choicesFixture} from '../choices/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkNumberedRecovery} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false});
 const selectionFor = (payload, choiceId) => ({schema: 'jh.a2ui.choice-selection.v1',
@@ -91,13 +91,15 @@ export async function checkChoicesOwner({owner, tools, token, ownerSubject}) {
     menuId: request.task.menu.id, choiceId});
   assert.equal(r.authorizesExecution, false);
   assert.equal(r.externalExecutionAllowed, false);
+  const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+    items:payload.model.choices,idField:'choiceId',metadata:syntheticMetadata,original:resolved,code:'A2UI_CHOICES'});
   assert.equal(JSON.stringify(request), before);
   const wrongThread = await owner.callTool({name: RESOLVE_TOOL_NAME, arguments: {request, selection},
     _meta: {...syntheticMetadata, 'openai/session': 'synthetic-choice-other-chat'}});
   assert.equal(wrongThread.isError, true);
   const changed = structuredClone(request);
   changed.task.menu.choices[0].value = {changedOriginal: true};
-  const stale = await owner.callTool({name: RESOLVE_TOOL_NAME, arguments: {request: changed, selection}, _meta: syntheticMetadata});
+  const stale = await owner.callTool({name: RESOLVE_TOOL_NAME, arguments: {request: changed, selection: numbered}, _meta: syntheticMetadata});
   assert.equal(stale.isError, true);
   for (const secret of [token, ownerSubject, syntheticMetadata['openai/session'], syntheticMetadata['openai/subject']]) {
     assert.equal(JSON.stringify(result).includes(secret), false);

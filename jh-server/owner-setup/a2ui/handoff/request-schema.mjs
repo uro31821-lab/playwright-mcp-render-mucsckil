@@ -1,3 +1,4 @@
+import {createDisplayedChoiceSchema} from '../numbered-choice.mjs';
 /** Source contracts only. Station receipts can never be supplied by the caller. */
 import {createPickleRequestSchema} from './pickle-projection.mjs';
 export const HANDOFF_MODEL_SCHEMA = 'jh.a2ui.handoff.v1';
@@ -46,7 +47,8 @@ export function createHandoffModelSchema(z) {
 export function createHandoffSelectionSchema(z) {
   const t = handoffTypes(z);
   return z.object({schema:z.literal(HANDOFF_SELECTION_SCHEMA),taskId:z.string().regex(/^handoff-[a-f0-9]{64}$/),
-    sourceRevision:t.digest,contextBinding:t.digest,actionId:t.id}).strict();
+    sourceRevision:t.digest,contextBinding:t.digest,actionId:t.id,
+    displayedChoice:createDisplayedChoiceSchema(z).optional()}).strict();
 }
 
 export function createOriginalHandoffResolutionSchema(z) {

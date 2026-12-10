@@ -51,6 +51,13 @@ it has no effect on non-A2UI tools.
    old number to a different item, or infer a missing selection. If the source,
    menu, order, or conditions change, or the choice is ambiguous, present the
    current options for fresh review without executing anything.
+   For a chat-number or exact-name choice, supply the optional displayedChoice
+   evidence (original one-based number and exact original label) together
+   with the original selection binding. The choices, device and handoff
+   resolvers reject mismatches in number, label or selected ID. Legacy widget
+   callers may omit the additive evidence. If the original menu is unavailable
+   in the conversation, show a new menu rather than reconstructing it. This
+   is read-only validation, not persistent menu storage or authorization.
 6. The same owner and actual ChatGPT chat are still authenticated by the
    underlying connector. A chat message is **not** consent to run payments,
    bookings, refunds, account modifications, orders or authentication steps.

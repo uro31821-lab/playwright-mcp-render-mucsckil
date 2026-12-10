@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI,TOOL_NAME,RESOLVE_TOOL_NAME} from '../device/bridge.mjs';
 import {deviceFixture} from '../device/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkNumberedRecovery} from './presentation-http-checks.mjs';
 const failure=status=>({status,readOnly:true,writesState:false,dispatchesTools:false,authorizesExecution:false});
 const selectionFor=p=>({schema:'jh.a2ui.device-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,optionId:'option-a'});
@@ -46,8 +46,14 @@ export async function checkDeviceOwner({owner,tools,token,ownerSubject}) {
     const resolved=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:syntheticMetadata});
     assert.notEqual(resolved.isError,true,JSON.stringify(resolved));
     assert.equal(resolved.structuredContent.resolution.externalExecutionAllowed,false);
+    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+      items:p.model.options,idField:'optionId',metadata:syntheticMetadata,original:resolved,code:'A2UI_DEVICE'});
     const wrong=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:{...syntheticMetadata,'openai/session':'another-device-chat'}});
     assert.equal(wrong.isError,true);assert.equal(JSON.stringify(request),before);
+    const changed=structuredClone(request);
+    changed.options[0].label+=' (변경된 설정)';
+    const stale=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request:changed,selection:numbered},_meta:syntheticMetadata});
+    assert.equal(stale.isError,true);assert.equal(stale.structuredContent.resolution,undefined);
     request.execution={commandId:'a'.repeat(32),optionId:'option-a'};
     const unknown=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:syntheticMetadata});
     assert.notEqual(unknown.isError,true,JSON.stringify(unknown));

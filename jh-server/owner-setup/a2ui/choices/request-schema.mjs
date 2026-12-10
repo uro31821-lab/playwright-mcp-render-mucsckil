@@ -1,3 +1,4 @@
+import {createDisplayedChoiceSchema} from '../numbered-choice.mjs';
 /** Concrete display and handoff contracts for an existing hub MENU. */
 export const ASSISTANT_LABELS = {food: '먹비서', shopping: '쇼핑비서', reservation: '예약비서'};
 export const CHOICES_MODEL_SCHEMA = 'jh.a2ui.choices.v1';
@@ -58,7 +59,8 @@ export function createChoicesModelSchema(z) {
 export function createChoicesSelectionSchema(z) {
   const c = types(z);
   return z.object({schema: z.literal(CHOICES_SELECTION_SCHEMA), taskId: c.displayId,
-    sourceRevision: c.digest, contextBinding: c.digest, workflow: c.workflow, choiceId: c.id}).strict();
+    sourceRevision: c.digest, contextBinding: c.digest, workflow: c.workflow, choiceId: c.id,
+    displayedChoice: createDisplayedChoiceSchema(z).optional()}).strict();
 }
 
 export function createChoicesResolutionSchema(z) {

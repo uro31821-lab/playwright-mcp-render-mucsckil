@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI,TOOL_NAME,RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {pickleFixture} from '../handoff/pickle-fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkNumberedRecovery} from './presentation-http-checks.mjs';
 const failure=status=>({status,readOnly:true,dispatchesTools:false,authorizesExecution:false});
 const selectionFor=p=>({schema:'jh.a2ui.handoff-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,actionId:p.model.actions[0].id});
@@ -44,10 +44,12 @@ export async function checkHandoffOwner({owner,token,ownerSubject}){
     assert.equal(p.model.safety.currentExternalResultVerified,false);const selection=selectionFor(p);
     const resolved=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:syntheticMetadata});
     assert.notEqual(resolved.isError,true,JSON.stringify(resolved));assert.equal(resolved.structuredContent.resolution.externalExecutionAllowed,false);
+    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+      items:p.model.actions,idField:'actionId',metadata:syntheticMetadata,original:resolved,code:'A2UI_HANDOFF'});
     const wrong=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:{...syntheticMetadata,'openai/session':'another-handoff-chat'}});
     assert.equal(wrong.isError,true);assert.equal(JSON.stringify(request),before);
     const changed=structuredClone(request);changed.source.conditionRevision++;
-    const stale=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request:changed,selection},_meta:syntheticMetadata});
+    const stale=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request:changed,selection:numbered},_meta:syntheticMetadata});
     assert.equal(stale.isError,true);
     const forged=await owner.callTool({name:TOOL_NAME,arguments:{request:{...request,paymentConfirmed:true}},_meta:syntheticMetadata});
     assert.equal(forged.isError,true);
