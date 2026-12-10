@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Script} from 'node:vm';
+import {createHash} from 'node:crypto';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
@@ -246,4 +247,78 @@ test('출력 단계에서 만들어진 임의의 카드 오류 상세는 노출�
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /확인 단계: 최종 응답 검증/);
   assert.doesNotMatch(result.content[0].text, /불일치 항목:|원자료 형식:|synthetic-private-error/);
+});
+
+const compactEnvelope = request => {
+  const json = JSON.stringify(request);
+  return {json,sha256:createHash('sha256').update(json,'utf8').digest('hex')};
+};
+
+test('원본 JSON 전달은 긴 한국어 현재 단계와 빈 다음 단계를 정확히 보존한다', async t => {
+  const {client,call,tools} = await fixture(t);
+  const request = opsFixture();
+  const row = request.view.tasks.find(task=>task.status==='completed');
+  row.currentStep = row.card.currentStep = '가상 검증 단계 · 한글 / 구두점: (시험); '.repeat(45) + '\\t끝';
+  request.selectedTaskId = row.id;
+  const before = structuredClone(request);
+  const direct = await call(request);
+  const packed = await client.callTool({name:TOOL_NAME,
+    arguments:{requestEnvelope:compactEnvelope(request)},_meta:syntheticMetadata});
+  assert.equal(direct.structuredContent.status,'ready');
+  assert.equal(packed.structuredContent.status,'ready');
+  assert.deepEqual(packed.structuredContent.model,direct.structuredContent.model);
+  assert.equal(packed.structuredContent.contextBinding,direct.structuredContent.contextBinding);
+  assert.equal(packed.structuredContent.model.tasks.find(task=>task.id===row.id).card.currentStep,row.currentStep);
+  assert.equal(packed.structuredContent.model.tasks.find(task=>task.id===row.id).card.nextStep,null);
+  assert.deepEqual(request,before);
+  assert.ok(JSON.stringify(tools[1].inputSchema).includes('"requestEnvelope"'));
+});
+
+test('전달 중 변경된 JSON, 모호한 JSON, 이중 입력은 읽기 전용 실패로 끝난다', async t => {
+  const {client} = await fixture(t);
+  const request=opsFixture(), envelope=compactEnvelope(request);
+  const digest=json=>createHash('sha256').update(json,'utf8').digest('hex');
+  const tampered=envelope.json.replace('가상 작업','변형된 작업');
+  assert.notEqual(tampered,envelope.json);
+  const duplicate='{"view":null,' + envelope.json.slice(1);
+  const malformed='{"private-test":';
+  const cases=[
+    [{requestEnvelope:{json:tampered,sha256:envelope.sha256}},'A2UI_OPS_ENVELOPE_DIGEST_MISMATCH'],
+    [{requestEnvelope:{json:duplicate,sha256:digest(duplicate)}},'A2UI_OPS_ENVELOPE_INVALID'],
+    [{requestEnvelope:{json:malformed,sha256:digest(malformed)}},'A2UI_OPS_ENVELOPE_INVALID'],
+    [{request,requestEnvelope:envelope},'invalid_ops_request'],
+    [{},'invalid_ops_request']
+  ];
+  for (const [args,code] of cases) {
+    const result=await client.callTool({name:TOOL_NAME,arguments:args,_meta:syntheticMetadata});
+    assert.equal(result.isError,true,JSON.stringify(result));
+    assert.deepEqual(result.structuredContent,failure(code));
+    assert.match(result.content[0].text,/확인 단계: 요청 형식 확인/);
+    assert.doesNotMatch(result.content[0].text,/private-test|변형된 작업/);
+  }
+});
+
+test('정확한 해시가 원자료 불일치나 원장 형태의 입력을 통과시키지 않는다', async t => {
+  const {client} = await fixture(t);
+  const request=opsFixture();
+  request.view.tasks[0].card.currentStep='synthetic-private-mismatch';
+  for (const [input,code] of [[request,'A2UI_OPS_CARD_MISMATCH'],
+      [{schema:'jh.assistant-tasks.v1',tasks:{}},'A2UI_OPS_REQUEST_INVALID']]) {
+    const result=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:compactEnvelope(input)},_meta:syntheticMetadata});
+    assert.equal(result.isError,true);
+    assert.deepEqual(result.structuredContent,failure(code));
+    assert.doesNotMatch(result.content[0].text,/synthetic-private-mismatch/);
+  }
+});
+
+test('원본 JSON 전달에도 동일한 인증과 대화 확인이 필요하다', async t => {
+  const {client} = await fixture(t,{session:()=>null});
+  const envelope=compactEnvelope(opsFixture());
+  const denied=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:envelope},_meta:syntheticMetadata});
+  assert.deepEqual(denied.structuredContent,failure('owner_authorization_required'));
+  assert.equal(denied.isError,true);
+  const trusted=await fixture(t);
+  const noChat=await trusted.client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:envelope},_meta:{}});
+  assert.deepEqual(noChat.structuredContent,failure('chat_session_required'));
+  assert.equal(noChat.isError,true);
 });

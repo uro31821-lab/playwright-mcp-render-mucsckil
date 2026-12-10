@@ -78,6 +78,17 @@ function contracts(z) {
   return {text, identifier, integer, time, dateOrTime, view, source, task, capabilities};
 }
 
+/** Alternative transport of an existing compact JSON projection. The digest
+ * detects transmission changes; it does not establish authorization or truth. */
+export function createOpsRequestEnvelopeSchema(z) {
+  return z.object({
+    json: z.string().min(2).max(MAX_OPS_REQUEST_BYTES)
+      .describe('Existing manager.view request serialized once with JSON.stringify; never reconstruct or edit the text.'),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/)
+      .describe('SHA-256 of the exact UTF-8 JSON, computed before transmission by the same producer.')
+  }).strict().describe('Optional lossless transport of the original read-only request. Use instead of request, never both. No raw task ledger or execution instruction.');
+}
+
 export function createOpsRequestSchema(z) {
   const c = contracts(z);
   return z.object({view: c.view, source: c.source,
