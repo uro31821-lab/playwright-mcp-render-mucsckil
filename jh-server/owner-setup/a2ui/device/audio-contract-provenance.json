@@ -1,0 +1,57 @@
+{
+  "schema": "jh.a2ui.audio-native-contract-provenance.v1",
+  "contract": "jh175-ebiseo059-fix4/schemaVersion2",
+  "source": {
+    "libraryFileId": "libfile_fde3_f-283f308ff5548191858c08853ce132fc_b12a2651b770819199037c2a2fd9fec0",
+    "libraryPath": "/나의개인비서/Ebiseo059_FIX4_GlobalMixResync.zip",
+    "archiveName": "Ebiseo059_FIX4_GlobalMixResync.zip",
+    "archiveSha256": "53b5f24c4addf36b6fb39b40acef6de2ac4409c47fd6fd92f2346cc60c1fdac0",
+    "archiveEntries": 517,
+    "matchesInstalledSkillArchiveDigest": true,
+    "installedReference": "jh-secure-live/1.34.329/skills/jh-ibiseo-audio/references/verified-integration.json",
+    "candidate": "JH175-EBISEO059-GLOBAL-MIX-RESYNC-FIX4-20261109",
+    "versionCode": 175,
+    "moduleVersion": "0.5.9",
+    "knownHistoricalVersion": true
+  },
+  "producer": {
+    "protocol": "ebiseo_audio_v1",
+    "schemaVersion": 2,
+    "resultWrapper": "Original safeJobView56 contains the native object under result; this projection receives original host jobs, not caller snapshots.",
+    "nativeDetailsEncoding": "JSON string, maximum 8192 UTF-8 bytes in the projection",
+    "sourceRoot": "data/android-source/app/src/main/java/",
+    "files": [
+      {"path":"com/koreanlifehub/bridge/JhAutoAudioTransport.java","sha256":"7b9408f6643dc99cdb50212c3088ea5f0b6933e1b81d78a9286713d85556e1ad","functions":["handle","rejectExtensionBinding","parse"]},
+      {"path":"kr/jh/equalizer/auto/AudioCommandDispatcher.java","sha256":"0d4e0e391d09a8dc3f8f00ae5a67b314286765f3a18c3c5f1db56f3e80272ae3","functions":["dispatch","Result"]},
+      {"path":"kr/jh/equalizer/auto/AutoSoundCoordinator.java","sha256":"bf909d3671112e4446715b9f77fae5fe9f5e9a38ef6a8ed30d4a4aabd9ef0e70","functions":["replan","acknowledge","acknowledgeReleased","selectTone","startAutomatic"]},
+      {"path":"kr/jh/equalizer/auto/AudioStartPolicy.java","sha256":"eb15122691b953c68536505e637ff7e6f5dba9ef8bef41dfdab3d0bda183ba41","functions":["activationStatus"]},
+      {"path":"kr/jh/equalizer/auto/android/AndroidAutoSoundRuntime.java","sha256":"068acab208fbec29cd526fc83a888d5252c1df45214628fea05e6b553dd4ef85","functions":["perform","withState","decisionJson","checkContinuousPlayback","reconcile"]},
+      {"path":"kr/jh/equalizer/auto/android/AudioEffectPort.java","sha256":"733f5cfdf5e157cc9ce7311a92b9f887aee80089f7db0347877d166c781f5ea2","functions":["Report","inspect"]},
+      {"path":"kr/jh/equalizer/auto/android/VerifiedAndroidEffects.java","sha256":"efe67417b04a4ec12c61b96e0a280d98d380fdfa9698fb11c7c4f9acba33ec49","functions":["reconcile","inspect","verifyCurrent","readDetails","releaseAll"]},
+      {"path":"kr/jh/equalizer/auto/android/AtomicAutoSoundStore.java","sha256":"a7073fd19faec683fd726ed795133b577c59681e802b0fde370bb5fd18902ff5","functions":["encode"]},
+      {"path":"kr/jh/equalizer/auto/android/CooperatingAudioSessionSource.java","sha256":"2a4c30dc18b96bdbf97ce489661a70ca36ca7361ca8587ded02bbccb5e7806d1","functions":["diagnostics","isCurrentRoute","isCurrentContent","currentPlaybackForRuntime"]}
+    ]
+  },
+  "boundaries": {
+    "authenticationOwnerDeviceSessionCommandTaskAndFreshness": "The original authenticated host-job observer must verify these before calling the projection.",
+    "nativeReadback": "Exact current native decision/profile/route, original engine code, band values within 50 millibels, and requested space readback are required.",
+    "autoPlanRevision": "May increase within one native epoch while the complete saved preferences stay equal; the latest native source/route/profile must agree.",
+    "currentItem": "Requires exact held source and playback-occurrence item IDs; catalogue metadata mediaId is never substituted.",
+    "stop": "Requires OWNED_EFFECTS_RELEASED and current releaseConfirmed; it does not control music playback.",
+    "audibilityVerified": false,
+    "dolbyVerified": false,
+    "unsupportedNativeFormat": "unknown",
+    "eqCalculationsCopiedOrReimplemented": false,
+    "automaticReplayAllowed": false
+  },
+  "verificationScope": {
+    "sourceArchiveReadAndHashChecked": true,
+    "testsUseSyntheticDataOnly": true,
+    "currentInstalledApkVersion": "NOT_VERIFIED",
+    "currentPhysicalDeviceReadback": "NOT_RUN",
+    "phoneQueriesIssued": false,
+    "deviceCommandsIssued": false,
+    "apkBuildOrInstallationPerformed": false,
+    "laterHistoricalVersions": "Separate historical installation records mention later v178/v179 builds. They are not proof that this v175 archive is the current device source."
+  }
+}

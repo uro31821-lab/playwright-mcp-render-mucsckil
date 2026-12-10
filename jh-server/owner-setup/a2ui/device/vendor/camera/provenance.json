@@ -1,0 +1,31 @@
+{
+  "schema": "jh.a2ui.vendor-provenance.v1",
+  "component": "camera-settings-compiler",
+  "source": {
+    "plugin": "jh-secure-live",
+    "version": "1.34.329",
+    "path": "skills/jh-camera-capture-flow/scripts/compile-settings.mjs",
+    "sha256": "5ffa310d197d06546abfdcbb777408b319d9f9146159dc222eac6c11e1e74afa",
+    "author": "JH"
+  },
+  "vendored": {
+    "file": "compile-settings.mjs",
+    "sha256": "5ffa310d197d06546abfdcbb777408b319d9f9146159dc222eac6c11e1e74afa",
+    "modifications": []
+  },
+  "license": {
+    "declaredSpdx": null,
+    "notice": "The installed JH source and plugin manifest contain no declared license; no third-party open-source license is inferred."
+  },
+  "runtime": {
+    "entryPoint": "compileSettings",
+    "newExternalDependencies": false,
+    "nodeBuiltins": [
+      "node:fs",
+      "node:url"
+    ],
+    "importPerformsIO": false,
+    "browserImportSupported": false
+  },
+  "scope": "Reuse the existing capability serializer unchanged; this module grants no authority and dispatches no device commands."
+}
