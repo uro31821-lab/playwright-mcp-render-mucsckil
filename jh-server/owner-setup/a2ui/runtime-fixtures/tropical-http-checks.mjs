@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../tropical/bridge.mjs';
 import {tropicalFixture} from '../tropical/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkPilotSurface} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false,
   dispatchesTools: false, ordersEnabled: false});
@@ -73,7 +73,7 @@ export async function checkTropicalOwner({owner, tools, token, ownerSubject}) {
   assert.equal(payload.ordersEnabled, false);
   assert.equal(payload.model.selectedInstrumentId, request.selectedInstrumentId);
   assert.equal(payload.model.instruments.length, request.instruments.length);
-  assert.equal(payload.a2ui.length, 1);
+  checkPilotSurface(payload);
   assert.match(payload.contextBinding, /^[a-f0-9]{64}$/);
   assert.ok(payload.model.taskId);
   assert.ok(payload.model.sourceRevision);

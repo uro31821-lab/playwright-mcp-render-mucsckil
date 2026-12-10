@@ -21,7 +21,7 @@ Android app rendered an embedded UI. Changing tool metadata cannot itself instal
 or activate a ChatGPT plugin or fix unrelated platform UI behavior.
 
 `JH_A2UI_PRESENTATION=widget` opt-ins to the prior embedded card tool metadata.
-An invalid setting fails closed. Unspecified means `chat`.
+An invalid setting fails closed. The current default is `text`; explicit `chat` preserves the former chat-first result envelope. See P8.0 below.
 This setting is presentation only, not an authentication or permission toggle;
 it has no effect on non-A2UI tools.
 
@@ -203,6 +203,31 @@ it has no effect on non-A2UI tools.
 P7.7 통합검사에서는 매회 생성되는 화면 식별자만 비교에서 제외하고
 모델·구성·권한·원자료 결속의 동일성 검사를 유지한다.
 두 개발 단위는 기존 PR 295번에서 함께 재검증하며 검증 전 운영 배포하지 않는다.
+
+## 문자·번호 기본 전송 · P8.0
+
+사용자는 실제 휴대폰 카드가 늦게 나타나거나 보이지 않았고 문자·번호 선택은
+잘 작동한다고 확인했다. 이후 문자·번호 기본, 상세 카드 보조 방향을 승인했다.
+통합기획서 25판 §12.8의 공통기능 2·8 및 휴대폰 우선 표시·완료 판정 기준에
+따라 기존 여섯 읽기 도구의 표시 전송만 보완한다.
+
+- 기본값 text: 인증된 원 핸들러가 완전한 원결과와 카드 구성을 먼저 검증한다.
+  문자 안내와 동일 업무·원자료 결속이 있는 정상 결과에서는 중복 카드 구성
+  배열만 제외하고 전체 원자료 모델, 안전 상태, 근거, 비교 자료, 선택 결속을 보존한다.
+  원자료 결속이 없거나 비정상·실패 결과는 정상 결과로 만들지 않는다.
+  빈 선택 목록에는 새 선택을 만들지 않는다.
+- 명시적 chat: 기존 문자 우선 표시와 기존 카드 구성 배열을 그대로 유지한다.
+- 명시적 widget: 기존 카드 표시 등록 및 결과를 그대로 사용한다.
+  기존 화면 자원과 계약은 보존하며, 서버 표시 설정은 실제 사용자 인증이나
+  실행 승인 권한을 변경하지 않는다.
+- 사용자에게 핵심 결과·번호 선택을 먼저 안내하고 카드·그래프는 필요할 때
+  보조로 사용하도록 등록 설명을 보완한다. 서버 모드 변경은 GPT 대화 중
+  카드 모드를 자동 전환하는 기능이 아니다. 기존 화면 모드는 운영 설정으로 선택한다.
+- 원 핸들러의 기존 계산·화면 구성 검증을 유지하므로 이번 경량화는 중복 전송량을
+  줄이는 변경이다. 계산시간 감소, 실제 앱의 카드 차단, 체감 응답 개선은 별도 검증한다.
+- 실제 휴대폰 매출 카드 표시와 11월 선택·재열기·문자 복구의 사용자 보고 및
+  원자료 대조는 인수 기록 #296에 보존한다. 이후 카드 미표시와 열비서 도구 미노출은
+  여전히 미해결이다. 시험 가상자료를 실제 매출이나 투자 자료로 사용하지 않는다.
 
 ## Verified and outstanding
 
