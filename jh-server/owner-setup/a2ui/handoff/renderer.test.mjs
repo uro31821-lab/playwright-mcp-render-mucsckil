@@ -236,6 +236,74 @@ test('late revision history stops a discarded source resurfacing under a newer c
   assert.equal((await c.confirm()).status, 'not_ready'); assert.deepEqual(host.messages, []);
 });
 
+for (const phase of ['context_pending', 'sending']) {
+  test('same-source retirement history during ' + phase + ' lets only the active confirmation settle', async () => {
+    const first = await resultFor({domain: 'station'}), current = await resultFor({domain: 'station', variant: 'changed'});
+    const history = widgetSnapshot(ingestResult(ingestResult(null, first), current));
+    for (const outcome of ['accepted', 'rejected', 'unknown']) {
+      const gate = deferred(), started = deferred();
+      const host = fixture({
+        context: () => phase === 'context_pending' ? gate.promise : true,
+        message: () => {started.resolve(); return phase === 'sending' ? gate.promise : {status: outcome};}
+      });
+      const c = reviewed(host, current), pending = c.confirm();
+      if (phase === 'sending') await started.promise;
+      const receipt = selectionSnapshot(c.getState());
+      c.recover(history);
+      const count = host.saved.length;
+      c.recover(history);
+      assert.equal(host.saved.length, count);
+      assert.equal((await c.confirm()).status, phase);
+      gate.resolve(phase === 'sending' ? {status: outcome} : outcome !== 'rejected');
+      assert.equal((await pending).status, outcome);
+      const saved = host.saved.at(-1);
+      assert.equal(saved.delivery, outcome);
+      assert.deepEqual(saved.handoff, receipt);
+      assert.deepEqual(saved.retiredRevisions, history.retiredRevisions);
+      assert.equal(host.contexts.length, 1);
+      assert.equal(host.messages.length, phase === 'context_pending' && outcome === 'rejected' ? 0 : 1);
+      const reopened = ingestResult(null, current, saved);
+      assert.equal(reopened.delivery, outcome);
+      assert.equal(ingestResult(reopened, refreshed(first, 10000)).recheckRequired, true);
+    }
+  });
+}
+
+test('clean same-source recovery advances ordering without changing the displayed evidence or draft', async () => {
+  const first = await resultFor({domain: 'pickle'}), changed = await resultFor({domain: 'pickle', variant: 'changed'});
+  const newest = widgetSnapshot(ingestResult(null, refreshed(first, 6000)));
+  const host = fixture(), c = reviewed(host, first), original = c.getState();
+  c.recover(newest);
+  c.recover(widgetSnapshot(ingestResult(null, first)));
+  assert.equal(c.getState().lastReadAt, newest.lastReadAt);
+  assert.deepEqual(c.getState().model, original.model);
+  assert.equal(c.getState().view, 'review');
+  assert.equal(c.getState().selectedActionId, original.selectedActionId);
+  c.accept(changed);
+  assert.equal(c.getState().model.sourceRevision, newest.sourceRevision);
+  assert.equal(c.getState().recheckRequired, false);
+  c.accept(refreshed(changed, 2000));
+  assert.equal(c.getState().recheckRequired, true);
+  assert.equal((await c.confirm()).status, 'not_ready');
+  assert.deepEqual(host.messages, []);
+});
+
+test('same-source clock recovery while waiting keeps the barrier until the current record is read', async () => {
+  const first = await resultFor({domain: 'station'}), changed = await resultFor({domain: 'station', variant: 'changed'});
+  const host = fixture(), c = reviewed(host, first);
+  const latest = refreshed(changed, 4000), saved = widgetSnapshot(ingestResult(null, latest));
+  c.recover(widgetSnapshot(ingestResult(null, changed)));
+  c.recover(saved);
+  assert.equal(widgetSnapshot(c.getState()).lastReadAt, saved.lastReadAt);
+  c.accept(changed);
+  assert.equal(c.getState().recheckRequired, true);
+  assert.equal((await c.confirm()).status, 'not_ready');
+  c.accept(latest);
+  assert.equal(c.getState().recheckRequired, false);
+  assert.equal(c.getState().view, 'browse');
+  assert.deepEqual(host.messages, []);
+});
+
 test('a stale first render preserves the newer checkpoint until that exact revision returns', async () => {
   const first = await resultFor({domain: 'station'}), current = await resultFor({domain: 'station', variant: 'changed'});
   const saved = widgetSnapshot(ingestResult(ingestResult(null, first), current));

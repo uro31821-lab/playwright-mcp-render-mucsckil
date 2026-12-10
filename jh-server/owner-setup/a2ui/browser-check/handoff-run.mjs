@@ -512,6 +512,49 @@ const cases = [
       return {touch: true, lateNewerCheckpointBlocksAck: true, newerRevisionPreservedOnReopen: true,
         currentResultKeepsReplayLock: true, expectedUserMessageRequests: 0};
     }},
+  {id: 'handoff-mobile-same-source-history-before-ack', width: 390, touch: true,
+    parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1', delay: '1000'}, run: async page => {
+      // Reopen on the same source, withholding only the earlier revision history
+      // until the host receives the context request, before its delayed ACK.
+      const base = await payload(page), data = await deliver(page, 'changed'); await acceptedRevision(page, data);
+      const saved = (await snapshot(page)).widgetState, item = data.model.actions[0];
+      assert.equal(saved.delivery, 'idle'); assert.equal(saved.recheckRequired, false);
+      assert.deepEqual(saved.retiredRevisions, [base.model.sourceRevision]);
+      await page.evaluate(state => window.__jhHarness.saveWidgetState({...state, retiredRevisions: []}), saved);
+      await reopenByTouch(page);
+      const fresh = (await snapshot(page)).widgetState;
+      assert.deepEqual(fresh, {...saved, retiredRevisions: []});
+      await buttonFor(page, item).tap(); const preview = await review(page, data, item, 'touch');
+      await page.evaluate(widgetState => {
+        const frame = document.querySelector('#revenue-widget').contentWindow;
+        window.addEventListener('message', function restore(event) {
+          if (event.source !== frame || event.data?.method !== 'ui/update-model-context') return;
+          window.removeEventListener('message', restore);
+          frame.dispatchEvent(new frame.CustomEvent('openai:set_globals', {detail: {globals: {widgetState}}}));
+        });
+      }, saved);
+      await action(page, 'confirm').tap();
+      const sent = await poll(() => snapshot(page), host => host.widgetState?.delivery === 'accepted',
+        'Same-source history interrupted the pending handoff');
+      assert(sent.widgetWrites.some(state => state.delivery === 'context_pending' && state.view === 'review' &&
+        state.selectedActionId === item.id && state.retiredRevisions.includes(base.model.sourceRevision)));
+      assert.equal(sent.pending, 0); assert.equal(sent.contexts.length, 1); assert.equal(sent.userMessages.length, 1);
+      checkMessage(sent.userMessages[0], data, item, preview);
+      for (const reopen of [false, true]) {
+        if (reopen) await reopenByTouch(page);
+        assert.equal(await root(page).getAttribute('data-view'), 'review');
+        assert.equal(await root(page).getAttribute('data-delivery'), 'accepted');
+        assert.equal(await root(page).getAttribute('data-recheck-required'), 'false');
+        assert.equal(await widget(page).locator('.jh-message-preview').innerText(), preview);
+        assert.equal(await action(page, 'confirm').isDisabled(), true);
+        await action(page, 'confirm').evaluate(button => button.click());
+      }
+      const end = await snapshot(page); checkpointOnly(end);
+      assert.deepEqual(end.widgetState.retiredRevisions, saved.retiredRevisions);
+      assert.equal(end.contexts.length, 1); assert.equal(end.userMessages.length, 1);
+      return {touch: true, sameSourceHistoryMergedDuringAck: true, acceptedWithoutReplayOnReopen: true,
+        expectedUserMessageRequests: 1};
+    }},
   {id: 'handoff-mobile-station-delivery-attribution', width: 390, touch: true,
     parameters: {domain: 'station', widgetState: '1'}, run: async page => {
       const data = await payload(page), [original, other] = data.model.actions;

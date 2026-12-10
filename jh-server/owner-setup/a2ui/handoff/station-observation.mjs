@@ -118,8 +118,14 @@ function normalizeHealth(raw, now) {
 const PREPARATION = Object.freeze({
   active: '준비 진행 중', needs_user: '사용자 확인 필요', manual_payment: '직접 확인 단계',
   selection_mismatch: '선택 내용 불일치', review_changed: '조건 변경',
+  review_required: '휴대폰에서 배송·할인·총액 확인 필요',
+  delivery_unavailable: '배송 불가', delivery_unverified: '배송 조건 미확인', amount_mismatch: '금액 불일치',
+  owner_options: '사용자 옵션 선택 필요', checking_options: '옵션 확인 중',
+  options_confirmed: '옵션 확인됨', options_blocked: '옵션 확인 불가',
   stopped: '준비 중단', no_safe_step: '추가 확인 필요'
 });
+const reviewProblems = ['review_changed', 'selection_mismatch', 'delivery_unavailable', 'delivery_unverified', 'amount_mismatch'];
+const heldSteps = ['active', 'stopped', 'no_safe_step', 'checking_options', 'options_blocked'];
 function validateDraftState(raw) {
   if (!Object.hasOwn(raw, 'draft')) {
     if (Object.hasOwn(raw, 'canPrepare') || Object.hasOwn(raw, 'preparation')) invalid();
@@ -129,19 +135,21 @@ function validateDraftState(raw) {
   if (!exact(draft, ['merchantId', 'url', 'product', 'modelCode', 'color', 'quantity', 'currency', 'state']) ||
       typeof canPrepare !== 'boolean' || (Object.hasOwn(raw, 'preparation') &&
         (typeof preparation !== 'string' || !Object.hasOwn(PREPARATION, preparation))) ||
-      (canPrepare && (preparation || raw.status !== 'ready' || raw.jobStatus !== 'completed'))) invalid();
+      (canPrepare && ((preparation && preparation !== 'options_confirmed') ||
+        raw.status !== 'ready' || raw.jobStatus !== 'completed'))) invalid();
   const choice = checkoutDraftForUrl(draft.url);
   if (!choice || !Object.entries(choice).every(([key, value]) => draft[key] === value)) invalid();
 }
 function draftNeedsReview(phone, job) {
   if (!phone?.draft) return false;
-  if (['review_changed', 'selection_mismatch'].includes(phone.preparation)) return true;
+  if (reviewProblems.includes(phone.preparation)) return true;
   if (job.result && job.result.merchantId !== phone.draft.merchantId) return true;
   if (['ready_for_payment', 'user_control'].includes(job.result?.state)) {
-    if (['active', 'stopped', 'no_safe_step'].includes(phone.preparation)) return false;
-    return phone.preparation !== 'manual_payment' || !matchesCheckoutDraft(phone.draft, job.result.summary);
+    if (heldSteps.includes(phone.preparation)) return false;
+    const expected = job.result.state === 'user_control' ? 'manual_payment' : 'review_required';
+    return phone.preparation !== expected || !matchesCheckoutDraft(phone.draft, job.result.summary);
   }
-  return phone.preparation === 'manual_payment';
+  return ['manual_payment', 'review_required'].includes(phone.preparation);
 }
 function normalizePhone(raw, requestedChannelId, jobs, now) {
   checkAccess(raw);
@@ -250,19 +258,22 @@ export async function projectStationHandoff(request, {service, session, metadata
   const draftChanged = draftNeedsReview(phone, latest);
   const changed = draftChanged || latest.reason === 'checkout_review_changed' || latest.result?.reason === 'checkout_review_changed';
   const phoneUncertain = phone && (['unavailable', 'outcome_unknown', 'working', ...UNCERTAIN_STATES].includes(phone.status) ||
-    phone.jobId !== latest.jobId || draftChanged || ['active', 'stopped', 'no_safe_step'].includes(phone.preparation));
+    phone.jobId !== latest.jobId || draftChanged || heldSteps.includes(phone.preparation));
   const uncertain = UNCERTAIN_STATES.includes(latest.status) || !latest.result || !!phoneUncertain;
   const userRequired = ['ready', 'needs_user', 'ready_for_payment', 'user_control'].includes(latest.result?.state);
   if (phone) {
     const returned = phone.status === 'returned', closed = phone.status === 'closed';
     const fields = [field('채널 기한', iso(phone.expiresAt))];
     if (phone.draft) {
+      const label = draftChanged && !reviewProblems.includes(phone.preparation) ? '선택과 원기록 대조 필요' :
+        PREPARATION[phone.preparation] ?? (phone.canPrepare ? '준비 전' : '상태 확인 필요');
       fields.push(field('원래 선택', [phone.draft.product, phone.draft.color, phone.draft.quantity + '개'].join(' · ')),
-        field('모델', phone.draft.modelCode), field('준비 상태', draftChanged ? '선택과 원기록 대조 필요' :
-          PREPARATION[phone.preparation] ?? (phone.canPrepare ? '준비 전' : '상태 확인 필요')));
+        field('모델', phone.draft.modelCode), field('준비 상태', label));
     }
     records.push({id: 'station-phone', label: '기존 휴대폰 채널', state: returned ? 'completed_record' : closed ? 'closed' : phoneUncertain ? 'unconfirmed' : 'waiting_user',
-      statusLabel: returned ? '같은 작업으로 복귀' : closed ? '기존 작업창 닫힘' : phoneUncertain ? '휴대폰 진행 확인 필요' : '기존 사용자 작업 단계',
+      statusLabel: returned ? '같은 작업으로 복귀' : closed ? '기존 작업창 닫힘' :
+        reviewProblems.includes(phone.preparation) ? PREPARATION[phone.preparation] :
+        phoneUncertain ? '휴대폰 진행 확인 필요' : PREPARATION[phone.preparation] ?? '기존 사용자 작업 단계',
       detail: returned ? '같은 업무로 돌아온 기록입니다. 구매·결제 성공을 뜻하지 않습니다.' :
         '기존 채널의 상태만 읽었습니다. 이 화면은 인증이나 결제를 실행하지 않으며 비공개 화면·입력을 받지 않습니다.',
       recordedAt: null, checkedAt, fields, sources: []});
