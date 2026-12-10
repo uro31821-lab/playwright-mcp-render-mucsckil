@@ -5,7 +5,8 @@ import {ownerSessionBinding} from '../bridge.mjs';
 import {buildOpsChatUpdate} from './delta.mjs';
 import {createOpsDisplayPreferencesSchema,applyOpsDisplayPreferences} from './personal-display.mjs';
 import {createOpsInterfaceReviewSchema,appendOpsInterfaceReview} from './interface-review.mjs';
-import {createOpsRequestSchema,createOpsPreviousSchema} from './request-schema.mjs';
+import {createOpsRequestSchema,createOpsPreviousSchema,createOpsRequestEnvelopeSchema,
+  MAX_OPS_REQUEST_BYTES} from './request-schema.mjs';
 import {buildOpsSurface} from './surface.mjs';
 import {createOpsOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
@@ -94,7 +95,7 @@ const OPS_PUBLIC_ERRORS = new Set([
   'CARD_SAFETY_MISMATCH', 'COMPLETION_MISMATCH', 'CONDITION_MISMATCH',
   'DATA_LIMIT', 'DUPLICATE_CAPABILITY', 'DUPLICATE_EFFECT', 'DUPLICATE_ROLE',
   'DUPLICATE_SOURCE', 'DUPLICATE_STEP', 'DUPLICATE_TASK',
-  'EFFECT_EVIDENCE_REQUIRED', 'INVALID_JSON', 'LATEST_OBSERVATION_INCOMPLETE',
+  'EFFECT_EVIDENCE_REQUIRED', 'ENVELOPE_INVALID', 'ENVELOPE_DIGEST_MISMATCH', 'INVALID_JSON', 'LATEST_OBSERVATION_INCOMPLETE',
   'LATEST_OBSERVATION_MISMATCH', 'MENU_BINDING_MISMATCH',
   'OPERATIONS_EVIDENCE_MISMATCH', 'REQUEST_INVALID', 'REVIEW_BINDING_MISMATCH',
   'SELECTION_INVALID', 'SOURCE_BINDING_MISMATCH', 'SOURCE_INVALID',
@@ -120,6 +121,27 @@ function failureDetail(stage, code, mismatch) {
     ' / 카드 형식: ' + OPS_CARD_VALUE_KINDS[mismatch.cardKind];
 }
 
+// Decode a producer-generated transport copy, not a raw ledger. Keep the
+// existing model's strict schema, source equality, and authorization checks.
+function decodeRequestEnvelope(envelope) {
+  const fail = code => {throw Object.assign(new Error('A2UI_OPS_' + code), {code: 'A2UI_OPS_' + code});};
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) ||
+      Object.keys(envelope).length !== 2 || !Object.hasOwn(envelope,'json') ||
+      !Object.hasOwn(envelope,'sha256') || typeof envelope.json !== 'string' ||
+      typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256))
+    fail('ENVELOPE_INVALID');
+  const {json,sha256} = envelope;
+  if (Buffer.byteLength(json,'utf8') > MAX_OPS_REQUEST_BYTES) fail('DATA_LIMIT');
+  if (hash(json) !== sha256) fail('ENVELOPE_DIGEST_MISMATCH');
+  let value;
+  try { value = JSON.parse(json); }
+  catch { fail('ENVELOPE_INVALID'); }
+  // Require the exact compact encoding produced by JSON.stringify. This also
+  // rejects duplicate object keys and ambiguous alternative JSON encodings.
+  if (JSON.stringify(value) !== json) fail('ENVELOPE_INVALID');
+  return value;
+}
+
 export function createOpsToolHandler({session, validateReady}) {
   return (args, extra = {}) => {
     const owner = ownerSessionBinding(session(), extra._meta);
@@ -127,10 +149,13 @@ export function createOpsToolHandler({session, validateReady}) {
       ? '현재 대화 연결을 확인한 뒤 같은 작업 자료로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.');
     let stage = 'request';
     try {
-      if (!args || !Object.hasOwn(args,'request') || Object.keys(args).some(key=>!['request','previous','displayPreferences','interfaceFeedback'].includes(key)))
+      if (!args || Object.hasOwn(args,'request') === Object.hasOwn(args,'requestEnvelope') ||
+          Object.keys(args).some(key=>!['request','requestEnvelope','previous','displayPreferences','interfaceFeedback'].includes(key)))
         return failure('invalid_ops_request', '기존 작업 원장의 관리 조회 결과와 자료 시각을 확인해 주세요.' + failureDetail(stage, 'invalid_ops_request'));
+      const request = Object.hasOwn(args,'requestEnvelope')
+        ? decodeRequestEnvelope(args.requestEnvelope) : args.request;
       stage = 'source';
-      const {model,text} = buildOpsChatUpdate(args.request,args.previous,owner.digest);
+      const {model,text} = buildOpsChatUpdate(request,args.previous,owner.digest);
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       stage = 'presentation';
       const personalizedText=applyOpsDisplayPreferences({model,text,preferences:args.displayPreferences,contextBinding,partialUpdate:args.previous!==undefined});
@@ -173,12 +198,13 @@ export function registerOpsA2uiTools({z, register, server, session, env = proces
       '인터페이스 개선 검토는 실제 제공된 반복 입력·재선택 관찰을 interfaceFeedback에 전달할 때만 진행합니다. 원결과의 taskId/sourceRevision/contextBinding 및 현재 목록의 원 업무 ID로 대조합니다. 관찰을 추정하거나 입력값·인증값·개인정보를 넣지 않습니다. 화면 개선 후보만 제시하며 필수 인증·승인·조건 재검토를 생략하지 않습니다. ' +
       '하던 일 또는 계속 요청은 원장에서 현재 대화에 등록된 업무만 이어보기 후보로 사용합니다. 마지막 수정일·첫 항목·상세 선택으로 업무를 추측하지 않으며 최신 원장 확인 전 자동 재개하지 않습니다. ' +
       '원장을 조회하지 못했으면 호출하지 말고 조회 불가를 알려주세요. 가상 작업·예시 상태를 실제 원장으로 넣지 않습니다. ' +
+      '기존 request의 전달 과정에서 문자열 변형이 확인되면 원 생산자가 기존 관리 조회 요청을 JSON.stringify로 한 번 직렬화하고 정확한 UTF-8 SHA-256을 계산한 requestEnvelope를 대신 사용할 수 있습니다. 둘 중 하나만 전달합니다. JSON이나 해시를 모델이 다시 작성·추정하거나 사용자에게 입력시키지 않습니다. 원장 자체를 전달하지 않습니다. 서버는 동일한 원자료·업무 대조를 계속 수행하며 해시 일치가 승인이나 원자료 진실성 확인을 의미하지 않습니다. ' +
       '부분 갱신은 같은 대화의 이전 조회 요청과 당시 결과의 taskId/sourceRevision/contextBinding을 previous에 전달하고 현재 원장 요청을 새로 읽어 비교합니다. 이전 상세 선택이 남아 있고 새 선택이 없으면 상세를 유지합니다. 현재 원장 미확인·결속 불일치·이전 선택 누락이면 전체 목록에서 다시 확인합니다. 이 기능은 저장이나 재실행이 아닙니다. ' +
       '진행 준비와 도구 실행, 사용자 응답 대기와 승인, 작업 완료와 비서 기능 검증을 구분합니다. ' +
       '원자료의 상태를 그대로 보여주며 오늘 파일을 읽었다는 이유로 외부 결과 확인 시각을 갱신하지 않습니다. ' +
       '작업 선택은 상세 보기만 바꾸며 기존 번호 메뉴 소비·원장 저장·재개·승인·도구 실행을 수행하지 않습니다. ' +
       '인증된 서버가 표시 식별자를 생성하므로 사용자에게 내부 ID나 JSON 작성을 요구하지 않습니다.',
-    inputSchema: {request: createOpsRequestSchema(z),previous:createOpsPreviousSchema(z).optional(),displayPreferences:createOpsDisplayPreferencesSchema(z).optional(),interfaceFeedback:createOpsInterfaceReviewSchema(z).optional()}, outputSchema: output.schema,
+    inputSchema: {request: createOpsRequestSchema(z).optional(),requestEnvelope:createOpsRequestEnvelopeSchema(z).optional(),previous:createOpsPreviousSchema(z).optional(),displayPreferences:createOpsDisplayPreferencesSchema(z).optional(),interfaceFeedback:createOpsInterfaceReviewSchema(z).optional()}, outputSchema: output.schema,
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
