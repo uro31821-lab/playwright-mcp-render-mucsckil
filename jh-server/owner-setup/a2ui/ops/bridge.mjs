@@ -101,9 +101,23 @@ const OPS_PUBLIC_ERRORS = new Set([
   'TASK_BINDING_MISMATCH', 'TASK_COUNT_MISMATCH', 'TIME_INVALID',
   'TIME_MISMATCH'
 ].map(code => 'A2UI_OPS_' + code));
-function failureDetail(stage, code) {
-  return '\n확인 단계: ' + OPS_FAILURE_STAGES[stage] +
+const OPS_CARD_FIELDS = Object.freeze({
+  title: '제목', currentStep: '현재 단계', nextStep: '다음 단계',
+  statusLabel: '업무 상태', owner: '담당 비서'
+});
+const OPS_CARD_VALUE_KINDS = Object.freeze({
+  absent: '값 없음', null_text: '널을 뜻하는 문자', text: '문자열', other: '기타 형식'
+});
+function failureDetail(stage, code, mismatch) {
+  const text = '\n확인 단계: ' + OPS_FAILURE_STAGES[stage] +
     '\n오류 분류: ' + (OPS_PUBLIC_ERRORS.has(code) ? code : 'invalid_ops_request');
+  if (stage !== 'source' || code !== 'A2UI_OPS_CARD_MISMATCH' ||
+      !mismatch || !Object.hasOwn(OPS_CARD_FIELDS, mismatch.field) ||
+      !Object.hasOwn(OPS_CARD_VALUE_KINDS, mismatch.sourceKind) ||
+      !Object.hasOwn(OPS_CARD_VALUE_KINDS, mismatch.cardKind)) return text;
+  return text + '\n불일치 항목: ' + OPS_CARD_FIELDS[mismatch.field] +
+    '\n원자료 형식: ' + OPS_CARD_VALUE_KINDS[mismatch.sourceKind] +
+    ' / 카드 형식: ' + OPS_CARD_VALUE_KINDS[mismatch.cardKind];
 }
 
 export function createOpsToolHandler({session, validateReady}) {
@@ -134,7 +148,7 @@ export function createOpsToolHandler({session, validateReady}) {
     } catch (error) {
       const code = typeof error?.code === 'string' && /^A2UI_OPS_[A-Z0-9_]{1,64}$/.test(error.code)
         ? error.code : 'invalid_ops_request';
-      return failure(code, '기록된 작업 상태·근거·원본 시각을 확인해 주세요. 원장 조회 실패를 빈 작업 목록이나 완료 상태로 바꾸지 않았습니다.' + failureDetail(stage, code));
+      return failure(code, '기록된 작업 상태·근거·원본 시각을 확인해 주세요. 원장 조회 실패를 빈 작업 목록이나 완료 상태로 바꾸지 않았습니다.' + failureDetail(stage, code, error?.cardMismatch));
     }
   };
 }
