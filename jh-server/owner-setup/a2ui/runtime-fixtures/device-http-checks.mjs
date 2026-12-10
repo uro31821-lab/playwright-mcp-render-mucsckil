@@ -38,7 +38,7 @@ export async function checkDeviceOwner({owner,tools,token,ownerSubject}) {
     const missing=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:{}});
     assert.equal(missing.isError,true);assert.deepEqual(missing.structuredContent,failure('chat_session_required'));
     const result=await owner.callTool({name:TOOL_NAME,arguments:{request},_meta:syntheticMetadata});
-    checkPilotChatResult(result);
+    checkPilotChatResult(result,TOOL_NAME);
     assert.notEqual(result.isError,true,JSON.stringify(result));
     const p=result.structuredContent;assert.equal(p.status,'ready');assert.equal(p.model.domain,domain);
     assert.equal(p.model.selectedOptionId,null);assert.equal(p.model.observation.state,'not_requested');
@@ -46,7 +46,7 @@ export async function checkDeviceOwner({owner,tools,token,ownerSubject}) {
     const resolved=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:syntheticMetadata});
     assert.notEqual(resolved.isError,true,JSON.stringify(resolved));
     assert.equal(resolved.structuredContent.resolution.externalExecutionAllowed,false);
-    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+    const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,displayName:TOOL_NAME,model:p.model,request,selection,
       items:p.model.options,idField:'optionId',metadata:syntheticMetadata,original:resolved,code:'A2UI_DEVICE'});
     const wrong=await owner.callTool({name:RESOLVE_TOOL_NAME,arguments:{request,selection},_meta:{...syntheticMetadata,'openai/session':'another-device-chat'}});
     assert.equal(wrong.isError,true);assert.equal(JSON.stringify(request),before);
