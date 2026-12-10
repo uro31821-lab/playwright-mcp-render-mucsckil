@@ -24,31 +24,52 @@ function canonicalDraft(raw) {
     Object.entries(choice).every(([key, value]) => Object.hasOwn(raw, key) && raw[key] === value) ? choice : null;
 }
 
-// The worker emits one line per reviewed summary selector. Only this closed
-// vocabulary is accepted. Partial or duplicate item/price lines and arbitrary
-// page contents cannot be interpreted as evidence for a handoff.
-const money = /^(상품금액|배송비|할인) (0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)원$/u;
-export function matchesCheckoutDraft(draft, summary) {
+// A reviewed selector can supply only one exact field. Region is a coarse
+// destination class and must come from the order itself. Do not extract it
+// from an address or assume it from the account, product URL or shipping fee.
+const won = /^(0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)원$/u;
+function readWon(lines, name) {
+  const prefix = name + ' ', found = lines.filter(line => line.startsWith(prefix));
+  if (found.length !== 1) return null;
+  const match = won.exec(found[0].slice(prefix.length));
+  return match ? Number(match[1].replaceAll(',', '')) : NaN;
+}
+
+export function checkoutDraftReview(draft, summary) {
   const item = canonicalDraft(draft);
   if (!item || !plainObject(summary) || Reflect.ownKeys(summary).length !== 5 ||
       !['merchant', 'purpose', 'amount', 'currency', 'selectedOptions'].every(key => Object.hasOwn(summary, key)) ||
-      summary.merchant !== '삼성닷컴' || summary.purpose !== item.product ||
-      summary.currency !== item.currency || !Number.isSafeInteger(summary.amount) || summary.amount <= 0 ||
-      !Array.isArray(summary.selectedOptions) || summary.selectedOptions.length !== 6) return false;
-  const expected = new Set(['모델명 ' + item.modelCode, '색상 ' + item.color, '수량 ' + item.quantity + '개']);
-  const prices = new Map();
-  for (const line of summary.selectedOptions) {
-    if (typeof line !== 'string' || line.length > 240) return false;
-    if (expected.delete(line)) continue;
-    const match = money.exec(line);
-    if (!match || prices.has(match[1])) return false;
-    const amount = Number(match[2].replaceAll(',', ''));
-    if (!Number.isSafeInteger(amount)) return false;
-    prices.set(match[1], amount);
-  }
-  const subtotal = prices.get('상품금액'), shipping = prices.get('배송비'), discount = prices.get('할인');
-  return !expected.size && prices.size === 3 && subtotal > 0 && discount <= subtotal &&
-    Number.isSafeInteger(subtotal + shipping) && subtotal + shipping - discount === summary.amount;
+      summary.merchant !== '삼성닷컴' || summary.purpose !== item.product || summary.currency !== item.currency ||
+      !Array.isArray(summary.selectedOptions)) return {status:'selection_mismatch'};
+  const lines = summary.selectedOptions;
+  if (lines.length > 30 || Reflect.ownKeys(lines).length !== lines.length + 1 ||
+      lines.some(line => typeof line !== 'string' || line.length > 240) ||
+      !['모델명 ' + item.modelCode, '색상 ' + item.color, '수량 ' + item.quantity + '개']
+        .every(label => lines.filter(line => line === label).length === 1)) return {status:'selection_mismatch'};
+
+  if (lines.includes('배송 불가')) return {status:'delivery_unavailable'};
+  const regions = lines.filter(line => line === '배송지역 제주' || line === '배송지역 제주 외');
+  const baseShipping = readWon(lines, '기본배송비'), extraShipping = readWon(lines, '추가배송비');
+  const shipping = readWon(lines, '배송비');
+  if (regions.length !== 1 || lines.filter(line => line === '배송 가능').length !== 1 ||
+      baseShipping === null || extraShipping === null || shipping === null) return {status:'delivery_unverified'};
+
+  const subtotal = readWon(lines, '상품금액'), discount = readWon(lines, '할인');
+  const coupon = readWon(lines, '쿠폰할인'), otherDiscount = readWon(lines, '기타할인');
+  const total = summary.amount;
+  if (![subtotal, baseShipping, extraShipping, shipping, coupon, otherDiscount, discount, total].every(Number.isSafeInteger) ||
+      subtotal <= 0 || total <= 0 || discount > subtotal ||
+      baseShipping + extraShipping !== shipping || coupon + otherDiscount !== discount ||
+      !Number.isSafeInteger(subtotal + shipping) || subtotal + shipping - discount !== total)
+    return {status:'amount_mismatch'};
+  // All twelve different fields must have been consumed, in any order.
+  if (lines.length !== 12) return {status:'selection_mismatch'};
+  return {status:'verified', region:regions[0] === '배송지역 제주' ? '제주' : '제주 외',
+    subtotal, baseShipping, extraShipping, shipping, coupon, otherDiscount, discount, total};
+}
+
+export function matchesCheckoutDraft(draft, summary) {
+  return checkoutDraftReview(draft, summary).status === 'verified';
 }
 
 const stages = ['product', 'color', 'count', 'review'];

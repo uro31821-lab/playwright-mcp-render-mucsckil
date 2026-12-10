@@ -24,7 +24,7 @@ function fixture() {
         {id:'show',target:node('#show'),action:'navigate',label:'주문서 확인',requestRules:[],destination:shop+'/review'}]},
       {id:'review',origin:shop,path:'/review',query:{},identity,phase:'review',controls:[],
         summary:{merchant:node('#merchant'),purpose:node('#purpose'),amount:node('#amount'),currency:node('#currency'),
-          selectedOptions:Array.from({length:6},(_,i)=>node('#line'+i))},
+          selectedOptions:Array.from({length:12},(_,i)=>node('#line'+i))},
         finalControl:{target:node('#final'),label:'결제하기',requestRules:['final']}}],
     network:[read('entry',path,{origin,query}),read('review','/review'),write('final','final')]};
 }
@@ -65,10 +65,13 @@ test('a start URL must have one product page and a single unambiguous read docum
   check(reason,p=>{p.pages[0].phase='authentication';p.pages[0].controls=[];},true);
 });
 
-test('review must be unique and its ten evidence fields and final target distinct',()=>{
+test('review requires twelve item and delivery lines, four distinct headers and a separate final target',()=>{
   check('review_page_missing_or_ambiguous',p=>p.pages.pop(),true);
   check('review_page_missing_or_ambiguous',p=>p.pages.push({...p.pages[1],id:'another'}),true);
   check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.selectedOptions.pop(),true);
+  check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.selectedOptions.length=6,true);
+  check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.selectedOptions[11]=node('#line6'),true);
+  check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.selectedOptions.push(node('#extra')),true);
   check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.amount=node('#line1'),true);
   check('review_targets_incomplete_or_repeated',p=>p.pages[1].summary.currency=node('#final'),true);
   check('review_targets_incomplete_or_repeated',p=>{

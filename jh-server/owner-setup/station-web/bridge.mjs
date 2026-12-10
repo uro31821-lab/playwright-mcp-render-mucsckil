@@ -342,7 +342,7 @@ export function registerStationTools({z, register, session, service}) {
   },(args,extra)=>checkoutInvoke('submit',args,extra));
   register('jh_station_checkout_status', {
     title:'예약·주문 준비 작업의 실제 PC 회신 확인',
-    description:'같은 소유자와 대화에 묶인 준비 작업의 실제 화면·선택지·총액·사용자 인계 상태를 읽습니다. phoneContinuationJobId가 있으면 휴대폰 선택·인증 뒤 이어진 그 작업을 조회합니다. 원래 영수증은 바꾸지 않습니다. queued/completed만으로 예약 또는 결제 완료를 주장하지 마세요.',
+    description:'같은 소유자와 대화에 묶인 준비 작업의 실제 화면·선택지·총액·사용자 인계 상태를 읽습니다. phoneContinuationJobId가 있으면 휴대폰 선택·인증 뒤 이어진 그 작업을 조회합니다. 원래 영수증은 바꾸지 않습니다. reviewStatus가 있으면 상품·배송·금액 검증이 끝나지 않아 결제 인계가 차단된 상태입니다. queued/completed만으로 예약 또는 결제 완료를 주장하지 마세요.',
     inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
   },(args,extra)=>checkoutInvoke('status',args,extra));
   register('jh_station_checkout_worker_status', {
@@ -352,7 +352,7 @@ export function registerStationTools({z, register, session, service}) {
   },(args,extra)=>checkoutInvoke('health',args,extra));
   register('jh_station_phone', {
     title:'같은 Station 작업을 휴대폰에서 선택·인증·확인',
-    description:'현재 대화의 실제 checkout 작업에 휴대폰 전용 창을 연결하거나 상태를 읽습니다. open은 jobId, status는 channelId를 받습니다. 반환 링크에는 권한이 없으며 휴대폰에서 등록된 소유자 확인이 필요합니다. 선택·입력·인증 후 같은 작업으로 이어집니다. 실제 화면과 비밀번호·OTP·카드 입력은 사용자 전용 경로에만 있고 이 도구로 읽거나 입력할 수 없습니다. 결제는 휴대폰의 실제 화면에서 사용자가 직접 합니다. returned는 같은 작업 재개이며 구매 성공을 뜻하지 않습니다. 수신기 업데이트·검토된 사이트·실제 휴대폰 검증 여부는 별개입니다.',
+    description:'현재 대화의 실제 checkout 작업에 휴대폰 전용 창을 연결하거나 상태를 읽습니다. open은 jobId, status는 channelId를 받습니다. 반환 링크에는 권한이 없으며 휴대폰에서 등록된 소유자 확인이 필요합니다. 선택·입력·인증 후 같은 작업으로 이어집니다. review_required는 휴대폰에서 배송·할인·총액을 확인한 뒤 직접 결제 화면을 여는 단계입니다. 실제 화면과 비밀번호·OTP·카드 입력은 사용자 전용 경로에만 있고 이 도구로 읽거나 입력할 수 없습니다. 결제는 휴대폰의 실제 화면에서 사용자가 직접 합니다. returned는 같은 작업 재개이며 구매 성공을 뜻하지 않습니다. 수신기 업데이트·검토된 사이트·실제 휴대폰 검증 여부는 별개입니다.',
     inputSchema:{operation:z.enum(['open','status']),jobId:z.string().uuid().optional(),channelId:z.string().regex(/^[a-f0-9]{64}$/).optional()},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}
   },(args,extra)=>checkoutInvoke('phone',args,extra));

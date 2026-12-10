@@ -3,7 +3,7 @@ import {assertConfig} from '../deployment/owner-config.mjs';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 import {parseOwnerJson} from '../owner-enrollment/owner-enrollment-http.mjs';
 import {normalizeCheckoutResult, normalizeCheckoutTask} from '../station-checkout/contract.mjs';
-import {checkoutDraftForUrl, matchesCheckoutDraft, checkoutDraftOptions} from '../station-checkout/selection.mjs';
+import {checkoutDraftForUrl, checkoutDraftReview, checkoutDraftOptions} from '../station-checkout/selection.mjs';
 import {PHONE_PATH, PHONE_TTL_MS, phoneId, phoneEventId, phoneReasons,
   normalizePhoneAction, normalizePhoneFrame} from './phone-contract.mjs';
 import {PUBLIC_PHONE_PATH} from './public-phone-contract.mjs';
@@ -23,7 +23,8 @@ const escape = value => String(value).replace(/[&<>"']/gu, c => ({'&':'&amp;','<
 const reasons = new Set(phoneReasons);
 const viewStates = new Set(['ready','working','needs_user','user_control','returned','closed','outcome_unknown','expired','worker_unavailable','unavailable']);
 const jobStates = new Set(['queued','claimed','completed','needs_user','outcome_unknown','failed','expired','closed','result_expired']);
-const preparationStates = new Set(['active','needs_user','selection_mismatch','review_changed','no_safe_step','stopped','manual_payment',
+const unsafeReviews = new Set(['selection_mismatch','delivery_unverified','delivery_unavailable','amount_mismatch']);
+const preparationStates = new Set(['active','needs_user',...unsafeReviews,'review_required','review_changed','no_safe_step','stopped','manual_payment',
   'owner_options','checking_options','options_confirmed','options_blocked']);
 const actStates = new Set(['queued','accepted','request_conflict','invalid_request','busy','unavailable']);
 const unavailable = () => ({status:'unavailable', reason:'phone_unavailable'});
@@ -78,11 +79,30 @@ function publicView(raw, id, expiresAt) {
   if (value.canPrepare && (value.status !== 'ready' || value.pending || value.job?.status !== 'completed' ||
       snapshot?.state !== 'ready' || snapshot.merchantId !== raw.draft.merchantId ||
       (value.preparation && value.preparation !== 'options_confirmed'))) return unavailable();
-  if (['checking_options','options_blocked'].includes(value.preparation)) {
-    // A pending or contradictory receipt must never expose a stale control,
-    // private frame or payment button from the last observed page.
-    if (snapshot) snapshot.controls = [];
+  // Recompute the breakdown from this exact receipt. A broker status, old
+  // frame or client-supplied total cannot grant access to the payment view.
+  const payment = value.draft && ['ready_for_payment','user_control'].includes(snapshot?.state);
+  const checked = payment && snapshot.merchantId === raw.draft.merchantId
+    ? checkoutDraftReview(raw.draft,snapshot.summary) : null;
+  const matches = checked?.status === 'verified';
+  const held = ['checking_options','options_blocked'].includes(value.preparation);
+  if (!held && payment && !matches) value.preparation = checked?.status ?? 'selection_mismatch';
+  if (held || unsafeReviews.has(value.preparation)) {
+    // Keep only the minimum state needed to cancel. Even a mistaken selector
+    // containing an address or a stale total must not reach the browser.
+    if (snapshot) {
+      const {revision,sessionId,state} = snapshot;
+      value.job.result = {revision,sessionId,state,title:value.draft.product,controls:[]};
+    }
+    value.canPrepare = false;
     return value;
+  }
+  if (value.preparation === 'review_required' && (!matches || snapshot.state !== 'ready_for_payment'))
+    return unavailable();
+  if (value.draft && snapshot?.summary && !payment) return unavailable();
+  if (matches) {
+    value.breakdown = checked;
+    snapshot.title = value.draft.product;
   }
   if (['owner_options','options_confirmed'].includes(value.preparation)) {
     const choosing = value.preparation === 'owner_options';
@@ -91,9 +111,6 @@ function publicView(raw, id, expiresAt) {
     const options = checkoutDraftOptions(raw.draft,snapshot);
     if (!options || options.length !== snapshot.controls.length || (options.length > 0) !== choosing) return unavailable();
   }
-  const payment = value.draft && ['ready_for_payment','user_control'].includes(snapshot?.state);
-  const matches = payment && snapshot.merchantId === raw.draft.merchantId && matchesCheckoutDraft(raw.draft,snapshot.summary);
-  if (payment && !matches) value.preparation = 'selection_mismatch';
   if (raw.frame != null && !['returned','closed'].includes(raw.status) && manualMode(value.job?.result) &&
       (!payment || (matches && (value.preparation === 'manual_payment' || value.status === 'outcome_unknown')))) {
     const frame = normalizePhoneFrame(raw.frame);
@@ -115,6 +132,8 @@ function actionInput(raw) {
   if (!exact(raw, ['id','csrf','requestId','revision','action']) || !phoneId(raw.id) || !phoneId(raw.csrf) ||
       !phoneEventId(raw.requestId) || !revision(raw.revision) || !plain(raw.action)) return null;
   const action = raw.action;
+  if (action.kind === 'handoff' && exact(action,['kind','confirmedRevision']) && action.confirmedRevision === raw.revision)
+    return {requestId:raw.requestId,revision:raw.revision,action:{kind:'handoff',confirmedRevision:raw.revision}};
   if (['prepare','handoff','resume','cancel'].includes(action.kind))
     return exact(action, ['kind']) ? {requestId:raw.requestId, revision:raw.revision, action:{kind:action.kind}} : null;
   if (action.kind === 'control' && exact(action, ['kind','ref','action'], ['value'])) {
@@ -167,6 +186,12 @@ dl{display:grid;grid-template-columns:80px minmax(0,1fr);gap:12px}dt{color:#5369
 #summary{line-height:1.55}#summary ul{list-style:none;margin:0;padding:0}#summary li+li{margin-top:4px}
 .total{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:14px 0;border-top:1px solid #cad9e2}
 .total strong{font-size:22px;color:#144b6a;font-variant-numeric:tabular-nums}
+.region{font-size:15px;font-weight:700;display:inline-block;color:#075443;background:#e0f5ee;border-radius:8px;padding:6px 10px}
+.item{font-weight:700;margin:8px 0 0}.sku{font-size:14px;color:#526775;margin:3px 0 12px}
+#summary .prices{grid-template-columns:auto minmax(0,1fr);gap:10px 12px;margin:18px 0}
+.prices dd{text-align:right;font-weight:650;font-variant-numeric:tabular-nums}
+.prices .parts{grid-column:1 / -1;text-align:right;font-size:14px;font-weight:400;color:#526775;margin-top:-6px}
+.prices .saving{color:#086248}.total{overflow-wrap:anywhere}
 .changed{background:#fff4d9;color:#654000;border-radius:12px;padding:12px}
 .ack{display:flex;align-items:center;gap:10px;min-height:48px}.ack input{width:22px;min-height:22px;flex:none}
 #handoff,#frame,#prepare{width:100%}#notice:empty{display:none}#task-title,#draft{overflow-wrap:anywhere}
@@ -187,6 +212,7 @@ function phoneApp(id, csrf) {
   'use strict';
   const byId = name => document.getElementById(name);
   const notice = byId('notice'), status = byId('status'), controls = byId('controls'), summary = byId('summary');
+  const delivered = '요청을 전달했습니다. 현재 화면과 결과를 확인하고 있습니다.';
   const screen = byId('screen'), privatePanel = byId('private-panel'), textBox = byId('private-text');
   let state = null, busy = false, reading = false, timer = null, dead = false, pointer = null, renderKey = '';
   let session = null, revision = 0, epoch = 0, expiryTimer, frameTimer, review = null, sentReview = 0, sentPrepare = 0;
@@ -209,11 +235,17 @@ function phoneApp(id, csrf) {
     options_blocked:'부가서비스 선택 결과를 확인할 수 없어 주문서 준비를 멈췄습니다.',
     needs_user:'휴대폰에서 로그인이나 본인인증을 마친 뒤 “인증 후 계속”을 누르세요.',
     selection_mismatch:'선택한 상품과 주문 내역이 일치하는지 확인할 수 없어 결제 화면을 열지 않았습니다.',
+    delivery_unverified:'배송 지역과 배송비를 확인할 수 없어 결제 화면을 열지 않았습니다.',
+    delivery_unavailable:'선택한 배송지로 배송할 수 없습니다. 결제 화면을 열지 않았습니다.',
+    amount_mismatch:'배송비·할인 내역과 최종 금액이 일치하는지 확인할 수 없어 결제 화면을 열지 않았습니다.',
+    review_required:'결제 전 배송지와 금액을 확인해 주세요.',
     review_changed:'주문 내역이 변경되었습니다. 다시 확인한 뒤 결제 화면을 열어 주세요.',
     no_safe_step:'다음 선택을 확인할 수 없어 자동 진행을 멈췄습니다. 아래 항목을 직접 확인해 주세요.',
     stopped:'주문서 준비가 중단되었습니다. 현재 상태를 확인해 주세요.',
     manual_payment:'자동 진행이 멈췄습니다. 휴대폰에서 주문 내역과 금액을 확인하고 직접 결제하세요.'
   };
+  const blocked = preparation => ['checking_options','options_blocked','selection_mismatch','delivery_unverified',
+    'delivery_unavailable','amount_mismatch'].includes(preparation);
   const mode = snapshot => snapshot?.state === 'user_control' && snapshot.handoff?.reason === 'payment' ? 'payment' :
     snapshot?.state === 'needs_user' && ['authentication','challenge'].includes(snapshot.handoff?.reason) ? snapshot.handoff.reason : null;
   const snapshot = () => state?.job?.result;
@@ -225,7 +257,7 @@ function phoneApp(id, csrf) {
         ['returned','closed','expired','unavailable','worker_unavailable'].includes(state.status)) return false;
     if (kind === 'cancel') return result.state !== 'closed';
     if (state?.status === 'working' || state?.pending || ['queued','claimed'].includes(state?.job?.status) ||
-        ['checking_options','options_blocked'].includes(state.preparation)) return false;
+        blocked(state.preparation)) return false;
     if (state.status === 'outcome_unknown') return kind === 'frame' && !!mode(result);
     if (!['completed','needs_user'].includes(state.job.status)) return false;
     if (state.draft && result.state === 'ready' && state.preparation === 'active') return false;
@@ -237,7 +269,7 @@ function phoneApp(id, csrf) {
     if (kind === 'resume') return result.state === 'ready' || ['authentication','challenge'].includes(mode(result));
     if (kind === 'handoff') return result.state === 'ready_for_payment' && state.status === 'ready' &&
       state.job.status === 'completed' && review?.revision === result.revision && sentReview !== result.revision &&
-      (!state.draft || ['manual_payment','review_changed'].includes(state.preparation)) &&
+      (!state.draft || ['review_required','manual_payment','review_changed'].includes(state.preparation)) &&
       (!review.changed || review.confirmed);
     if (kind === 'control') return result.state === 'ready';
     return !!mode(result) && (kind === 'frame' || (fresh(state.frame) && screen.dataset.frame === state.frame.frameId &&
@@ -263,17 +295,33 @@ function phoneApp(id, csrf) {
     delete screen.dataset.frame;
     textBox.value = ''; privatePanel.hidden = true; pointer = null;
   }
-  function expire() {
+  function expire(linkExpired = false) {
+    if (dead) return;
     dead = true; clearTimeout(timer); clearTimeout(expiryTimer); state = null; review = null; clearFrame();
     renderKey = ''; boundDraft = null; usedFrames.clear();
     controls.replaceChildren(); summary.replaceChildren(); byId('draft').replaceChildren();
     for (const name of ['prepare','handoff','resume','cancel']) byId(name).hidden = true;
     byId('task-title').textContent = '현재 작업'; byId('manual').hidden = true;
     status.textContent = '작업 확인 시간이 지났습니다.';
-    notice.textContent = '이 작업 링크를 다시 열어 소유자를 확인해 주세요.';
-    byId('reopen').hidden = false; lockButtons();
+    notice.textContent = linkExpired
+      ? '원래 대화에서 이 작업의 새 휴대폰 링크를 요청하세요. 결제 결과가 불확실하면 다시 결제하지 마세요.'
+      : '이 작업 링크를 다시 열어 소유자를 확인해 주세요.';
+    byId('reopen').hidden = linkExpired; lockButtons();
   }
   const won = amount => amount.toLocaleString('ko-KR') + '원';
+  function renderBreakdown(item, detail, amounts) {
+    const prices = node('dl',undefined,'prices');
+    const row = (label,value,parts,saving=false) => {
+      prices.append(node('dt',label),node('dd',(saving && value ? '−' : '') + won(value),saving ? 'saving' : ''));
+      if (parts) prices.append(node('dd',parts,'parts'));
+    };
+    row('상품금액',amounts.subtotal);
+    row('배송비',amounts.shipping,'기본 ' + won(amounts.baseShipping) + ' + 추가 ' + won(amounts.extraShipping));
+    row('할인 합계',amounts.discount,'쿠폰 ' + won(amounts.coupon) + ' + 기타 ' + won(amounts.otherDiscount),true);
+    summary.append(node('span',amounts.region + ' 배송 가능','region'),
+      node('p',detail.merchant + ' · ' + item.color + ' · ' + item.quantity + '개','item'),
+      node('p',item.modelCode,'sku'),prices);
+  }
   function renderOrder(detail, manual) {
     // The signed-in phone only receives the normalized observation. Never
     // infer free shipping, a quantity, a discount or a successful charge.
@@ -283,23 +331,36 @@ function phoneApp(id, csrf) {
       change.append(node('strong','주문 내용이 바뀌었습니다.'));
       if (review.previous != null && review.previous !== detail.amount)
         change.append(node('div',won(review.previous) + '에서 ' + won(detail.amount) + '으로 변경'));
-      change.append(node('div','변경된 상품과 금액을 다시 확인해 주세요.'));
+      if (state.breakdown && review.before) {
+        const from = review.before, to = state.breakdown;
+        if (review.previous === detail.amount) change.append(node('div','주문서 총액은 그대로입니다.'));
+        if (from.region !== to.region) change.append(node('div','배송 지역  ' + from.region + ' → ' + to.region));
+        for (const [key,label] of [['subtotal','상품금액'],['baseShipping','기본 배송비'],['extraShipping','추가 배송비'],
+          ['coupon','쿠폰 할인'],['otherDiscount','기타 할인']]) {
+          if (from[key] !== to[key]) change.append(node('div',label + '  ' + won(from[key]) + ' → ' + won(to[key])));
+        }
+      }
+      change.append(node('div','변경된 주문 내역을 다시 확인해 주세요.'));
       summary.append(change);
     }
     summary.append(node('h2',manual ? '직접 조작 전 주문 내역' : '결제 전 주문 확인'));
-    const list = node('dl'), options = node('ul');
-    for (const option of detail.selectedOptions) options.append(node('li',option));
-    list.append(node('dt','판매처'),node('dd',detail.merchant),node('dt','상품'),node('dd',detail.purpose));
-    const choices = node('dd');
-    choices.append(options.childElementCount ? options : node('span','미확인'));
-    list.append(node('dt','선택 내역'),choices);
+    if (state.breakdown) renderBreakdown(state.draft,detail,state.breakdown);
+    else {
+      const list = node('dl'), options = node('ul');
+      for (const option of detail.selectedOptions) options.append(node('li',option));
+      list.append(node('dt','판매처'),node('dd',detail.merchant),node('dt','상품'),node('dd',detail.purpose));
+      const choices = node('dd');
+      choices.append(options.childElementCount ? options : node('span','미확인'));
+      list.append(node('dt','선택 내역'),choices);
+      summary.append(list);
+      const missing = [['수량',/^수량\s+[1-9]\d*개?$/u],['배송비',/^배송비\s+[\d,]+원$/u],['할인',/^할인\s+-?[\d,]+원$/u]]
+        .filter(([,pattern]) => detail.selectedOptions.filter(option => pattern.test(option)).length !== 1)
+        .map(([label]) => label);
+      if (missing.length) summary.append(node('p','미확인 항목은 ' + missing.join(' · ') + '입니다. 판매처에서 확인해 주세요.','muted'));
+    }
     const total = node('div',undefined,'total');
     total.append(node('span',manual ? '조작 전 총액' : '주문서 총액'),node('strong',won(detail.amount)+' ('+detail.currency+')'));
-    summary.append(list,total);
-    const missing = [['수량',/^수량\s+[1-9]\d*개?$/u],['배송비',/^배송비\s+[\d,]+원$/u],['할인',/^할인\s+-?[\d,]+원$/u]]
-      .filter(([,pattern]) => detail.selectedOptions.filter(option => pattern.test(option)).length !== 1)
-      .map(([label]) => label);
-    if (missing.length) summary.append(node('p','미확인 항목은 ' + missing.join(' · ') + '입니다. 판매처에서 확인해 주세요.','muted'));
+    summary.append(total);
     if (manual) {
       summary.append(node('p','직접 조작 후 바뀐 금액은 위 내역에 반영되지 않습니다. 아래 판매처 화면에서 최종 금액을 확인하세요.','foot'));
     } else {
@@ -317,10 +378,10 @@ function phoneApp(id, csrf) {
   }
   function render(data) {
     if (dead) return;
-    if (data.status === 'expired' || (data.expiresAt && Date.now() >= data.expiresAt)) {expire(); return;}
+    if (data.status === 'expired' || (data.expiresAt && Date.now() >= data.expiresAt)) {expire(true); return;}
     if (data.expiresAt) {
       clearTimeout(expiryTimer);
-      expiryTimer = setTimeout(expire,Math.max(0,data.expiresAt-Date.now()));
+      expiryTimer = setTimeout(() => expire(true),Math.max(0,data.expiresAt-Date.now()));
     }
     const incoming = data.job?.result;
     if (incoming) {
@@ -328,14 +389,18 @@ function phoneApp(id, csrf) {
       if (session !== incoming.sessionId || incoming.revision < revision) {expire(); return;}
       if (data.draft) boundDraft ??= JSON.stringify(data.draft);
       if (boundDraft && boundDraft !== JSON.stringify(data.draft)) {expire(); return;}
+      // A fresh order sheet completes the previous request. Keep warnings
+      // about unknown outcomes and never clear them on a stale poll.
+      if (data.draft && data.status === 'ready' && !data.pending && incoming.revision > revision &&
+          notice.textContent === delivered) notice.textContent = '';
       revision = incoming.revision;
     }
     state = data;
     status.textContent = messages[data.status] || messages.unavailable;
-    const optionHold = ['checking_options','options_blocked'].includes(data.preparation);
+    const optionHold = blocked(data.preparation);
     const result = snapshot(), currentMode = optionHold ? null : mode(result);
     const ready = data.status === 'ready' && data.job?.status === 'completed' && !data.pending && result?.state === 'ready_for_payment' &&
-      (!data.draft || ['manual_payment','review_changed'].includes(data.preparation));
+      (!data.draft || ['review_required','manual_payment','review_changed'].includes(data.preparation));
     const manual = data.status === 'user_control' && data.job?.status === 'completed' && currentMode === 'payment' &&
       (!data.draft || data.preparation === 'manual_payment');
     const ended = ['returned','closed'].includes(data.status);
@@ -348,17 +413,19 @@ function phoneApp(id, csrf) {
       const contents = JSON.stringify([result.merchantId,result.summary,result.finalControl]);
       // New terms must arrive in a new revision, before manual control.
       if (review && review.contents !== contents && (manual || review.revision === result.revision)) {expire(); return;}
-      // A phone-started preparation can reach manual control between polls.
-      // Pin its first verified review even when no handoff button was shown.
+      // A phone can reconnect after handoff. Pin the first verified review
+      // seen on this page, even if another view opened the private screen.
       if (!review || (ready && review.revision !== result.revision)) {
         review = {revision:result.revision,contents,amount:result.summary.amount,previous:review?.amount,
+          before:review?.breakdown,breakdown:data.breakdown,
           changed:result.reason === 'checkout_review_changed' || data.preparation === 'review_changed' ||
             !!(review && review.contents !== contents),confirmed:false};
       }
-      if (ready && !review.changed) status.textContent = '아직 결제 전입니다. 상품과 주문서 총액을 확인해 주세요.';
+      if (ready && !review.changed) status.textContent = data.breakdown ?
+        '배송 지역과 총액을 확인한 뒤 결제 화면을 열어 주세요.' : '아직 결제 전입니다. 상품과 주문서 총액을 확인해 주세요.';
     } else if (review) review.confirmed = false;
     const key = JSON.stringify([result?.state,result?.revision,result?.controls,result?.summary,result?.reason,currentMode,
-      data.status,ready,manual,data.draft,data.preparation,data.canPrepare]);
+      data.status,ready,manual,data.draft,data.preparation,data.canPrepare,data.breakdown]);
     if (key !== renderKey) {
       renderKey = key; controls.replaceChildren(); summary.replaceChildren();
       byId('task-title').textContent = result?.title || '현재 작업';
@@ -414,7 +481,9 @@ function phoneApp(id, csrf) {
     byId('resume').textContent = result?.state === 'ready' ? '선택을 마치고 대화에서 계속' : '인증 후 계속';
     byId('cancel').hidden = ended || !result || result.state === 'closed';
     byId('manual-heading').textContent = currentMode === 'payment' ? '판매처 결제 화면 직접 조작' : '로그인·본인인증 직접 조작';
-    byId('manual-help').textContent = currentMode === 'payment'
+    byId('manual-help').textContent = data.status === 'outcome_unknown'
+      ? '이전 입력의 결과가 확인되지 않아 화면만 볼 수 있습니다. 판매처에서 결과를 확인하세요. 같은 입력이나 결제를 반복하지 마세요.'
+      : currentMode === 'payment'
       ? '아래 실제 화면에서 금액과 결제수단을 확인하고 직접 조작하세요. JH의 자동 실행은 멈춘 상태입니다. 화면 변화만으로 결제 완료를 추정하지 않습니다.'
       : '아래 실제 화면을 눌러 로그인이나 본인인증을 직접 진행하세요. 필요한 입력은 이 화면에서만 전송합니다. 인증이 끝나면 “인증 후 계속”을 누르세요.';
     byId('manual').hidden = ended || !currentMode || (currentMode === 'payment' && data.draft &&
@@ -445,7 +514,7 @@ function phoneApp(id, csrf) {
     reading = true; lockButtons();
     try {
       const response = await request('/station/phone/state?id=' + id, {credentials:'same-origin',cache:'no-store',redirect:'error'});
-      if (response.status === 401 || response.status === 403 || response.status === 410) {expire(); return;}
+      if ([401,403,410].includes(response.status)) {expire(response.status === 410 || Date.now() >= state?.expiresAt); return;}
       const data = await response.json();
       if (dead || requested !== epoch) return;
       if (!response.ok) throw Error('state');
@@ -481,7 +550,13 @@ function phoneApp(id, csrf) {
       action.frameId = state.frame.frameId;
       usedFrames.add(action.frameId);
     }
-    if (action.kind === 'handoff') sentReview = result.revision;
+    if (action.kind === 'handoff') {
+      if (state.draft && result.reason === 'checkout_review_changed') {
+        if (!review.changed || !review.confirmed) return;
+        action.confirmedRevision = review.revision;
+      }
+      sentReview = result.revision;
+    }
     if (action.kind === 'prepare') sentPrepare = result.revision;
     if (action.kind === 'control' && state.preparation === 'owner_options') sentOption = result.revision;
     epoch++; busy = true; notice.textContent = '요청을 전달하고 있습니다.'; lockButtons();
@@ -491,18 +566,18 @@ function phoneApp(id, csrf) {
     let response;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
-        if (dead || Date.now() >= state.expiresAt) {expire(); return;}
+        if (dead || Date.now() >= state.expiresAt) {expire(true); return;}
         try {
           response = await request('/station/phone/action', {method:'POST',credentials:'same-origin',cache:'no-store',
             redirect:'error',headers:{'content-type':'application/json'},body:encoded});
           break;
         } catch {if (attempt === 1) throw Error('transport');}
       }
-      if ([401,403,410].includes(response.status)) {expire(); return;}
+      if ([401,403,410].includes(response.status)) {expire(response.status === 410 || Date.now() >= state?.expiresAt); return;}
       const value = await response.json();
       if (dead) return;
       notice.textContent = response.ok && ['queued','accepted'].includes(value.status)
-        ? '요청을 전달했습니다. 현재 화면과 결과를 확인하고 있습니다.'
+        ? delivered
         : value.status === 'busy' ? '앞선 요청을 확인하고 있습니다. 상태가 바뀐 뒤 진행해 주세요.'
         : '요청 상태를 다시 확인해 주세요. 같은 결제를 새로 실행하지 마세요.';
     } catch {
