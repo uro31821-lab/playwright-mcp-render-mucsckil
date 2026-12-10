@@ -1,3 +1,4 @@
+import {createDisplayedChoiceSchema} from '../numbered-choice.mjs';
 /** Display inputs contain choices, never caller-supplied application evidence. */
 import {makeAudioSchemas} from '../../ebiseo-audio-v05/audio-contract.mjs';
 import {MODES, EFFECTS, INTENSITIES} from './vendor/camera/compile-settings.mjs';
@@ -64,7 +65,8 @@ export function createDeviceModelSchema(z) {
 export function createDeviceSelectionSchema(z) {
   const c = types(z);
   return z.object({schema: z.literal(DEVICE_SELECTION_SCHEMA), taskId: c.displayId,
-    sourceRevision: c.digest, contextBinding: c.digest, optionId: c.id}).strict();
+    sourceRevision: c.digest, contextBinding: c.digest, optionId: c.id,
+    displayedChoice: createDisplayedChoiceSchema(z).optional()}).strict();
 }
 
 export function createDeviceResolutionSchema(z) {
