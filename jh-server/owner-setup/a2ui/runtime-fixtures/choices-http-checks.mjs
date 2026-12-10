@@ -70,7 +70,7 @@ export async function checkChoicesOwner({owner, tools, token, ownerSubject}) {
   assert.equal(missing.isError, true);
   assert.deepEqual(missing.structuredContent, failure('chat_session_required'));
   const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
-  checkPilotChatResult(result);
+  checkPilotChatResult(result,TOOL_NAME);
   assert.notEqual(result.isError, true, JSON.stringify(result));
   const payload = result.structuredContent;
   assert.equal(payload.status, 'ready');
@@ -91,7 +91,7 @@ export async function checkChoicesOwner({owner, tools, token, ownerSubject}) {
     menuId: request.task.menu.id, choiceId});
   assert.equal(r.authorizesExecution, false);
   assert.equal(r.externalExecutionAllowed, false);
-  const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,request,selection,
+  const numbered = await checkNumberedRecovery({owner,name:RESOLVE_TOOL_NAME,displayName:TOOL_NAME,model:payload.model,request,selection,
     items:payload.model.choices,idField:'choiceId',metadata:syntheticMetadata,original:resolved,code:'A2UI_CHOICES'});
   assert.equal(JSON.stringify(request), before);
   const wrongThread = await owner.callTool({name: RESOLVE_TOOL_NAME, arguments: {request, selection},
