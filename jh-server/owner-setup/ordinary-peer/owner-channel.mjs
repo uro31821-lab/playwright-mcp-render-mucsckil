@@ -2,6 +2,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 import {openPeerService} from './peer-service.mjs';
 
+import {withOwnerPin} from './owner-pin-page.mjs';
 import {roleIds} from './role-catalog.mjs';
 import {workInputSchema} from './role-calculations.mjs';
 
@@ -15,7 +16,7 @@ const reasons=new Map([
   ['PEER_ORIGIN_NULL','ORIGIN_NULL'],['PEER_ORIGIN_MISSING','ORIGIN_MISSING'],
   ['PEER_ORIGIN_MISMATCH','ORIGIN_MISMATCH'],['PEER_COOKIE','BROWSER_COOKIE'],
   ['PEER_CHALLENGE','CHALLENGE_MISSING'],['PEER_EXPIRED','CHALLENGE_EXPIRED'],
-  ['PEER_BINDING','REQUEST_BINDING'],['PEER_OWNER','IDENTITY_POLICY'],
+  ['PIN_FLOW','REQUEST_EXPIRED'],['PEER_BINDING','REQUEST_BINDING'],['PEER_OWNER','IDENTITY_POLICY'],
   ['owner_not_authorized','IDENTITY_POLICY'],['identity_token_invalid','IDENTITY_FORMAT'],
   ['identity_verification_failed','IDENTITY_VERIFICATION'],['identity_time_invalid','IDENTITY_TIME'],
   ['identity_nonce_mismatch','IDENTITY_NONCE']
@@ -28,9 +29,9 @@ export function rejectOwnerVerification(res,error){
     .end('소유자 확인을 완료하지 못했습니다. 앱을 다시 연결해 주세요. 확인 코드 '+reason);
 }
 export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({clientId:config.googleWebClientId,allowedSubjects:[config.ownerSubject],allowedPresenters:config.allowedPresenterClientIds}),
-  peer=openPeerService({config,noticeJson:process.env.JH_PEER_PREPARATION_NOTICE_JSON}),clock=Date.now}={}){
+  peer=openPeerService({config,noticeJson:process.env.JH_PEER_PREPARATION_NOTICE_JSON}),clock=Date.now,pinKey}={}){
   const challenges=new Map();
-  function page(res,params,isAllowedCallback){
+  function page(res,params,isAllowedCallback,pinSetup){
     // The host supplies the same callback validator used during authorization.
     // Use the single canonical URL of this grant, without a host-wide wildcard.
     let formAction="'self'";
@@ -47,9 +48,11 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
     challenges.set(cookie,{nonce,request:digest(params),expires:now+5*60*1000});
     const inputs=fields.filter(k=>params[k]!==undefined)
       .map(k=>'<input type="hidden" name="'+k+'" value="'+esc(params[k])+'">').join('');
+    const setup = pinSetup === 'enroll' || pinSetup === 'reset';
+    const prompt = setup ? (pinSetup === 'reset' ? 'JH 전용 PIN을 다시 정하려면 등록된 소유자 계정으로 확인하세요.' : '처음 한 번만 등록된 소유자 계정으로 확인한 뒤, 병원과 집에서 쓸 JH 전용 PIN을 정하세요.') : '준비비서의 비공개 안내를 확인하려면 등록된 Google 계정으로 연결하세요.';
     const html='<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
-      '<title>개인 비서 연결</title><h1>개인 비서 연결</h1><p>준비비서의 비공개 안내를 확인하려면 등록된 Google 계정으로 연결하세요.</p>'+
-      '<form id="owner" method="post" action="/oauth/authorize">'+inputs+'<input type="hidden" name="peer_proof"></form>'+
+      '<title>개인 비서 연결</title><h1>개인 비서 연결</h1><p>'+prompt+'</p>'+
+      '<form id="owner" method="post" action="/oauth/authorize">'+inputs+(setup?'<input type="hidden" name="pin_owner_setup" value="yes">':'')+'<input type="hidden" name="peer_proof"></form>'+
       '<div id="g_id_onload" data-client_id="'+esc(config.googleWebClientId)+'" data-nonce="'+nonce+'" data-callback="jhVerify" data-auto_prompt="false"></div>'+
       '<div class="g_id_signin" data-type="standard"></div><script nonce="'+script+'">window.jhVerify=function(r){const f=document.getElementById("owner");f.elements.peer_proof.value=r.credential;f.submit();};</script>'+
       '<script async src="https://accounts.google.com/gsi/client"></script>'+
@@ -79,7 +82,7 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
   }
   function accepted(claims,params,refresh=false){
     if(!claims)return true;
-    return claims.owner===config.accountDigest&&claims.aud===config.serverOrigin&&claims.client===params.client_id&&
+    return (!pin || pin.active(claims))&&claims.owner===config.accountDigest&&claims.aud===config.serverOrigin&&claims.client===params.client_id&&
       ((refresh&&!params.resource)||claims.resource===params.resource);
   }
   function current(req,records,hash,scope){
@@ -88,7 +91,7 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
     const row=records.get(hash('oauth-access|'+auth.slice(7)));
     if(!row||row.expiresAt<=clock()||row.scope!==scope)return null;
     const claims=row[claimsKey];
-    return claims?.owner===config.accountDigest&&claims.aud===config.serverOrigin?claims:null;
+    return (!pin || pin.active(claims))&&claims?.owner===config.accountDigest&&claims.aud===config.serverOrigin?claims:null;
   }
   function currentNotebookSession(req,records,hash,scope){
     const claims=current(req,records,hash,scope);
@@ -111,5 +114,7 @@ export function createOwnerChannel(config,{verifier=new GoogleOwnerVerifier({cli
       annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false}},
       args=>peer.accept(args,session));
   }
-  return {page,verify,accepted,current,currentNotebookSession,register};
+  const channel={page,verify,accepted,current,currentNotebookSession,register};
+  const pin=pinKey && withOwnerPin(channel,config,pinKey,clock);
+  return pin ? {...channel,...pin} : channel;
 }

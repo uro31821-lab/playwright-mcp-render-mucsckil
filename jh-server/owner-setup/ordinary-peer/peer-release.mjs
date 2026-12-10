@@ -21,7 +21,7 @@ export function composePeer(source){
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
-    'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config);notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{notebookBridge.close();stationBridge.close();});}\n'+source;
+    'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config,{pinKey:key});notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{peerChannel.close();notebookBridge.close();stationBridge.close();});}\n'+source;
   const route='  const url=new URL(req.url||"/","http://localhost");\n';
   // Gemini composition installs its read-only /station/* handler immediately
   // after this anchor. Exact worker endpoints must run first, with their own
@@ -59,10 +59,10 @@ export function composePeer(source){
       session:()=>peerChannel.currentNotebookSession(peerRequest,oauthAccess56,sha56,OAUTH_SCOPE56)});
   }`);
   const html="    const html='<!doctype html><meta charset=\"utf-8\">";
-  out=one(out,html,'    if(peerChannel){peerChannel.page(res,p,validChatGptRedirect56);return;}\n'+html);
+  out=one(out,html,'    if(peerChannel){peerChannel.authorizePage(req,res,p,validChatGptRedirect56);return;}\n'+html);
   const code='    const code="ac56_"+token56(24);';
   out=one(out,code,`    let peerClaims=null;
-    if(peerChannel){try{peerClaims=await peerChannel.verify(req,p);}
+    if(peerChannel){try{peerClaims=await peerChannel.authorizePost(req,res,p,validChatGptRedirect56);if(res.writableEnded)return;}
     catch(error){rejectOwnerVerification(res,error);return;}}
 `+code);
   out=one(out,'oauthCodes56.set(code,{clientId:p.client_id,','oauthCodes56.set(code,{peer59:peerClaims,clientId:p.client_id,');
