@@ -36,7 +36,8 @@ for (const [enabled, tropicalEnabled, opsEnabled, choicesEnabled, deviceEnabled 
   [false, false, false, true], [true, true, true, true],
   [false, false, false, false, true], [true, true, true, true, true],
   [false, false, false, false, false, true], [true, true, true, true, true, true],
-  [true, true, true, true, true, true, 'chat'] // Actual generated owner HTTP also proves the no-iframe default contract.
+  [true, true, true, true, true, true, 'chat'],
+  [true, true, true, true, true, true, 'text'] // 문자 기본 전송과 기존 화면 모드를 각각 검증.
 ]) {
   test('A2UI actual generated owner HTTP: revenue ' + (enabled ? 'ON' : 'OFF') +
     ', tropical ' + (tropicalEnabled ? 'ON' : 'OFF') + ', board ' + (opsEnabled ? 'ON' : 'OFF') +
