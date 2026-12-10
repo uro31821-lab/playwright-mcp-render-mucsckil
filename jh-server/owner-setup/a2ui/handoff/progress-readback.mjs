@@ -63,7 +63,7 @@ export function stationProgressText(model,current,previous,key) {
     '이전 자료 조회: '+time(previous.observedAt),
     '현재 자료 조회: '+time(current.observedAt),
     '마지막 원자료 기록 시각: '+time(model.source.recordedAt)];
-  lines.push(result.reconnected?'실행기·사용자 채널 연결 준비 상태가 다시 확인됐습니다. 거래 성공을 뜻하지 않습니다.':
+  lines.push(result.reconnected?'실행기 연결 준비 상태가 다시 확인됐습니다. 실제 휴대폰 채널 복귀나 거래 성공을 뜻하지 않습니다.':
     result.connectionConfirmed?'현재 연결 준비 상태 확인 · 외부 거래 결과와 별개':'현재 단계 미확인 · 기존 원 결과 확인 우선');
   lines.push('추가 기록 '+result.added.length+'건 · 변경 '+result.changed.length+'건 · 표시 제외 '+result.removed.length+'건');
   const rows=new Map(model.records.map(r=>[r.id,r]));
