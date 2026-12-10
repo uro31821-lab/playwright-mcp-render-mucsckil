@@ -173,6 +173,7 @@ export function createHostBridge(win, handlers = {}, options = {}) {
   const contextKey = options.contextKey || 'jhRevenueSelection';
   const cancelledMessage = options.cancelledMessage || '조회가 취소되었습니다. 대화의 기간과 수치를 확인해 주세요.';
   const allowUserMessages = options.allowUserMessages === true;
+  const conservativeMessageErrors = options.conservativeMessageErrors === true;
   const emptyHostResult = result => isObject(result) && Object.keys(result).every(key => key === '_meta') &&
     (!has(result, '_meta') || isObject(result._meta));
   const pending = new Map();
@@ -228,7 +229,7 @@ export function createHostBridge(win, handlers = {}, options = {}) {
         emit('onReady', 'mcp');
       }
       win.clearTimeout(transaction.timer); pending.delete(message.id);
-      if (message.error) transaction.reject(new Error('HOST_REQUEST_REJECTED'));
+      if (message.error) transaction.reject(Object.assign(new Error('HOST_REQUEST_REJECTED'), { rpcCode: message.error.code }));
       else transaction.resolve(message.result);
       return;
     }
@@ -318,9 +319,12 @@ export function createHostBridge(win, handlers = {}, options = {}) {
       // acceptance. An unexpected reply cannot prove that delivery failed.
       return { status: emptyHostResult(result) ? 'accepted' : 'unknown' };
     } catch (error) {
-      // A post exception, timeout or teardown may follow a delivered message.
-      // The caller preserves this uncertainty and must not automatically retry.
-      return { status: error?.message === 'HOST_REQUEST_REJECTED' ? 'rejected' : 'unknown' };
+      // Only invalid request, unknown method or invalid params establish
+      // pre-dispatch rejection for a conservative host. An internal failure
+      // can follow a delivered message, just like a timeout or teardown.
+      const rejected = error?.message === 'HOST_REQUEST_REJECTED' &&
+        (!conservativeMessageErrors || [-32600, -32601, -32602].includes(error.rpcCode));
+      return { status: rejected ? 'rejected' : 'unknown' };
     }
   };
   const openSource = async ref => {

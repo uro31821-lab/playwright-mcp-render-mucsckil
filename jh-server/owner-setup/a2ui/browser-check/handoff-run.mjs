@@ -468,6 +468,76 @@ const cases = [
       assert.equal(end.userMessages.length, 0);
       return {touch: true, touchReview, hostCancellationBlocksLateAck: true, recheckRequiredOnReopen: true, expectedUserMessageRequests: 0};
     }},
+  {id: 'handoff-mobile-newer-checkpoint-before-ack', width: 360, touch: true,
+    parameters: {domain: 'pickle', producer: 'support_follow', widgetState: '1'}, run: async page => {
+      // Capture a genuine newer checkpoint, without a delivery or a selection.
+      // A fresh mount still shows the old result when this checkpoint arrives.
+      const changed = await deliver(page, 'changed'); await acceptedRevision(page, changed);
+      const newer = (await snapshot(page)).widgetState;
+      assert.equal(newer.delivery, 'idle'); assert.equal(newer.sourceRevision, changed.model.sourceRevision);
+      const data = await load(page, {domain: 'pickle', producer: 'support_follow', widgetState: '1', delay: '1000'});
+      assert.equal(data.model.taskId, newer.taskId); assert.notEqual(data.model.sourceRevision, newer.sourceRevision);
+      assert(Date.parse(data.model.source.observedAt) < Date.parse(newer.lastReadAt));
+      const item = data.model.actions[0];
+      await buttonFor(page, item).tap(); await review(page, data, item, 'touch');
+      await page.evaluate(widgetState => {
+        const frame = document.querySelector('#revenue-widget').contentWindow;
+        window.addEventListener('message', function restore(event) {
+          if (event.source !== frame || event.data?.method !== 'ui/update-model-context') return;
+          window.removeEventListener('message', restore);
+          frame.dispatchEvent(new frame.CustomEvent('openai:set_globals', {detail: {globals: {widgetState}}}));
+        });
+      }, newer);
+      await action(page, 'confirm').tap();
+      const after = await poll(() => snapshot(page), host => host.pending === 0 && host.contexts.length === 1 &&
+        ['unknown', 'accepted'].includes(host.widgetState.delivery), 'Delayed confirmation did not settle');
+      assert.equal(after.userMessages.length, 0); assert.equal(after.widgetState.delivery, 'unknown');
+      assert(after.widgetWrites.some(state => state.delivery === 'context_pending' && state.sourceRevision === data.model.sourceRevision));
+      assert.equal(after.widgetState.sourceRevision, newer.sourceRevision);
+      assert.equal(after.widgetState.handoff.sourceRevision, data.model.sourceRevision);
+      for (const reopen of [false, true]) {
+        if (reopen) await reopenByTouch(page);
+        assert.equal(await root(page).getAttribute('data-view'), 'browse');
+        assert.equal(await root(page).getAttribute('data-recheck-required'), 'true');
+        assert.equal(await root(page).getAttribute('data-delivery'), 'unknown');
+        assert.equal(await buttonFor(page, item).isDisabled(), true);
+        assert.equal((await snapshot(page)).widgetState.sourceRevision, newer.sourceRevision);
+      }
+      await deliver(page, 'changed'); await acceptedRevision(page, changed);
+      assert.equal(await root(page).getAttribute('data-recheck-required'), 'false');
+      assert.equal(await root(page).getAttribute('data-delivery'), 'unknown');
+      assert.equal(await buttonFor(page, item).isDisabled(), true);
+      const end = await snapshot(page); checkpointOnly(end);
+      assert.equal(end.contexts.length, 1); assert.equal(end.userMessages.length, 0);
+      return {touch: true, lateNewerCheckpointBlocksAck: true, newerRevisionPreservedOnReopen: true,
+        currentResultKeepsReplayLock: true, expectedUserMessageRequests: 0};
+    }},
+  {id: 'handoff-mobile-station-delivery-attribution', width: 390, touch: true,
+    parameters: {domain: 'station', widgetState: '1'}, run: async page => {
+      const data = await payload(page), [original, other] = data.model.actions;
+      assert.notEqual(original.id, other.id);
+      await buttonFor(page, original).tap(); const preview = await review(page, data, original, 'touch');
+      await action(page, 'confirm').tap();
+      const sent = await poll(() => snapshot(page), host => host.widgetState?.delivery === 'accepted', 'Station handoff missing');
+      checkMessage(sent.userMessages[0], data, original, preview);
+      await action(page, 'back').tap(); await buttonFor(page, other).tap(); await selected(page, other);
+      await action(page, 'review').tap();
+      const panel = widget(page).locator('.jh-handoff-review');
+      for (const reopen of [false, true]) {
+        if (reopen) await reopenByTouch(page);
+        const receipt = await panel.locator('.jh-delivery-status').innerText();
+        assert(receipt.includes(original.label)); assert(!receipt.includes(other.label));
+        assert(receipt.includes('현재 선택은 보내지 않았습니다.'));
+        assert.equal(await panel.locator('.jh-review-title').innerText(), '현재 선택 내용');
+        assert.equal(await panel.getAttribute('data-action-id'), other.id);
+        assert.equal(await action(page, 'confirm').isDisabled(), true);
+        await action(page, 'confirm').evaluate(button => button.click());
+      }
+      const end = await snapshot(page); checkpointOnly(end);
+      assert.equal(end.widgetState.handoff.actionId, original.id); assert.equal(end.widgetState.selectedActionId, other.id);
+      assert.equal(end.contexts.length, 1); assert.equal(end.userMessages.length, 1);
+      return {touch: true, priorActionIdentified: true, newChoiceUnsentAfterReopen: true, expectedUserMessageRequests: 1};
+    }},
   {id: 'handoff-pickle-refund-and-support', width: 1280, parameters: {domain: 'pickle', producer: 'refund_trace', widgetState: '1'}, run: async page => {
     let data = await payload(page), item = data.model.actions[0]; const desktop = await layout(page, data), refundRecords = await records(page, data);
     assert.equal(data.model.source.kind, 'supplied_report'); assert(data.model.records.some(record => record.state === 'pending'));

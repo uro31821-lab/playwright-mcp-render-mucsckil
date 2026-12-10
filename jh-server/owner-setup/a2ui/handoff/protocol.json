@@ -1,11 +1,11 @@
 {
   "name": "jh-a2ui-handoff",
   "adapterVersion": "0.1.0",
-  "rendererVersion": "0.1.3",
+  "rendererVersion": "0.1.4",
   "a2uiVersion": "1.0",
   "mcpAppsProtocolVersion": "2026-01-26",
   "catalogId": "urn:jh:a2ui:handoff:0.1.0",
-  "resourceUri": "ui://jh-a2ui/handoff-v0.1.3.html",
+  "resourceUri": "ui://jh-a2ui/handoff-v0.1.4.html",
   "mimeType": "text/html;profile=mcp-app",
   "modelSchema": "jh.a2ui.handoff.v1",
   "selectionSchema": "jh.a2ui.handoff-selection.v1",

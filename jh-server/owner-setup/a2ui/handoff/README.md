@@ -3,7 +3,7 @@
 This is the source pilot for integrated plan edition 25, §12.8 step 6. The
 default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
 `jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
-`ui://jh-a2ui/handoff-v0.1.3.html` to the existing authenticated owner runtime.
+`ui://jh-a2ui/handoff-v0.1.4.html` to the existing authenticated owner runtime.
 Source availability is separate from deployment, flag activation, actual
 ChatGPT/phone acceptance and formal adoption.
 
@@ -89,13 +89,13 @@ links and numbered choices remain available as text if the widget or handoff
 API is unsupported. A local message delivery never says that a merchant
 transaction query has started.
 
-The local catalog and adapter remain version 0.1.0. The renderer is 0.1.3. Emitted messages use A2UI
+The local catalog and adapter remain version 0.1.0. The renderer is 0.1.4. Emitted messages use A2UI
 1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
 Strict SDK-compatible root objects cover success and structured error results;
 full success validation additionally matches the model to its exact surface.
 Validating emitted messages is not a claim of full A2UI conformance.
 
-### Mobile summary and handoff, renderer 0.1.3
+### Mobile summary and handoff, renderer 0.1.4
 
 The phone layout presents a short two-column result summary before original
 details. Refund states and exact remaining amounts are visible together;
@@ -125,6 +125,20 @@ state can lock a previously sent or uncertain handoff. It cannot restore
 a cancelled draft. A stale first result on reopen preserves the newer
 checkpoint until current source data returns. These protections apply
 when the host provides the corresponding notifications or stored state.
+
+A late saved state with a newer source revision, a conflicting revision at
+the same time or an outstanding recheck also stops an older review, even
+if the saved state has never sent a message. The widget waits for original
+data, retains earlier delivery locks and never imports the late draft.
+Selecting a different action after delivery keeps the receipt attached to
+the action previously sent. A changed revision cannot reuse a current label
+to describe the earlier handoff.
+
+The handoff widget treats an internal or unspecified RPC error after
+`ui/message` as uncertain. It blocks resending after a possible delivery.
+Invalid requests, unknown methods and invalid parameters remain explicit
+rejections. Other widgets retain their existing transport policy.
+
 Station checks phone expiry after the final read in both tools.
 Optional preparation data comes only from the existing phone status
 service. The adapter validates the canonical draft and compares the review
@@ -136,8 +150,8 @@ Ordinary responses use the existing assistant prose and concise chat tables.
 The widget is used when expandable source records or workflow selection help.
 This is a phone layout at 360/390 pixels, not a desktop table scaled down.
 
-The v0.1.0, v0.1.1 and v0.1.2 resource URIs return current HTML on a fresh read.
-New descriptors point to v0.1.3 for a new cache key. Already-open or cached
+The resource URIs from v0.1.0 through v0.1.3 return current HTML on a fresh read.
+New descriptors point to v0.1.4 for a new cache key. Already-open or cached
 widgets may retain earlier code. Verify live host rendering separately.
 
 ## Verification boundaries

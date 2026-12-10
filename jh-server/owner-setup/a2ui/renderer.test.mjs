@@ -364,6 +364,54 @@ test('an explicit user-message denial is rejected without a legacy retry', async
   }
 });
 
+test('conservative message errors distinguish pre-dispatch rejection from uncertain delivery without replay', async () => {
+  const rpc = code => ({ error: { code, message: 'Synthetic host error' } });
+  for (const [reply, expected] of [
+    [rpc(-32600), 'rejected'], [rpc(-32601), 'rejected'], [rpc(-32602), 'rejected'],
+    [rpc(-32603), 'unknown'], [rpc(-32000), 'unknown'], [rpc(42), 'unknown'],
+    [rpc('-32602'), 'unknown'], [{ ...rpc(-32601), result: {} }, 'unknown'],
+    [{ result: { isError: true } }, 'rejected'], [{ result: { unexpected: true } }, 'unknown'],
+    [{ result: {} }, 'accepted']
+  ]) {
+    const fixture = windowFixture();
+    const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true, conservativeMessageErrors: true });
+    const connected = bridge.connect();
+    fixture.initialize({ hostCapabilities: { message: { text: {} }, updateModelContext: { structuredContent: {} } } });
+    await connected;
+    const sent = bridge.sendUserMessage('가상 업무의 원자료를 검토해 주세요.');
+    const request = fixture.sent.at(-1).message;
+    assert.equal(request.method, 'ui/message');
+    fixture.emit({ jsonrpc: '2.0', id: request.id, ...reply });
+    fixture.expireTimers(); // Ignore malformed envelopes until the request times out.
+    assert.deepEqual(await sent, { status: expected }, JSON.stringify(reply));
+    assert.equal(fixture.sent.filter(s => s.message.method === 'ui/message').length, 1);
+    assert.equal(fixture.timers.size, 0);
+    bridge.dispose();
+  }
+});
+
+test('conservative delivery handling leaves context acknowledgement and default hosts unchanged', async () => {
+  for (const conservativeMessageErrors of [false, true]) {
+    const fixture = windowFixture();
+    const bridge = createHostBridge(fixture.win, {}, { allowUserMessages: true, conservativeMessageErrors });
+    const connected = bridge.connect();
+    fixture.initialize({ hostCapabilities: { message: { text: {} }, updateModelContext: { structuredContent: {} } } });
+    await connected;
+    const failLatest = () => fixture.emit({ jsonrpc: '2.0', id: fixture.sent.at(-1).message.id,
+      error: { code: -32603, message: 'Synthetic internal error' } });
+    const context = bridge.updateModelContext({ taskId: 'synthetic-task', sourceRevision: 'synthetic-source', selectedPeriod: '2026-12' });
+    failLatest();
+    assert.equal(await context, false);
+    assert.equal(fixture.sent.some(s => s.message.method === 'ui/message'), false);
+    if (!conservativeMessageErrors) {
+      const sent = bridge.sendUserMessage('가상 전달 검사');
+      failLatest();
+      assert.deepEqual(await sent, { status: 'rejected' });
+    }
+    bridge.dispose();
+  }
+});
+
 test('user-message timeout, teardown and post exception preserve an unknown delivery outcome', async () => {
   for (const interruption of ['timeout', 'teardown', 'post_exception']) {
     const fixture = windowFixture(); const legacyMessages = [];

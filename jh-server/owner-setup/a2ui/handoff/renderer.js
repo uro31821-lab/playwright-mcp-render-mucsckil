@@ -4,7 +4,7 @@ import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 
 export const A2UI_VERSION = '1.0';
 export const CATALOG_ID = 'urn:jh:a2ui:handoff:0.1.0';
-export const RENDERER_VERSION = '0.1.3';
+export const RENDERER_VERSION = '0.1.4';
 const COMPONENTS = {Column: ['children'], Text: ['text', 'variant'], HandoffSnapshot: ['snapshot', 'subject', 'safety'],
   HandoffRecords: ['records'], HandoffActions: ['actions'], HandoffDetail: ['action'], HandoffReview: ['action'], SourceLinks: ['links']};
 const BINDINGS = {HandoffSnapshot: [['snapshot', '/snapshot'], ['subject', '/subject'], ['safety', '/safety']],
@@ -180,6 +180,31 @@ function blocked(previous, observedAt = previous.lastReadAt) {
     lastReadAt: newest(previous.lastReadAt, observedAt)};
 }
 
+// A late checkpoint can invalidate a review. It cannot supply records,
+// restore a cancelled draft or replace the handoff that was actually sent.
+function lateSourceBarrier(state, current, stored) {
+  const order = Date.parse(stored.lastReadAt) - Date.parse(current.lastReadAt);
+  const changed = stored.sourceRevision !== current.sourceRevision;
+  // A clean echo can still carry retirement history missing on first mount.
+  // Merge only the barriers. Keep the local selection and the freshest clock.
+  if (!changed) {
+    const retiredRevisions = [...new Set([...current.retiredRevisions, ...stored.retiredRevisions])];
+    if (retiredRevisions.length > 64 || retiredRevisions.includes(current.sourceRevision)) return blocked(state);
+    if (retiredRevisions.length !== current.retiredRevisions.length)
+      state = state.waitingFor ? {...state, waitingFor: {...state.waitingFor, retiredRevisions}} : {...state, retiredRevisions};
+    if (!stored.recheckRequired || current.recheckRequired && order === 0) return state;
+  }
+  if (order < 0) return state;
+  const next = blocked(state, stored.lastReadAt);
+  if (next.waitingFor) next.waitingFor.lastReadAt = next.lastReadAt;
+  if (!changed || order === 0 || current.retiredRevisions.includes(stored.sourceRevision)) return next;
+  const retired = retire([...current.retiredRevisions, ...stored.retiredRevisions], current.sourceRevision);
+  if (!retired || retired.includes(stored.sourceRevision)) return next;
+  next.waitingFor = {...stored, view: 'browse', selectedActionId: state.selectedActionId,
+    retiredRevisions: retired, delivery: next.delivery, handoff: next.handoff};
+  return next;
+}
+
 export function ingestResult(previous, result, recovered = null) {
   if (!object(result) || result.isError) fail('TOOL_RESULT_ERROR');
   const payload = result.structuredContent || result, model = validateHandoffModel(payload.model);
@@ -258,19 +283,22 @@ export function createHandoffController(bridge, {onState = () => {}} = {}) {
     continuation++;
     return publish(blocked(state));
   };
-  // Hosts may supply saved state after tool-result. Import replay barriers
-  // only. A late draft must never undo a cancellation or replace current data.
+  // Source freshness and prior delivery are independent barriers, even
+  // when host recovery arrives during the context acknowledgement.
   const recover = stored => {
-    if (disposed || !state || !validRecovery(stored, state) || !LOCKED.includes(stored.delivery) ||
-      ['accepted', 'unknown'].includes(state.delivery)) return;
-    // Ignore echoes of our own checkpoints. An earlier mount may already
-    // have sent while this mount is still waiting for its first ACK.
-    if (PENDING.includes(state.delivery) && PENDING.includes(stored.delivery) &&
-      (state.delivery === 'sending' || stored.delivery === 'context_pending') && same(stored.handoff, state.handoff)) return;
+    if (disposed || !state || !validRecovery(stored, state)) return;
+    const current = widgetSnapshot(state);
+    if (current.sourceRevision === stored.sourceRevision && current.contextBinding !== stored.contextBinding) return;
+    let next = lateSourceBarrier(state, current, stored);
+    const echo = PENDING.includes(state.delivery) && PENDING.includes(stored.delivery) &&
+      (state.delivery === 'sending' || stored.delivery === 'context_pending') && same(stored.handoff, state.handoff);
+    if (!echo && LOCKED.includes(stored.delivery) && !['accepted', 'unknown'].includes(state.delivery)) {
+      const delivery = freezeDelivery(stored.delivery), handoff = stored.handoff;
+      next = {...next, delivery, handoff};
+      if (next.waitingFor) next.waitingFor = {...next.waitingFor, delivery, handoff};
+    }
+    if (next === state || same(widgetSnapshot(next), current)) return;
     continuation++;
-    const delivery = freezeDelivery(stored.delivery), handoff = stored.handoff;
-    const next = {...state, delivery, handoff};
-    if (state.waitingFor) next.waitingFor = {...state.waitingFor, delivery, handoff};
     return publish(next);
   };
   const confirm = async () => {
@@ -280,6 +308,7 @@ export function createHandoffController(bridge, {onState = () => {}} = {}) {
     if (!bridge.canSendUserMessage()) {publish({...state, delivery: 'unsupported'}); return {status: 'unsupported'};}
     const handoff = selectionSnapshot(state), message = handoffSelectionMessage(state.model, handoff), token = ++continuation;
     publish({...state, handoff, delivery: 'context_pending'});
+    if (disposed || token !== continuation) return {status: 'unknown'};
     let acknowledged = false;
     try {acknowledged = await bridge.updateModelContext({taskId: handoff.taskId, sourceRevision: handoff.sourceRevision,
       selectedActionId: handoff.actionId, confirmedSelection: handoff});} catch {acknowledged = false;}
@@ -349,11 +378,20 @@ export function recordPreview(record) {
   return {label: record.label, status: record.statusLabel, fields: selected};
 }
 const recheckText = '전달을 멈췄습니다. 최신 원자료를 다시 확인한 뒤 이어가 주세요.';
-const deliveryText = status => ({idle: '', context_pending: '선택 내용을 대화에 연결하고 있습니다.', sending: '대화에 전달하고 있습니다.',
+const sentCurrent = state => state.delivery === 'accepted' && same(state.handoff, selectionSnapshot(state));
+function deliveryText(state, status = state.delivery) {
+  if (status === 'accepted' && !sentCurrent(state)) {
+    const prior = state.handoff?.sourceRevision === state.model.sourceRevision &&
+      state.model.actions.find(action => action.id === state.handoff.actionId);
+    const receipt = prior ? '대화에 전달한 항목은 ‘' + prior.label + '’입니다.' : '이전 원자료의 선택을 대화에 전달했습니다.';
+    return receipt + ' 현재 선택은 보내지 않았습니다.';
+  }
+  return ({idle: '', context_pending: '선택 내용을 대화에 연결하고 있습니다.', sending: '대화에 전달하고 있습니다.',
   accepted: '이 업무의 선택을 대화에 전달했습니다. 실제 승인·실행 결과는 원 기록에서 확인합니다.',
   rejected: '선택 내용을 대화에 전달하지 못했습니다. 원자료를 확인한 뒤 다시 눌러 주세요.',
   unsupported: '이 화면에서는 대화로 보낼 수 없습니다. 아래 문구나 선택 번호로 이어가 주세요.',
   unknown: '앞선 대화 전달 여부가 미확인입니다. 대화에서 결과를 먼저 확인해 주세요. 이 화면은 다시 보내지 않습니다.'}[status]);
+}
 
 export function mountHandoffApp(win, doc, root) {
   let disposed = false, noDataTimer = null, updateBindings = null, renderedSurfaceId = null, controller;
@@ -483,7 +521,7 @@ export function mountHandoffApp(win, doc, root) {
     button.addEventListener('click', review); button.disabled = state.recheckRequired || PENDING.includes(state.delivery);
     target.replaceChildren(element(doc, 'h2', action.label), element(doc, 'p', action.detail), fields(doc, action.fields), button);
     if (state.recheckRequired) target.append(element(doc, 'p', recheckText, 'jh-notice'));
-    else if (state.delivery !== 'idle') target.append(element(doc, 'p', deliveryText(state.delivery), 'jh-notice'));
+    else if (state.delivery !== 'idle') target.append(element(doc, 'p', deliveryText(state), 'jh-notice'));
   };
   const renderReview = (state, target) => {
     target.className = 'jh-handoff-review'; target.hidden = state.view !== 'review'; target.dataset.actionId = state.selectedActionId || '';
@@ -497,7 +535,9 @@ export function mountHandoffApp(win, doc, root) {
     cancelButton.disabled = state.recheckRequired || LOCKED.includes(state.delivery);
     confirm.disabled = state.recheckRequired || !bridge.canSendUserMessage() || LOCKED.includes(state.delivery);
     actions.append(back, cancelButton, confirm);
-    const title = element(doc, 'h2', '대화로 보낼 내용', 'jh-review-title');
+    const heading = sentCurrent(state) ? '대화로 보낸 내용' :
+      ['accepted', 'unknown'].includes(state.delivery) ? '현재 선택 내용' : '대화로 보낼 내용';
+    const title = element(doc, 'h2', heading, 'jh-review-title');
     title.tabIndex = -1;
     const details = element(doc, 'details', undefined, 'jh-review-details');
     details.append(element(doc, 'summary', '선택 내용과 근거 보기'), element(doc, 'p', state.dataModel.selected.detail),
@@ -505,7 +545,7 @@ export function mountHandoffApp(win, doc, root) {
     target.append(title, element(doc, 'p', message, 'jh-message-preview'));
     const status = state.delivery === 'idle' && !bridge.canSendUserMessage() ? 'unsupported' : state.delivery;
     if (state.recheckRequired) target.append(element(doc, 'p', recheckText, 'jh-notice'));
-    else if (status !== 'idle') target.append(element(doc, 'p', deliveryText(status), 'jh-notice jh-delivery-status'));
+    else if (status !== 'idle') target.append(element(doc, 'p', deliveryText(state, status), 'jh-notice jh-delivery-status'));
     target.append(actions, details);
   };
   const fallback = (state, reason) => {
@@ -545,7 +585,7 @@ export function mountHandoffApp(win, doc, root) {
   const onState = (state, saved) => {
     attach(); if (updateBindings && state.surface && renderedSurfaceId === state.surface.surfaceId) updateBindings(state); else draw(state);
     recovery.textContent = saved ? '' : '이 화면을 다시 열면 선택과 앞선 대화 전달 여부를 확인해 주세요.';
-    live.textContent = state.recheckRequired ? recheckText : state.delivery !== 'idle' ? deliveryText(state.delivery) :
+    live.textContent = state.recheckRequired ? recheckText : state.delivery !== 'idle' ? deliveryText(state) :
       state.dataModel.selected ? `${state.dataModel.selected.label} 선택됨.` : '';
     root.dataset.view = state.view; root.dataset.delivery = state.delivery; root.dataset.recheckRequired = String(state.recheckRequired);
     root.dataset.sourceRevision = state.model.sourceRevision; bridge.notifySize(root.scrollHeight);
@@ -567,7 +607,8 @@ export function mountHandoffApp(win, doc, root) {
       win.clearTimeout(noDataTimer); noDataTimer = null; attach(); fallback(null, '업무 화면을 연결하지 못했습니다. 대화의 원자료에서 이어가 주세요.');}},
     onContext: context => {if (['light', 'dark'].includes(context.theme)) doc.documentElement.style.colorScheme = context.theme;},
   }, {appInfo: {name: 'jh-a2ui-handoff', version: RENDERER_VERSION}, contextKey: 'jhHandoffSelection',
-    selectionProject: value => value, allowUserMessages: true, cancelledMessage: '업무 자료 조회가 취소되었습니다. 대화에서 원자료를 확인해 주세요.'});
+    selectionProject: value => value, allowUserMessages: true, conservativeMessageErrors: true,
+    cancelledMessage: '업무 자료 조회가 취소되었습니다. 대화에서 원자료를 확인해 주세요.'});
   controller = createHandoffController(bridge, {onState});
   noDataTimer = win.setTimeout(() => {noDataTimer = null; if (!disposed && !controller.getState()) {
     attach(); fallback(null, '아직 원 업무 자료가 도착하지 않았습니다. 도착하면 자동으로 표시됩니다.'); bridge.notifySize(root.scrollHeight);}}, 5000);
