@@ -3,7 +3,7 @@
 This is the source pilot for integrated plan edition 25, §12.8 step 6. The
 default-OFF flag is `JH_A2UI_HANDOFF_PILOT=1`. It adds
 `jh_a2ui_handoff`, `jh_a2ui_handoff_resolve` and the isolated code-only resource
-`ui://jh-a2ui/handoff-v0.1.0.html` to the existing authenticated owner runtime.
+`ui://jh-a2ui/handoff-v0.1.1.html` to the existing authenticated owner runtime.
 Source availability is separate from deployment, flag activation, actual
 ChatGPT/phone acceptance and formal adoption.
 
@@ -83,11 +83,32 @@ links and numbered choices remain available as text if the widget or handoff
 API is unsupported. A local message delivery never says that a merchant
 transaction query has started.
 
-The local catalog/adapter/renderer are version 0.1.0. Emitted messages use A2UI
+The local catalog and adapter remain version 0.1.0; the renderer is 0.1.1. Emitted messages use A2UI
 1.0 and the existing MCP Apps protocol 2026-01-26 with SDK 1.25.2 and Zod 3.25.76.
 Strict SDK-compatible root objects cover success and structured error results;
 full success validation additionally matches the model to its exact surface.
 Validating emitted messages is not a claim of full A2UI conformance.
+
+### Mobile summary, renderer 0.1.1
+
+The phone layout presents a short two-column result summary before original
+details. Refund states and exact remaining amounts are visible together;
+pending, provisional, reversed, disputed and excess amounts retain their
+original meaning and are never added across currencies or payments. Every
+original record, full field list and precise timestamp remains available in
+closed disclosures instead of three narrow, fully expanded columns. Report
+limitations and omitted-record notices remain visible. Selection, review,
+acknowledgement, duplicate prevention and authorization logic are unchanged.
+
+Ordinary responses use the existing assistant prose and concise chat tables.
+The widget is used when expandable source records or workflow selection help.
+This is a phone layout at 360/390 pixels, not a desktop table scaled down.
+
+The old `ui://jh-a2ui/handoff-v0.1.0.html` remains a compatible alias returning
+the current HTML under the URI requested by the host. New descriptors point
+to v0.1.1 so hosts have a new cache key. An already-open widget does not update
+itself; live host rendering is verified separately from deployment and local
+browser checks.
 
 ## Verification boundaries
 

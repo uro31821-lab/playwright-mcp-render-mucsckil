@@ -4,7 +4,7 @@ import {handoffReadyFixture} from './fixtures.mjs';
 import {buildHandoffSurface} from './surface.mjs';
 import {handoffText, handoffSelectionMessage} from './presentation.mjs';
 import {validateHandoffModel, validateSurface, makeDataModel, resolveBinding, ingestResult,
-  selectAction, reviewAction, widgetSnapshot, selectionSnapshot, createHandoffController} from './renderer.js';
+  selectAction, reviewAction, widgetSnapshot, selectionSnapshot, createHandoffController, recordPreview} from './renderer.js';
 
 const clone = value => structuredClone(value);
 const resultFor = async options => (await handoffReadyFixture(options)).result;
@@ -58,6 +58,42 @@ test('Station and supplied support/refund reports preserve exact records, source
       assert(!prose.includes('변경된 조건')); assert(!prose.includes('인증·승인은 원 서비스 화면'));
     }
   }
+});
+
+test('compact refund previews retain exact remaining amounts, currency and original pending/completed labels', async () => {
+  const model = (await resultFor({domain: 'pickle', producer: 'refund_trace'})).structuredContent.model;
+  const before = clone(model), refunds = model.records.filter(record => /^refund-\d+$/.test(record.id));
+  assert.equal(refunds.length, 3);
+  const previews = refunds.map(recordPreview);
+  assert.deepEqual(previews.map(preview => preview.fields), [
+    [{label: '남은 환급', value: '20,000원'}],
+    [{label: '남은 환급', value: '0.00 USD'}, {label: '순반영 기록', value: '234.00 USD'}],
+    [{label: '남은 환급', value: '1,000점'}, {label: '처리 대기', value: '1,000점'}]
+  ]);
+  assert.deepEqual(previews.map(preview => preview.status), ['반영 대기', '원보고서상 대조 완료', '대기·가환급 확인 필요']);
+  for (const [index, preview] of previews.entries()) {
+    assert.equal(preview.label, refunds[index].label);
+    for (const field of preview.fields) assert(refunds[index].fields.some(source => source.label === field.label && source.value === field.value));
+  }
+  assert.equal(model.records.find(record => record.id === 'refund-3').state, 'pending');
+  assert.equal(model.safety.currentExternalResultVerified, false); assert.deepEqual(model, before);
+});
+
+test('compact preview never treats unknown or a nonzero small amount as zero, and does not mutate source fields', async () => {
+  const model = (await resultFor({domain: 'pickle', producer: 'refund_trace'})).structuredContent.model;
+  const record = clone(model.records.find(record => record.id === 'refund-3'));
+  record.label = '장기 환급 확인이 필요한 포인트 원결제 3';
+  record.fields = [{label: '남은 환급', value: null}, {label: '처리 대기', value: null},
+    {label: '가환급', value: '0.56 USD'}, {label: '재청구·환급 취소', value: '0.00 USD'},
+    {label: '진행 중인 이의제기', value: '1'}, {label: '예정액 초과', value: '0점'}];
+  const before = clone(record), preview = recordPreview(record);
+  assert.deepEqual(preview, {label: record.label, status: '대기·가환급 확인 필요', fields: [
+    {label: '남은 환급', value: null}, {label: '처리 대기', value: null},
+    {label: '가환급', value: '0.56 USD'}, {label: '진행 중인 이의제기', value: '1'}]});
+  preview.fields[0].value = 'not source data'; assert.deepEqual(record, before);
+  const report = clone(model.records.find(record => record.id === 'report-summary'));
+  report.fields.find(field => field.label === '원보고서상 정산 종결').value = null;
+  assert(recordPreview(report).fields.some(field => field.label === '원보고서상 정산 종결' && field.value === null));
 });
 
 test('selection, review and cancel remain local; confirmation waits for ACK and checkpoints before one message', async () => {

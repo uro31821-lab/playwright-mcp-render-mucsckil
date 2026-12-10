@@ -7,7 +7,8 @@ import {handoffText} from './presentation.mjs';
 import {buildHandoffSurface} from './surface.mjs';
 import {createHandoffOutputContract,createHandoffResolveOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
-export const RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.0.html';
+export const RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.1.html';
+export const LEGACY_RESOURCE_URI='ui://jh-a2ui/handoff-v0.1.0.html';
 export const RESOURCE_MIME='text/html;profile=mcp-app';
 export const TOOL_NAME='jh_a2ui_handoff';
 export const RESOLVE_TOOL_NAME='jh_a2ui_handoff_resolve';
@@ -112,15 +113,17 @@ export function createHandoffResolveHandler({session,service,validateResolved,no
 export function registerHandoffA2uiTools({z,register,server,session,service,env=process.env}){
   if(!handoffPilotEnabled(env))return false;
   const output=createHandoffOutputContract(z,{adapterVersion:ADAPTER_VERSION}),resolved=createHandoffResolveOutputContract(z);
-  server.registerResource('jh-a2ui-handoff',RESOURCE_URI,{title:'Station·피클뮤즈 업무 이어가기',
+  for(const [name,uri] of [['jh-a2ui-handoff',RESOURCE_URI],['jh-a2ui-handoff-legacy',LEGACY_RESOURCE_URI]])
+  server.registerResource(name,uri,{title:'Station·피클뮤즈 업무 이어가기',
     description:'기존 업무의 준비·응답·미확인 결과를 구분하는 선택 화면',mimeType:RESOURCE_MIME},
-  async()=>({contents:[{uri:RESOURCE_URI,mimeType:RESOURCE_MIME,text:getHandoffWidgetHtml(),
+  async()=>({contents:[{uri,mimeType:RESOURCE_MIME,text:getHandoffWidgetHtml(),
     _meta:{ui:{prefersBorder:false,csp:{connectDomains:[],resourceDomains:[]}},
-      'openai/widgetDescription':'비서관리비서의 무채색 업무 기록·선택 화면입니다.',
+      'openai/widgetDescription':'휴대폰에서 핵심 상태·금액을 먼저 보고 원기록 상세를 펼치는 무채색 화면입니다.',
       'openai/widgetPrefersBorder':false,'openai/widgetCSP':{connect_domains:[],resource_domains:[]}}}]}));
   const annotations={readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true};
   register(TOOL_NAME,{title:'Station·피클뮤즈 원 업무 이어가기',
     description:'현재 대화에 속한 기존 Station 작업 또는 피클뮤즈 원보고서를 연결합니다. '+
+      '일반 설명과 결과 요약은 대화의 짧은 글·표를 우선하고, 원기록 펼침이나 업무 선택이 필요할 때 이 화면을 사용합니다. '+
       'Station은 원 jobId와 선택적인 원 channelId만 받아 기존 checkout status·phone status·health를 읽습니다. '+
       '준비 완료, 사용자 인증·직접 결제 창, 전달 접수와 실제 주문·결제 성공은 구분합니다. 기존 상태 읽기의 만료 정리는 유지됩니다. '+
       '피클뮤즈는 기존 supportFollow 또는 refundTrace의 출력 그대로와 원 출처·업무 정보를 받습니다. supplied_report는 현재 외부 상태 재검증이 아닙니다. '+
