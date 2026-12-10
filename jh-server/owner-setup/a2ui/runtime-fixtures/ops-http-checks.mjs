@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME} from '../ops/bridge.mjs';
 import {opsFixture} from '../ops/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult, checkPilotSurface} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false,
   dispatchesTools: false, authorizesExecution: false});
@@ -70,7 +70,7 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   for (const [key, value] of Object.entries(failure('ready'))) assert.equal(payload[key], value);
   assert.match(result.content[0].text, /^🏴‍☠️ 비서관리비서:/);
   assert.ok(payload.model.tasks.length > 0);
-  assert.equal(payload.a2ui.length, 1);
+  checkPilotSurface(payload);
   assert.match(payload.contextBinding, /^[a-f0-9]{64}$/);
   assert.ok(payload.model.taskId);
   assert.ok(payload.model.sourceRevision);
@@ -122,13 +122,14 @@ export async function checkOpsOwner({owner, tools, token, ownerSubject}) {
   // 화면마다 새 식별자를 발급하되 원자료, 구성, 번호, 결속 및 권한은 동일해야 한다.
   const withoutSurfaceId=value=>{
     const copy=structuredClone(value);
-    for(const envelope of copy.a2ui){
+    for(const envelope of copy.a2ui??[]){
       assert.match(envelope.createSurface.surfaceId,/^ops_[0-9a-f_]+$/);
       delete envelope.createSurface.surfaceId;
     }
     return copy;
   };
-  assert.notEqual(personal.structuredContent.a2ui[0].createSurface.surfaceId,payload.a2ui[0].createSurface.surfaceId);
+  checkPilotSurface(personal.structuredContent);
+  if(payload.a2ui)assert.notEqual(personal.structuredContent.a2ui[0].createSurface.surfaceId,payload.a2ui[0].createSurface.surfaceId);
   assert.deepEqual(withoutSurfaceId(personal.structuredContent),withoutSurfaceId(payload));
   const personalDelta=await owner.callTool({name:TOOL_NAME,arguments:{request:refreshed,previous,displayPreferences},_meta:syntheticMetadata});
   assert.notEqual(personalDelta.isError,true,JSON.stringify(personalDelta));
