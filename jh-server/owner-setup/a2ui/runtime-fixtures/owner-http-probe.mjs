@@ -18,7 +18,7 @@ import {TOOL_NAME as DEVICE_TOOL_NAME, RESOLVE_TOOL_NAME as DEVICE_RESOLVE_TOOL_
 import {checkDeviceCatalog, checkDeviceOwner} from './device-http-checks.mjs';
 import {TOOL_NAME as HANDOFF_TOOL_NAME, RESOLVE_TOOL_NAME as HANDOFF_RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {checkHandoffCatalog, checkHandoffOwner} from './handoff-http-checks.mjs';
-import {checkPilotPresentation} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
 
 const ROOT = process.argv[2], data = JSON.parse(readFileSync(process.argv[3], 'utf8'));
 const enabled = process.env.JH_A2UI_REVENUE_PILOT === '1';
@@ -219,6 +219,7 @@ try {
       assert.deepEqual(missing.structuredContent, {status: 'chat_session_required',
         readOnly: true, writesState: false, dispatchesTools: false});
       const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
+      checkPilotChatResult(result);
       assert.notEqual(result.isError, true, JSON.stringify(result));
       assert.equal(result.structuredContent.status, 'ready');
       assert.equal(result.structuredContent.readOnly, true);
