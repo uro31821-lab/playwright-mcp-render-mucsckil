@@ -40,8 +40,10 @@ const draftChoice = {product:'갤럭시 버즈4 프로',color:'블랙',modelCode
 const draft = {...draftChoice,state:'draft',merchantId:'samsung-kr',currency:'KRW',
   url:'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'};
 const selected = (result = snapshot()) => ({...result,merchantId:draft.merchantId,url:draft.url.split('?')[0]});
-const draftSummary = {merchant:'삼성닷컴',purpose:draft.product,amount:339000,currency:'KRW',
-  selectedOptions:['모델명 SM-R640NZKAKOO','색상 블랙','수량 1개','상품금액 359,000원','배송비 0원','할인 20,000원']};
+const draftSummary = {merchant:'삼성닷컴',purpose:draft.product,amount:342000,currency:'KRW',
+  selectedOptions:['모델명 SM-R640NZKAKOO','색상 블랙','수량 1개','상품금액 359,000원','배송비 3,000원',
+    '배송지역 제주','배송 가능','기본배송비 0원','추가배송비 3,000원','쿠폰할인 10,000원','기타할인 10,000원','할인 20,000원']};
+const amended = (index,line) => ({...draftSummary,selectedOptions:draftSummary.selectedOptions.with(index,line)});
 
 async function fixture(t, {verify,act: suppliedAct} = {}) {
   let at = Date.now(), currentView = {status:'ready',channelId:id,job:{jobId,status:'completed',result:snapshot()}};
@@ -184,6 +186,38 @@ test('owner-only preparation projects a bounded draft and accepts no choices fro
   assert.equal((await f.state(session)).value.frame,undefined,'a mismatched draft cannot expose a payment frame');
 });
 
+test('checkout projection independently verifies delivery and redacts all disputed details even with a forged payment view', async t => {
+  const f = await fixture(t), session = await f.login();
+  const project = async (summary,preparation='manual_payment') => {
+    f.setView({status:'user_control',draft,canPrepare:false,preparation,frame:tinyFrame(),
+      breakdown:{status:'verified',region:'제주 외',total:1},
+      job:{jobId,status:'completed',result:selected({...manualSnapshot(true),title:'PRIVATE_TITLE',summary})}});
+    return (await f.state(session)).value;
+  };
+  const verified = await project(draftSummary);
+  assert.deepEqual(verified.breakdown,{status:'verified',region:'제주',subtotal:359000,baseShipping:0,
+    extraShipping:3000,shipping:3000,coupon:10000,otherDiscount:10000,discount:20000,total:342000});
+  assert.ok(verified.frame);
+  assert.equal((await project(amended(5,'배송지역 제주 외'))).breakdown.region,'제주 외');
+  const old = {...draftSummary,selectedOptions:[...draftSummary.selectedOptions.slice(0,5),'할인 20,000원']};
+  for (const [summary,reason] of [[old,'delivery_unverified'],[amended(6,'배송 불가'),'delivery_unavailable'],
+      [amended(5,'배송지역 제주 PRIVATE_ADDRESS'),'delivery_unverified'],[amended(9,'쿠폰할인 5,000원'),'amount_mismatch'],
+      [amended(1,'색상 화이트'),'selection_mismatch'],[{...draftSummary,amount:341000},'amount_mismatch']]) {
+    const blocked = await project(summary);
+    assert.equal(blocked.preparation,reason);
+    assert.equal(blocked.canPrepare,false);
+    assert.equal(blocked.frame,undefined);
+    assert.equal(blocked.breakdown,undefined);
+    assert.deepEqual(blocked.job.result.controls,[]);
+    assert.doesNotMatch(JSON.stringify(blocked),/PRIVATE_|selectedOptions|finalControl|handoff|342000|341000/u);
+  }
+  const held = await project(draftSummary,'options_blocked');
+  assert.equal(held.preparation,'options_blocked');
+  assert.equal(held.frame,undefined);
+  assert.equal(held.job.result.summary,undefined);
+  assert.equal(f.calls.act.length,0);
+});
+
 const optOuts = ['삼성케어플러스 신청 안 함','나눠서 결제 신청 안 함'].map((label,i) =>
   ({ref:'r_' + (i ? 'e' : 'd').repeat(32),action:'click',label}));
 const optionView = (revision, preparation, controls = []) => ({
@@ -278,7 +312,8 @@ test('authenticated actions enforce same Origin, FetchSite, current CSRF, exact 
     [{extra:true},{}],[{requestId:'not-a-uuid'},{}],[{revision:0},{}]
   ]) assert((await f.action(session,{kind:'frame'},extra,headers)).response.status >= 400);
   for (const action of [{kind:'release'},{kind:'prepare',quantity:1},{kind:'prepare',url:'https://merchant.example/'},
-    {kind:'payment'},{kind:'handoff',submit:true},{kind:'click',frameId,x:4096,y:10},
+    {kind:'payment'},{kind:'handoff',submit:true},{kind:'handoff',confirmedRevision:6},
+    {kind:'handoff',confirmedRevision:'7'},{kind:'handoff',confirmedRevision:7,submit:true},{kind:'click',frameId,x:4096,y:10},
     {kind:'text',frameId,text:'x'.repeat(2049)},{kind:'key',frameId,key:'F12'},
     {kind:'control',ref:'r_'+'a'.repeat(32),action:'click',value:'forbidden'}])
     assert.equal((await f.action(session,action)).response.status,400);
@@ -616,29 +651,70 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   await page.waitForFunction(() => document.getElementById('status').textContent.includes('일치하는지'));
   assert(await handoff.isHidden());
   assert.equal(await summary.innerText(),'');
-  const matched = {...selection,canPrepare:false,preparation:'manual_payment',
+  const beforeReview = f.calls.act.length;
+  f.setView({...selection,canPrepare:false,preparation:'review_required',
+    job:{jobId,status:'completed',result:selected(orderReview(15,amended(6,'배송 불가')))}});
+  await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await page.waitForFunction(() => document.getElementById('status').textContent.includes('배송할 수 없습니다'));
+  assert(await handoff.isHidden());
+  assert(await page.locator('#cancel').isEnabled());
+  assert.equal(await summary.innerText(),'');
+  const matched = {...selection,canPrepare:false,preparation:'review_required',
     job:{jobId,status:'completed',result:selected(orderReview(16,draftSummary))}};
   f.setView(matched);
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
-  await summary.getByText('339,000원 (KRW)',{exact:true}).waitFor();
-  assert.deepEqual(await summary.locator('li').allTextContents(),draftSummary.selectedOptions);
+  await summary.getByText('342,000원 (KRW)',{exact:true}).waitFor();
+  assert.equal(await summary.locator('li').count(),0);
+  assert.equal(await summary.locator('.region').innerText(),'제주 배송 가능');
+  assert.equal(await summary.locator('.sku').innerText(),draft.modelCode);
+  assert.deepEqual(await summary.locator('.parts').allTextContents(),['기본 0원 + 추가 3,000원','쿠폰 10,000원 + 기타 10,000원']);
+  assert.equal(await summary.locator('.saving').innerText(),'−20,000원');
+  assert.equal(await page.locator('#notice').textContent(),'','a fresh review resolves the previous request');
+  assert.equal(f.calls.act.length,beforeReview,'reading the breakdown cannot open a payment window');
   assert(await handoff.isEnabled());
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),true);
-  const changedTerms = {...draftSummary,amount:340000,selectedOptions:[...draftSummary.selectedOptions.slice(0,-1),'할인 19,000원']};
-  f.setView({...matched,job:{...matched.job,result:selected(orderReview(16,changedTerms))}});
+  const changedTerms = {...draftSummary,selectedOptions:draftSummary.selectedOptions.with(5,'배송지역 제주 외')
+    .with(4,'배송비 0원').with(8,'추가배송비 0원').with(9,'쿠폰할인 7,000원').with(11,'할인 17,000원')};
+  // A different delivery area can carry the same total. Do not reuse the
+  // earlier consent, even if the new receipt is internally consistent.
+  f.setView({...matched,preparation:'review_changed',job:{...matched.job,
+    result:selected(orderReview(17,changedTerms,'checkout_review_changed'))}});
   await page.getByRole('button',{name:'상태 다시 확인'}).click();
+  await summary.getByText('제주 외 배송 가능',{exact:true}).waitFor();
+  assert.match(await summary.innerText(),/총액은 그대로/u);
+  assert.equal(await page.locator('#notice').textContent(),'');
+  assert.match(await summary.innerText(),/배송 지역 제주 → 제주 외/u);
+  assert.match(await summary.innerText(),/추가 배송비 3,000원 → 0원/u);
+  assert.match(await summary.innerText(),/쿠폰 할인 10,000원 → 7,000원/u);
+  assert.equal(await summary.locator('.changed').getByText('기타 할인',{exact:false}).count(),0);
+  assert(await handoff.isDisabled());
+  await page.locator('#confirm-review').check();
+  assert(await handoff.isEnabled());
+  await page.reload();
+  await page.locator('#confirm-review').waitFor();
+  assert.equal(await page.locator('#confirm-review').isChecked(),false);
+  assert(await handoff.isDisabled(),'reload must not transfer consent to a new phone view');
+  assert.equal(f.calls.act.length,beforeReview);
+  await page.locator('#confirm-review').check();
+  await handoff.tap();
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('전달했습니다'));
+  assert.deepEqual(f.calls.act.at(-1).input.action,{kind:'handoff',confirmedRevision:17});
+  assert.equal(f.calls.act.at(-1).input.revision,17);
+  f.setView({...matched,job:{...matched.job,result:selected(orderReview(17,draftSummary))}});
+  // The post-action poll can close the stale review before a refresh tap.
+  // Wait for that transition instead of racing its disabled button.
   await page.locator('#reopen').waitFor();
-  assert(await handoff.isHidden(),'changed amounts in the same revision must close the stale session');
+  assert(await handoff.isHidden(),'changed region in the same revision must close the stale session');
   assert.equal(await summary.innerText(),'');
   assert.equal(await page.locator('#draft').innerText(),'');
   assert.equal(f.calls.act.filter(call => call.input.action.kind==='prepare').length,1);
-  stage = 'verified-automatic-handoff';
+  stage = 'verified-private-view';
   const actionsBefore = f.calls.act.length;
-  const automatic = {...matched,status:'user_control',frame:freshFrame(),job:{jobId,status:'completed',
+  const automatic = {...matched,preparation:'manual_payment',status:'user_control',frame:freshFrame(),job:{jobId,status:'completed',
     result:selected({...manualSnapshot(true),revision:17,summary:draftSummary})}};
   f.setView({...automatic,frame:undefined});
   await page.reload();
-  await summary.getByText('339,000원 (KRW)',{exact:true}).waitFor();
+  await summary.getByText('342,000원 (KRW)',{exact:true}).waitFor();
   await page.waitForFunction(() => !document.getElementById('refresh-state').disabled);
   assert.deepEqual(f.calls.act.slice(actionsBefore).map(call => call.input.action),[{kind:'frame'}]);
   f.setView({...automatic,frame:freshFrame()});
@@ -648,7 +724,6 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   assert(await page.locator('#resume').isHidden());
   assert(await image.isVisible());
   f.setView({...automatic,job:{...automatic.job,result:{...automatic.job.result,revision:18,summary:changedTerms}}});
-  await page.getByRole('button',{name:'상태 다시 확인'}).click();
   await page.locator('#reopen').waitFor();
   assert(await image.isHidden(),'a changed order cannot remain operable in manual mode');
   assert.deepEqual(f.calls.act.slice(actionsBefore).map(call => call.input.action),[{kind:'frame'}],
@@ -693,6 +768,12 @@ test('actual mobile browser signs in, selects a control, sends private touch/tex
   await showOptions(optionView(23,'options_blocked',optOuts),'주문서 준비를 멈췄습니다');
   assert(await page.locator('#prepare').isHidden());
   assert.equal(await page.locator('#controls button').count(),0);
+  const beforeExpiry = f.calls.act.length;
+  f.setView({status:'expired'});
+  await page.getByText(/새 휴대폰 링크/u).waitFor();
+  assert(await page.locator('#reopen').isHidden(),'an expired locator cannot reopen this channel');
+  assert(await handoff.isHidden());
+  assert.equal(f.calls.act.length,beforeExpiry);
   assert.deepEqual(pageErrors,[]);
   } catch(error) {
     const screen = await page.evaluate(() => ({path:location.pathname,readyState:document.readyState,

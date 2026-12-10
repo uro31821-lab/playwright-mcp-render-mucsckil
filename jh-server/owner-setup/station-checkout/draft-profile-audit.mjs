@@ -37,7 +37,7 @@ const unique = targets => new Set(targets.map(targetKey)).size===targets.length;
 function reviewIssue(p,review) {
   const {merchant,purpose,amount,currency,selectedOptions}=review.summary;
   const final=review.finalControl;
-  if (selectedOptions.length!==6 || !unique([merchant,purpose,amount,currency,...selectedOptions,final.target]))
+  if (selectedOptions.length!==12 || !unique([merchant,purpose,amount,currency,...selectedOptions,final.target]))
     return 'review_targets_incomplete_or_repeated';
   if (p.pages.some(page=>page.controls.some(c=>targetKey(c.target)===targetKey(final.target))))
     return 'final_target_reused';
@@ -63,7 +63,7 @@ function planIssue(p,entry,draft,review) {
   }
   // Exercise the unchanged runtime contract and planner with synthetic refs.
   // Allowed select values give only possible labels. Live option text, page
-  // identity and the six observed review lines must still be verified on PC.
+  // identity and all twelve review lines must still be verified on PC.
   const controls=[];
   for (const c of entry.controls) {
     const projected={ref:'r_'+String(controls.length+1).padStart(32,'0'),label:c.label,action:c.action};

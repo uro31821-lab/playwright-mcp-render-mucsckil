@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {normalizeCheckoutResult, validateSnapshotAction} from './contract.mjs';
-import {checkoutDraftForUrl, matchesCheckoutDraft, nextCheckoutDraftAction} from './selection.mjs';
+import {checkoutDraftForUrl, checkoutDraftReview, matchesCheckoutDraft, nextCheckoutDraftAction} from './selection.mjs';
 
 const entry = 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/';
 const url = entry + '?modelCode=SM-R640NZKAKOO';
 const draft = checkoutDraftForUrl(url);
 const summary = {merchant: '삼성닷컴', purpose: '갤럭시 버즈4 프로', currency: 'KRW', amount: 339000,
-  selectedOptions: ['모델명 SM-R640NZKAKOO', '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원']};
+  selectedOptions: ['모델명 SM-R640NZKAKOO', '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원',
+    '배송지역 제주', '배송 가능', '기본배송비 0원', '추가배송비 0원', '쿠폰할인 10,000원', '기타할인 10,000원']};
 const snapshot = (controls, extra = {}) => ({sessionId: randomUUID(), actionId: randomUUID(), state: 'ready',
   revision: 1, merchantId: 'samsung-kr', url: entry, title: '갤럭시 버즈4 프로', controls, ...extra});
 const ref = 'r_' + 'a'.repeat(32);
@@ -41,7 +42,8 @@ test('the reviewed contract preserves exact price lines, quantity and total incl
   const observed = normalizeCheckoutResult(snapshot([], {state: 'ready_for_payment', reason: 'checkout_payment_ready',
     summary, finalControl: {observed: true, automatable: false, label: '결제하기'}}));
   assert.ok(matchesCheckoutDraft(draft, observed.summary));
-  const selectedOptions = [...summary.selectedOptions.slice(0, 3), '할인 0원', '상품금액 359000원', '배송비 3,000원'];
+  const selectedOptions = [...summary.selectedOptions.slice(0, 3), '할인 0원', '상품금액 359000원', '배송비 3,000원',
+    '배송 가능', '배송지역 제주 외', '추가배송비 0원', '기본배송비 3,000원', '기타할인 0원', '쿠폰할인 0원'];
   assert.ok(matchesCheckoutDraft(draft, {...summary, amount: 362000, selectedOptions}));
   assert.equal(matchesCheckoutDraft(draft, {...summary, amount: 359000, selectedOptions}), false);
   assert.equal(nextCheckoutDraftAction(draft, observed), null);
@@ -74,9 +76,60 @@ test('the total and its intermediate values must be positive or nonnegative safe
   for (const [subtotal, shipping, discount, amount] of [[0,1,0,1], [1,2,2,1], [1,0,1,0],
     [Number.MAX_SAFE_INTEGER, 1, 1, Number.MAX_SAFE_INTEGER], [2 ** 53, 0, 1, Number.MAX_SAFE_INTEGER]]) {
     const selectedOptions = [...summary.selectedOptions.slice(0, 3), '상품금액 ' + subtotal + '원',
-      '배송비 ' + shipping + '원', '할인 ' + discount + '원'];
+      '배송비 ' + shipping + '원', '할인 ' + discount + '원', '배송지역 제주', '배송 가능',
+      '기본배송비 ' + shipping + '원', '추가배송비 0원', '쿠폰할인 ' + discount + '원', '기타할인 0원'];
     assert.equal(matchesCheckoutDraft(draft, {...summary, amount, selectedOptions}), false);
   }
+});
+
+function expectBlocked(raw, status) {
+  assert.deepEqual(checkoutDraftReview(draft, raw), {status});
+  assert.equal(matchesCheckoutDraft(draft, raw), false);
+}
+
+test('the delivery quote uses only observed fields, with separate item, shipping and discount arithmetic', () => {
+  const selectedOptions = summary.selectedOptions.with(4, '배송비 3,000원').with(9, '추가배송비 3000원');
+  const order = {...summary, selectedOptions, amount: 342000};
+  const expected = {status:'verified', region:'제주', subtotal:359000, baseShipping:0, extraShipping:3000,
+    shipping:3000, coupon:10000, otherDiscount:10000, discount:20000, total:342000};
+  assert.deepEqual(checkoutDraftReview(draft, order), expected);
+  assert.deepEqual(checkoutDraftReview(draft, {...order, selectedOptions:selectedOptions.toReversed()}), expected);
+  assert.deepEqual(checkoutDraftReview(draft, {...order, selectedOptions:selectedOptions.with(6,'배송지역 제주 외')}),
+    {...expected, region:'제주 외'});
+  assert.ok(matchesCheckoutDraft(draft, order));
+  // A zero expressible in the source is different from a missing field.
+  assert.equal(checkoutDraftReview(draft, summary).extraShipping, 0);
+  assert.equal(checkoutDraftReview(draft, summary).shipping, 0);
+});
+
+test('old quotes cannot imply a region, delivery availability, or zero additional delivery charges', () => {
+  const lines = summary.selectedOptions;
+  expectBlocked({...summary, selectedOptions:lines.slice(0,6)}, 'delivery_unverified');
+  for (const index of [6,7,8,9])
+    expectBlocked({...summary, selectedOptions:lines.filter((_,i) => i !== index)}, 'delivery_unverified');
+  expectBlocked({...summary, selectedOptions:lines.with(7,'배송 불가')}, 'delivery_unavailable');
+  for (const [index, value] of [[6,'배송지역 제주도'], [6,'배송지역 제주 [private street]'], [6,'배송지역  제주'],
+    [6,'배송지역 제주 외 '], [7,'배송 가능 여부 미확인'], [7,'배송 가능\n'], [7,'배송 가능 '],
+    [7,'배송지역 제주 외'], [6,'배송 가능'], [9,'기본배송비 0원']])
+    expectBlocked({...summary, selectedOptions:lines.with(index,value)}, 'delivery_unverified');
+  for (const line of ['배송지역 제주 외', '배송 불가','배송 가능','추가배송비 0원','기타할인 10,000원','[private street]'])
+    assert.equal(matchesCheckoutDraft(draft, {...summary, selectedOptions:[...lines,line]}), false);
+});
+
+test('a matching grand total cannot hide a contradictory fee or discount breakdown', () => {
+  const lines = summary.selectedOptions;
+  for (const [index,value] of [[8,'기본배송비 1원'],[9,'추가배송비 3,000원'],[10,'쿠폰할인 0원'],
+    [11,'기타할인 9,999원'],[11,'쿠폰할인 10,000원'],[11,'기타할인 -10,000원'],[10,'쿠폰할인 010,000원'],
+    [10,'쿠폰할인 10.000원'],[10,'쿠폰할인 10,00원'],[11,'기타할인 10,000원 ']])
+    expectBlocked({...summary, selectedOptions:lines.with(index,value)}, 'amount_mismatch');
+  for (const index of [3,5,10,11])
+    expectBlocked({...summary, selectedOptions:lines.filter((_,i) => i !== index)}, 'amount_mismatch');
+  expectBlocked({...summary, amount:338999}, 'amount_mismatch');
+  expectBlocked({...summary, selectedOptions:lines.with(1,'색상 화이트')}, 'selection_mismatch');
+  expectBlocked({...summary, selectedOptions:lines.with(0,'모델명 [private text]')}, 'selection_mismatch');
+  for (const [index,value] of [[8,'기본배송비 9007199254740991원'],[9,'추가배송비 9007199254740992원'],
+    [10,'쿠폰할인 9007199254740991원'],[11,'기타할인 9007199254740992원']])
+    expectBlocked({...summary, selectedOptions:lines.with(index,value)}, 'amount_mismatch');
 });
 
 test('fresh refs follow product, exact color, count and review once, independent of control ordering', () => {

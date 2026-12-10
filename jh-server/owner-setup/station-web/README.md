@@ -206,14 +206,38 @@ phone channel and browser. Other checkout tasks retain their normal return
 behavior. Unknown controls, ambiguity, failed work or uncertainty stop the
 plan. Refreshing or reading a status cannot start a plan.
 
-The observed review must identify the exact merchant and product, SKU,
-color and quantity, with merchandise, shipping and discount amounts that
-reconcile to a positive KRW total. Missing evidence blocks payment handoff.
-An unchanged matching review can transition to the private user viewport.
-A changed matching review requires fresh owner confirmation. Only the user
-can submit payment. Test fixtures exercise this contract without a purchase.
-Live deployment still requires identifying and reviewing the actual merchant
-screens, allowed requests, entry URLs and summary fields on the receiver.
+The Buds review requires four headers (merchant, product, total and currency)
+and twelve separate, unambiguous lines in any order. The existing phone
+receiver can already transport those lines. The contract below is an
+offline verification target. The merchant's actual DOM and routes still
+need independent review. No real selectors, addresses or prices are inferred.
+
+| Evidence | Exact line labels or values |
+| --- | --- |
+| Item | 모델명, 색상, 수량 |
+| Delivery | 배송지역 제주 or 배송지역 제주 외, plus 배송 가능 |
+| Prices | 상품금액, 배송비, 기본배송비, 추가배송비, 할인, 쿠폰할인, 기타할인 |
+
+Require explicit nonnegative whole won on every price line, including zero.
+Base plus extra must equal shipping, coupon plus other savings must equal
+discount, and subtotal plus shipping less discount must equal the positive
+total. Do not infer a delivery region from an account or address. Do not
+map name, phone number, postcode, street or account fields as review targets.
+
+Delivery refusal, incomplete evidence including former six-line reviews,
+mismatched totals and unexpected content block handoff. The public status
+API returns a bounded reviewStatus instead of an invalid review. Its source
+receipt stays encrypted. The phone shows the reason and allows cancellation.
+For valid reviews, review_required waits for an explicit authenticated tap
+to open the private payment view, even after successful authentication.
+A poll never starts that handoff. A changed order requires a fresh review,
+including when regional fees and coupons offset each other. For a changed
+draft the phone sends confirmedRevision only after the owner checks the new
+review. The broker requires it to match the current receipt, strips it before
+worker dispatch and rejects stale or missing acknowledgement. Reloading the
+page clears the checkbox. An expired channel requires a new link to the
+existing task. Only the user can submit payment. The real merchant catalog
+remains empty.
 
 Each new user action gets one request UUID. A transport retry keeps the identical
 UUID and body; private effects are not automatically executed a second time.
@@ -225,6 +249,13 @@ than creating replacement work. This scoped pointer survives link expiry and
 server restart without rewriting the original receipt. A new phone link still
 requires current receiver/session checks and owner sign-in. Closing a Station
 task does not cancel a merchant order, reverse a payment or imply a refund.
+
+Before a private checkout input is dispatched, the queue stores only the
+session ID and an HMAC of the command identifiers. A definitive reply to
+that command on the original live channel clears the marker. Lost or
+uncertain replies leave the session read-only across restart and link
+expiry. A fresh frame may be inspected and the task may be closed, but
+neither action authorizes another input.
 
 Raw private typed values, authentication tokens and JPEG bytes do not enter MCP
 results, ordinary logs, SQLite job records or the receiver's durable outbox.

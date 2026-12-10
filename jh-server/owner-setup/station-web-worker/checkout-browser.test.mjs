@@ -278,7 +278,8 @@ test('an action reservation survives engine/process recreation and cannot be exe
 // This profile is test-only and is never included in a deployed catalog.
 const draftSku = 'SM-R640NZKAKOO', draftOrigin = 'https://www.samsung.com';
 const draftPath = '/sec/buds/galaxy-buds4/buy/', draftEntry = draftPath + '?modelCode=' + draftSku;
-const draftLines = ['모델명 ' + draftSku, '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원'];
+const draftLines = ['모델명 ' + draftSku, '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 3,000원',
+  '배송지역 제주', '배송 가능', '기본배송비 0원', '추가배송비 3,000원', '쿠폰할인 10,000원', '기타할인 10,000원', '할인 20,000원'];
 function offlineDraftProfile() {
   const p = profile(), query = {modelCode:{required:true, values:[draftSku]}};
   p.id = 'samsung-kr';
@@ -306,8 +307,10 @@ function fixture({authenticationResponse = {}, requireAuthentication = false, pa
       '<select id="color" aria-label="색상"><option value="SM-R640NZWAKOO">화이트</option><option value="' + draftSku + '">블랙</option></select>' +
       '<a id="order" href="' + origin + '/login">주문서 확인</a>');
     if (draft && path === '/review') return shell('Synthetic review',
-      '<p id="merchant">삼성닷컴</p><p id="purpose">갤럭시 버즈4 프로</p><p id="amount">339,000원</p><p id="currency">KRW</p>' +
-      draftLines.map((v,i) => '<p id="line' + i + '">' + v + '</p>').join('') +
+      '<p id="merchant">삼성닷컴</p><p id="purpose">갤럭시 버즈4 프로</p><p id="amount">342,000원</p><p id="currency">KRW</p>' +
+      // Use compact rows so the full synthetic review and its payment control
+      // fit the small headless desktop viewport without an implicit scroll.
+      draftLines.map((v,i) => '<div id="line' + i + '">' + v + '</div>').join('') +
       '<button id="pay">결제하기</button><script>pay.onclick=()=>fetch("/pay",{method:"POST",headers:{"content-type":"application/json"},' +
       'body:JSON.stringify({operation:"purchase"})})</script>');
     if (path === '/') return shell('Synthetic search', '<label>Destination <input id="query"></label><button id="search">Search</button>' +
@@ -457,13 +460,25 @@ async function offlineManualDraft(t, options = {}) {
 
 test('offline draft cannot authorize a changed order by refreshing the phone after payment handoff', live, async t => {
   const f = await offlineManualDraft(t);
-  for (const [selector,value] of [['#amount','342,000원'],['#line0','모델명 SM-R640NZWAKOO'],['#line4','배송비 3,000원']]) {
-    const locator = f.page.locator(selector), old = await locator.innerText();
-    await locator.evaluate((node,v) => {node.textContent = v;},value);
+  for (const changes of [
+    {'#amount':'343,000원'}, {'#line0':'모델명 SM-R640NZWAKOO'}, {'#line4':'배송비 4,000원'},
+    {'#line5':'배송지역 제주 외'}, {'#line6':'배송 불가'},
+    // Shipping and the coupon both rise by 2,000 won. All price equations
+    // remain balanced and the total stays 342,000 won, but the terms changed.
+    {'#line4':'배송비 5,000원','#line8':'추가배송비 5,000원','#line9':'쿠폰할인 12,000원','#line11':'할인 22,000원'}
+  ]) {
+    const old = await f.page.evaluate(changes => Object.fromEntries(Object.entries(changes).map(([selector,value]) => {
+      const node = document.querySelector(selector), previous = node.textContent;
+      node.textContent = value;
+      return [selector,previous];
+    })),changes);
+    for (const selector of Object.keys(changes)) assert.notEqual(old[selector],changes[selector]);
     const reply = await f.tap(await f.read());
     assert.equal(reply.reason,'phone_stale_frame');
     assert.equal(f.state.payments,0);
-    await locator.evaluate((node,v) => {node.textContent = v;},old);
+    await f.page.evaluate(values => {
+      for (const [selector,value] of Object.entries(values)) document.querySelector(selector).textContent = value;
+    },old);
   }
   assert.deepEqual(f.state.seen.map(row=>row.path),[draftEntry,'/review']);
 });
@@ -937,12 +952,14 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
 test('offline draft selects the SKU and reaches the same authenticated private viewport without submitting payment',
   live, t => phoneRoundTrip(t, true));
 test('offline draft accepts only one fresh phone tap on the final control, never a local click or key',
-  live, t => phoneRoundTrip(t, true, true));
+  live, t => phoneRoundTrip(t, true, {simulateFinalTap:true}));
 
 test('offline draft opt-outs continue through phone HTTP and private login to the same review without a payment',
-  live, t => phoneRoundTrip(t, true, false, true));
+  live, t => phoneRoundTrip(t, true, {optOuts:true}));
+test('offline draft blocks unavailable delivery before any handoff, private payment frame or submission',
+  live, t => phoneRoundTrip(t, true, {deliveryUnavailable:true}));
 
-async function phoneRoundTrip(t, draft, simulateFinalTap = false, optOuts = false) {
+async function phoneRoundTrip(t, draft, {simulateFinalTap = false, optOuts = false, deliveryUnavailable = false} = {}) {
   let now = Date.now(); const clock = () => now;
   const p = draft ? offlineDraftProfile() : profile();
   if (!draft) p.pages.find(page => page.id === 'results').controls[0].destination = origin + '/login';
@@ -1023,11 +1040,12 @@ async function phoneRoundTrip(t, draft, simulateFinalTap = false, optOuts = fals
     assert.equal(response.status, 200); return response.json();
   };
   const inputIds = [];
-  async function send(action, expectedStatus='queued') {
-    const view = await state(), requestId = randomUUID();
+  async function send(action, expectedStatus='queued', revision) {
+    const requestId = randomUUID();
+    revision ??= (await state()).job.result.revision;
     const response = await fetch(base + '/station/phone/action', {method: 'POST', headers: {
       origin: config.serverOrigin, cookie, 'content-type': 'application/json'},
-    body: JSON.stringify({id, csrf, requestId, revision: view.job.result.revision, action})});
+    body: JSON.stringify({id, csrf, requestId, revision, action})});
     const reply = await response.json(); assert.equal(response.status, 200); assert.equal(reply.status, expectedStatus, reply.reason);
     if (['text','click','key','scroll'].includes(action.kind)) inputIds.push(requestId);
     return reply;
@@ -1106,14 +1124,37 @@ async function phoneRoundTrip(t, draft, simulateFinalTap = false, optOuts = fals
     ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))});
   assert.equal(f.state.authenticated, 1); assert.equal(f.state.payments, 0);
   assert.equal(page.url(), origin + destination);
+  if (deliveryUnavailable) await page.locator('#line6').evaluate(node => {node.textContent = '배송 불가';});
   await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
   observed = await completeNext();
   if (draft) {
     assert.equal(observed.task.operation,'resume');
     assert.equal(observed.result.state,'ready_for_payment');
-    assert.deepEqual(observed.result.summary.selectedOptions,draftLines);
-    assert.equal(observed.result.summary.amount,339000);
-    assert.equal((await cycle()).status,'idle');
+    const expectedLines = deliveryUnavailable ? draftLines.with(6,'배송 불가') : draftLines;
+    assert.deepEqual(observed.result.summary.selectedOptions,expectedLines);
+    assert.equal(observed.result.summary.amount,342000);
+    // A poll, including a repeated read on the same channel, cannot open a
+    // payment viewport. Only the phone owner may advance a verified review.
+    for (let i=0; i<2; ++i) {
+      assert.equal((await cycle()).status,'idle');
+      const check = await state();
+      assert.equal(check.preparation,deliveryUnavailable?'delivery_unavailable':'review_required');
+      assert.equal(check.frame,undefined);
+      assert.equal(queue.claim(workerHash,worker).status,'idle');
+    }
+    if (deliveryUnavailable) {
+      for (const kind of ['handoff','frame']) await send({kind},'unavailable',observed.result.revision);
+      assert.equal((await cycle()).status,'idle');
+      assert.equal(queue.claim(workerHash,worker).status,'idle');
+      const blocked = await state();
+      assert.equal(blocked.frame,undefined);
+      assert.equal(blocked.preparation,'delivery_unavailable');
+      assert.equal(f.state.payments,0);
+      assert.deepEqual(f.state.seen.map(row=>row.path),[draftEntry,'/login','/authenticate','/review']);
+      return;
+    }
+    assert.equal((await state()).job.result.summary.amount,342000);
+    await send({kind:'handoff'});
     observed = await completeNext();
     assert.equal(observed.task.operation,'handoff');
     assert.equal(observed.task.reason,'payment');

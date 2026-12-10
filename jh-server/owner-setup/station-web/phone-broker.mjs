@@ -1,6 +1,6 @@
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {workerInfo,normalizeTask,normalizeCheckoutResult,validateSnapshotAction} from '../station-checkout/contract.mjs';
-import {matchesCheckoutDraft,nextCheckoutDraftAction,checkoutDraftOptions} from '../station-checkout/selection.mjs';
+import {checkoutDraftReview,nextCheckoutDraftAction,checkoutDraftOptions} from '../station-checkout/selection.mjs';
 import {PHONE_PATH,PHONE_WORKER_PATH,PHONE_PROTOCOL,PHONE_TTL_MS,PHONE_COMMAND_MS,PHONE_READY_MS,PHONE_MAX_BODY,
   phoneId,phoneEventId,normalizePhoneAction,normalizePhoneCommand,normalizePhoneResult} from './phone-contract.mjs';
 
@@ -93,14 +93,20 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     const record={id,binding,jobId,initialJobId:jobId,sessionId:acquired.sessionId,profileBinding:acquired.profileBinding,
       draft:acquired.draft,plan:null,
       workerHash:reg.workerHash,worker:ready.worker,expiresAt,requests:new Map(),pending:null,frame:null,
-      lastRevision:bodySnapshot(acquired.job)?.revision??0,lastSnapshot:bodySnapshot(acquired.job),uncertain:false,finished:false,returnJob:null,reason:null};
+      lastRevision:bodySnapshot(acquired.job)?.revision??0,lastSnapshot:bodySnapshot(acquired.job),
+      uncertain:!!acquired.unresolvedInput,finished:false,returnJob:null,reason:acquired.unresolvedInput?'phone_outcome_unknown':null};
     records.set(id,record);return link(record);
   }
   function link(record) {return {status:'phone_link_ready',channelId:record.id,jobId:record.jobId,
     phoneUrl:config.serverOrigin+PHONE_PATH+'?id='+record.id,expiresAt:record.expiresAt,ownerSignInRequired:true};}
   const authStep = s => s?.state==='needs_user' && ['authentication','challenge'].includes(s.handoff?.reason);
-  const reviewMatches = (record,s) => s?.merchantId===record.draft?.merchantId &&
-    s?.sessionId===record.sessionId && matchesCheckoutDraft(record.draft,s.summary);
+  function reviewState(record,s) {
+    if(s?.merchantId!==record.draft?.merchantId || s?.sessionId!==record.sessionId)return 'selection_mismatch';
+    const {status}=checkoutDraftReview(record.draft,s.summary);
+    if(status!=='verified')return status;
+    if(s.state==='user_control')return 'manual_payment';
+    return s.reason==='checkout_review_changed'?'review_changed':'review_required';
+  }
   const optionState = plan => ['owner_options','checking_options','options_confirmed','options_blocked'].includes(plan?.state);
   const optionsFor = (record,s) => s?.state==='ready' && record.draft ? checkoutDraftOptions(record.draft,s) : [];
   function confirmedOptions(record,value,s) {
@@ -121,9 +127,7 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
     else if(value.job.status==='needs_user'&&authStep(s))state='needs_user';
     else if(!s||value.job.status!=='completed'||s.state==='closed')state='stopped';
     else if(['ready_for_payment','user_control'].includes(s.state)){
-      if(!reviewMatches(record,s))state='selection_mismatch';
-      else if(s.reason==='checkout_review_changed')state='review_changed';
-      else state=s.state==='ready_for_payment'&&plan?.state==='active'?'active':'manual_payment';
+      state=reviewState(record,s);
     }else state=plan?.state;
     if(!plan && s?.state==='ready' && !optionsFor(record,s))state='options_blocked';
     return {draft:record.draft,canPrepare:((!plan&&!state)||confirmedOptions(record,value,s))&&!record.pending&&!value.manualOnly&&
@@ -210,18 +214,16 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
         value.taskOperation==='close')return stop('stopped');
     if(value.job.status==='needs_user'&&authStep(s))return; // Only the owner can release private input.
     if(value.job.status!=='completed'||s.revision<=plan.revision)return stop('stopped');
-    if(s.state==='user_control')return stop(reviewMatches(record,s)?'manual_payment':'selection_mismatch');
+    // Stop even for a fully balanced order. Only an explicit phone POST
+    // for the current revision may request the private payment viewport.
+    if(['user_control','ready_for_payment'].includes(s.state)) {
+      plan.state=reviewState(record,s);
+      return;
+    }
     if(value.manualOnly)return stop('stopped');
     const base={kind:'checkout',sessionId:record.sessionId,actionId:eventId,revision:s.revision};
     let task,step;
-    if(s.state==='ready_for_payment'){
-      if(!reviewMatches(record,s))return stop('selection_mismatch');
-      if(s.reason==='checkout_review_changed')return stop('review_changed');
-      // Handoff only locks automation and enables a private user-controlled
-      // viewport. It is never a click on the observed finalControl.
-      task={...base,operation:'handoff',reason:'payment'};
-      step='handoff';
-    }else if(s.state==='ready'){
+    if(s.state==='ready'){
       const options=optionsFor(record,s);
       if(!options || (options.length && plan.optionRevision))return stop('options_blocked');
       if(options.length) {
@@ -234,7 +236,7 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       step=kind;
       task=validateSnapshotAction({...base,operation:'action',...action},s);
     }
-    if(!task||plan.steps.includes(step)||plan.steps.length>=5)return stop('stopped');
+    if(!task||plan.steps.includes(step)||plan.steps.length>=4)return stop('stopped');
     const result=queueTask(record,task,eventId);
     if(result.status==='queued'){plan.steps.push(step);plan.revision=s.revision;}
     else plan.state='stopped';
@@ -285,10 +287,14 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
           return reply;
         }
       }
-      if(['ready_for_payment','user_control'].includes(snapshot.state)&&!reviewMatches(record,snapshot))
-        return unavailable('phone_selection_mismatch');
-      if(record.plan?.state==='active'&&['ready','ready_for_payment'].includes(snapshot.state))
-        return unavailable('phone_busy');
+      if(['ready_for_payment','user_control'].includes(snapshot.state)) {
+        const state=reviewState(record,snapshot);
+        if(!['review_required','review_changed','manual_payment'].includes(state))return unavailable('phone_selection_mismatch');
+        if(snapshot.state==='ready_for_payment' && (action.kind!=='handoff' || value.manualOnly ||
+            value.job.status!=='completed' || snapshot.revision<=(record.plan?.revision??0)))
+          return unavailable('phone_input_rejected');
+      }
+      if(record.plan?.state==='active'&&snapshot.state==='ready')return unavailable('phone_busy');
     }
     if(action.kind==='prepare'&&exact(action,['kind'])) {
       if(!preparation(record,value).canPrepare)return unavailable('phone_input_rejected');
@@ -299,7 +305,12 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       const task={...base,operation:'action',revision:snapshot.revision,ref:action.ref,action:action.action,
         ...(Object.hasOwn(action,'value')?{value:action.value}:{})};
       result=validateSnapshotAction(task,snapshot)?queueTask(record,task,eventId):unavailable('phone_input_rejected');
-    } else if(action.kind==='handoff'&&exact(action,['kind'])) {
+    } else if(action.kind==='handoff') {
+      // A refreshed outer revision alone is not an acknowledgement of new
+      // delivery terms. Bind the phone confirmation to this receipt only.
+      const changed=record.draft&&snapshot.reason==='checkout_review_changed';
+      if(changed ? (!exact(action,['kind','confirmedRevision']) || action.confirmedRevision!==snapshot.revision)
+                 : !exact(action,['kind']))return unavailable('phone_input_rejected');
       result=snapshot.state==='ready_for_payment'?queueTask(record,{...base,operation:'handoff',revision:snapshot.revision,reason:'payment'},eventId):
         unavailable('phone_not_in_user_control');
     } else if(action.kind==='resume'&&exact(action,['kind'])) {
@@ -337,6 +348,12 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       if(!pending||pending.claimed||!pending.command)continue;
       const command=structuredClone(pending.command);
       if(!normalizePhoneCommand(command,now()))continue;
+      if(pending.effect&&!queueFor().phoneEffect(record.binding,record.jobId,record.workerHash,record.worker,
+          record.id,pending.commandId,'reserve')) {
+        if(pending.kind==='text')pending.command.action.text='';
+        record.pending=null;record.uncertain=true;record.frame=null;record.reason='phone_outcome_unknown';
+        continue;
+      }
       pending.claimed=true;
       // After delivery retain only command metadata. A failed/late completion
       // becomes unknown rather than handing the same input to the PC again.
@@ -357,13 +374,19 @@ export function createStationPhone({config,queueFor,registration,clock=Date.now}
       return {status:'command_unavailable',commandId:msg.commandId};
     const active=context(record);
     if(!active){record.frame=null;record.pending=null;return {status:'command_unavailable',commandId:msg.commandId};}
+    if(pending.effect && result.status!=='outcome_unknown' && result.reason!=='phone_outcome_unknown' &&
+        !queueFor().phoneEffect(record.binding,record.jobId,record.workerHash,record.worker,
+          record.id,pending.commandId,'resolve')) {
+      record.pending=null;record.frame=null;record.uncertain=true;record.reason='phone_outcome_unknown';
+      return {status:'command_unavailable',commandId:msg.commandId};
+    }
     record.pending=null;
     if(result.status==='frame') {
       if(result.frame.capturedAt>now()+30000||result.frame.capturedAt<now()-30000){record.reason='phone_stale_frame';record.frame=null;}
       else {record.frame=result.frame;record.reason=null;}
     } else {
       record.frame=null;record.reason=result.reason??null;
-      if(result.status==='outcome_unknown')record.uncertain=true;
+      if(result.status==='outcome_unknown'||result.reason==='phone_outcome_unknown')record.uncertain=true;
       if(result.status==='released'&&pending.followup) {
         const follow=pending.followup;
         const queued=queueTask(record,follow.task,follow.eventId,{returnAfter:follow.returnAfter});
