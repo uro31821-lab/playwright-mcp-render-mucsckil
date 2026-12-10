@@ -158,6 +158,84 @@ test('late same-task checkpoints block replay before and during ACK, without fol
   }
 });
 
+test('late newer source before or during ACK invalidates review and retains the newest checkpoint on reopen', async () => {
+  const base = await resultFor({domain: 'pickle'}), changed = await resultFor({domain: 'pickle', variant: 'changed'});
+  const newer = widgetSnapshot(ingestResult(ingestResult(null, base), changed));
+  for (const pending of [false, true]) {
+    const ack = deferred(), host = fixture({context: () => ack.promise}), c = reviewed(host, base);
+    const waiting = pending ? c.confirm() : null;
+    c.recover(pending ? newer : {...newer, retiredRevisions: []});
+    ack.resolve(true);
+    if (waiting) assert.equal((await waiting).status, 'unknown');
+    assert.deepEqual(host.messages, []);
+    assert.equal(c.getState().recheckRequired, true);
+    assert.equal(c.getState().view, 'browse');
+    const saved = host.saved.at(-1), count = host.saved.length;
+    checkpointOnly(saved); assert.equal(saved.sourceRevision, newer.sourceRevision);
+    assert.equal(saved.delivery, pending ? 'unknown' : 'idle');
+    c.recover(saved); c.recover(newer); assert.equal(host.saved.length, count);
+    const reopened = ingestResult(null, base, saved);
+    assert.equal(reopened.recheckRequired, true);
+    const fresh = ingestResult(reopened, changed);
+    assert.equal(fresh.recheckRequired, false); assert.equal(fresh.view, 'browse');
+    assert.equal(fresh.delivery, saved.delivery);
+    c.accept(changed); assert.equal(c.getState().recheckRequired, false);
+    assert.equal((await c.confirm()).status, 'not_ready');
+  }
+});
+
+test('late interruption and equal-time conflict stop review, unlike older flags or a clean same-source refresh', async () => {
+  const base = await resultFor({domain: 'pickle'}), changed = await resultFor({domain: 'pickle', variant: 'changed'});
+  const current = widgetSnapshot(ingestResult(null, base)), conflict = widgetSnapshot(ingestResult(null, changed));
+  for (const saved of [{...current, recheckRequired: true}, {...conflict, lastReadAt: current.lastReadAt}]) {
+    const host = fixture(), c = reviewed(host, base);
+    c.recover(saved); c.recover(current);
+    assert.equal(c.getState().recheckRequired, true); assert.equal(c.getState().view, 'browse');
+    assert.equal((await c.confirm()).status, 'not_ready'); assert.deepEqual(host.contexts, []);
+    c.accept(refreshed(base)); assert.equal(c.getState().recheckRequired, false);
+  }
+  const host = fixture(), c = reviewed(host, refreshed(base));
+  c.recover({...current, recheckRequired: true});
+  c.recover(widgetSnapshot(ingestResult(null, refreshed(base, 2000))));
+  assert.equal(c.getState().view, 'review'); assert.equal((await c.confirm()).status, 'accepted');
+  assert.equal(host.messages.length, 1);
+});
+
+test('newer checkpoints cannot restore a cancelled draft or release earlier delivery locks', async () => {
+  const base = await resultFor({domain: 'station'}), b = await resultFor({domain: 'station', variant: 'changed'}),
+    latest = await resultFor({domain: 'station', variant: 'unknown'});
+  const newer = reviewed(fixture(), b), saved = widgetSnapshot(newer.getState());
+  const newest = widgetSnapshot(ingestResult(null, latest));
+  for (const delivery of ['idle', 'accepted', 'unknown']) {
+    const host = fixture({message: async () => ({status: delivery})}), c = reviewed(host, base);
+    if (delivery === 'idle') c.cancel(); else await c.confirm();
+    c.recover(saved); c.recover(newest); c.recover(saved); c.accept(b);
+    const checkpoint = widgetSnapshot(c.getState());
+    assert.equal(checkpoint.sourceRevision, newest.sourceRevision);
+    assert(checkpoint.retiredRevisions.includes(saved.sourceRevision));
+    assert.equal(checkpoint.delivery, delivery);
+    if (delivery === 'idle') assert.equal(checkpoint.selectedActionId, null);
+    c.accept(latest); assert.equal(c.getState().recheckRequired, false);
+    assert.equal(c.getState().view, 'browse'); assert.equal(c.getState().delivery, delivery);
+    if (delivery === 'idle') assert.equal(c.getState().selectedActionId, null);
+    assert.equal(host.messages.length, delivery === 'idle' ? 0 : 1);
+  }
+});
+
+test('late revision history stops a discarded source resurfacing under a newer clock', async () => {
+  const base = await resultFor({domain: 'station'}), changed = await resultFor({domain: 'station', variant: 'changed'});
+  const saved = widgetSnapshot(ingestResult(ingestResult(null, base), changed));
+  const host = fixture(), c = reviewed(host, refreshed(changed));
+  c.recover(saved); const count = host.saved.length;
+  c.recover(saved); assert.equal(host.saved.length, count);
+  assert.equal(c.getState().view, 'review');
+  assert.deepEqual(widgetSnapshot(c.getState()).retiredRevisions, saved.retiredRevisions);
+  c.accept(refreshed(base, 8000));
+  assert.equal(c.getState().recheckRequired, true);
+  assert.equal(c.getState().model.sourceRevision, saved.sourceRevision);
+  assert.equal((await c.confirm()).status, 'not_ready'); assert.deepEqual(host.messages, []);
+});
+
 test('a stale first render preserves the newer checkpoint until that exact revision returns', async () => {
   const first = await resultFor({domain: 'station'}), current = await resultFor({domain: 'station', variant: 'changed'});
   const saved = widgetSnapshot(ingestResult(ingestResult(null, first), current));
