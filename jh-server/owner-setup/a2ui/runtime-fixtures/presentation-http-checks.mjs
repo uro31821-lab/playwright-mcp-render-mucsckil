@@ -10,7 +10,7 @@ export function checkPilotPresentation(tool, resourceUri) {
     assert.equal(tool._meta['openai/outputTemplate'], resourceUri);
     assert.equal(tool._meta.ui.resourceUri, resourceUri);
   } else {
-    assert.equal(mode, 'chat');
+    assert.ok(['chat','text'].includes(mode));
     assert.equal(tool._meta.ui, undefined, 'Native card must not be advertised in chat-first mode');
     assert.equal(tool._meta['openai/outputTemplate'], undefined);
     assert.match(tool.description, /ChatGPT 대화창/);
@@ -24,7 +24,8 @@ export function checkPilotChatResult(result,name) {
   assert.equal(result.structuredContent.status,'ready');
   const text=result.content.filter(p=>p.type==='text').map(p=>p.text).join('\n');
   const mode=a2uiPresentation();
-  if(mode==='chat') {
+  checkPilotSurface(result.structuredContent);
+  if(mode!=='widget') {
     assert.ok(text.includes(CHAT_NUMBER_HINT));
     assert.equal(text.split(CHAT_NUMBER_HINT).length-1,1);
     const p=result.structuredContent,scope=menuScope(name,p.model,p.contextBinding);
@@ -73,4 +74,10 @@ export async function checkNumberedRecovery({owner,name,displayName,model,reques
   assert.equal(wrongRevision.isError,true);
   assert.equal(wrongRevision.structuredContent.status,code+'_MENU_SCOPE_MISMATCH');
   return numbered;
+}
+
+/** 원 모델 계약은 유지하고 문자 모드에서만 중복 화면 구성을 제외한다. */
+export function checkPilotSurface(payload) {
+  if(a2uiPresentation()==='text')assert.equal(payload.a2ui,undefined);
+  else assert.equal(payload.a2ui.length,1);
 }
