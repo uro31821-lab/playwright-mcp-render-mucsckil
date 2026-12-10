@@ -191,3 +191,59 @@ test('최종 검증 오류의 비공개 내용은 문자 진단에 노출하지 
   assert.deepEqual(denied.structuredContent, failure('owner_authorization_required'));
   assert.doesNotMatch(denied.content[0].text, /확인 단계:|오류 분류:/);
 });
+
+test('완료 업무의 빈 다음 단계는 유지하고 문자 변형은 거부한다', async t => {
+  const {call} = await fixture(t);
+  const request = opsFixture();
+  const row = request.view.tasks.find(task => task.status === 'completed');
+  assert.equal(row.nextStep, null);
+  assert.equal(row.card.nextStep, null);
+  request.selectedTaskId = row.id;
+  const good = await call(request);
+  assert.equal(good.structuredContent.status, 'ready');
+  assert.equal(good.structuredContent.model.tasks.find(task => task.id === row.id).card.nextStep, null);
+  for (const side of ['source', 'card']) {
+    const altered = structuredClone(request);
+    const target = altered.view.tasks.find(task => task.id === row.id);
+    if (side === 'source') target.nextStep = 'null';
+    else target.card.nextStep = 'null';
+    const before = structuredClone(altered);
+    const result = await call(altered);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.structuredContent, failure('A2UI_OPS_CARD_MISMATCH'));
+    assert.match(result.content[0].text, /불일치 항목: 다음 단계/);
+    const expected = side === 'source'
+      ? '원자료 형식: 널을 뜻하는 문자 / 카드 형식: 값 없음'
+      : '원자료 형식: 값 없음 / 카드 형식: 널을 뜻하는 문자';
+    assert.ok(result.content[0].text.includes(expected));
+    assert.deepEqual(altered, before);
+  }
+});
+
+test('업무카드 불일치 항목만 분류하고 실제 문자열은 공개하지 않는다', async t => {
+  const {call} = await fixture(t);
+  for (const [field, label] of [
+    ['title', '제목'], ['currentStep', '현재 단계'], ['statusLabel', '업무 상태'], ['owner', '담당 비서']
+  ]) {
+    const request = opsFixture();
+    request.view.tasks[0].card[field] = 'synthetic-private-card-value';
+    const result = await call(request);
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.structuredContent, failure('A2UI_OPS_CARD_MISMATCH'));
+    assert.ok(result.content[0].text.includes('불일치 항목: ' + label));
+    assert.doesNotMatch(result.content[0].text, /synthetic-private-card-value/);
+  }
+});
+
+test('출력 단계에서 만들어진 임의의 카드 오류 상세는 노출하지 않는다', () => {
+  const handler = createOpsToolHandler({session: syntheticSession, validateReady() {
+    throw Object.assign(new Error('synthetic-private-error'), {
+      code: 'A2UI_OPS_CARD_MISMATCH',
+      cardMismatch: {field: 'nextStep', cardKind: 'null_text', sourceKind: 'absent'}
+    });
+  }});
+  const result = handler({request: opsFixture()}, {_meta: syntheticMetadata});
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /확인 단계: 최종 응답 검증/);
+  assert.doesNotMatch(result.content[0].text, /불일치 항목:|원자료 형식:|synthetic-private-error/);
+});
