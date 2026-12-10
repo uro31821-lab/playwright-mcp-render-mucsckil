@@ -18,7 +18,8 @@ const controls=[{ref,action:'select',field:'option',label:'색상',options:[{val
 const payment={summary:{merchant:'합성 상점',purpose:'합성 상품',amount:10000,currency:'KRW',selectedOptions:['파랑']},
   finalControl:{label:'결제하기',observed:true,automatable:false}};
 
-async function fixture(t,{initial='ready'}={}) {
+async function fixture(t,{initial='ready',initialData={},merchantId='synthetic-merchant',
+  url='https://www.example.com/selected',displayUrl=url}={}) {
   const dir=mkdtempSync(join(tmpdir(),'jh-phone-broker-')),key=randomBytes(32),token=randomBytes(32).toString('base64url');
   const workerHash=digest(token),worker={workerId:randomUUID(),hostname:'SYNTHETIC-PHONE-PC',adapter:checkout.ADAPTER};
   const config={stateDir:dir,accountDigest:'c'.repeat(64),serverOrigin:'https://phone.invalid'};
@@ -34,13 +35,13 @@ async function fixture(t,{initial='ready'}={}) {
   };
   const poll=(headers={})=>post({operation:'poll',protocol:1,worker},headers);
   const openTask={kind:'checkout',operation:'open',sessionId:randomUUID(),actionId:randomUUID(),
-    merchantId:'synthetic-merchant',url:'https://www.example.com/selected',profileBinding};
+    merchantId,url,profileBinding};
   queue.heartbeat(workerHash,worker);
   const first=queue.enqueue(owner,randomUUID(),openTask,workerHash,worker.hostname);
-  function completeJob(claim,state='ready',extra={}) {
+  function completeJob(claim,state='ready',extra={},expectedStatus=checkout.receiptOutcomeForState(state)) {
     at++;
-    const result={sessionId:claim.task.sessionId,actionId:claim.task.actionId,merchantId:'synthetic-merchant',
-      revision:(claim.task.revision??0)+1,url:openTask.url,title:'합성 작업',controls:state==='ready'?controls:[],state,
+    const result={sessionId:claim.task.sessionId,actionId:claim.task.actionId,merchantId,
+      revision:(claim.task.revision??0)+1,url:displayUrl,title:'합성 작업',controls:state==='ready'?controls:[],state,
       ...(state==='needs_user'?{reason:'checkout_authentication_required',handoff:{surface:'hospital_pc_window',reason:'authentication'}}:{}),
       ...(state==='ready_for_payment'?{...payment,reason:'checkout_payment_ready'}:{}),
       ...(state==='user_control'?{...payment,reason:'checkout_user_control',handoff:{surface:'hospital_pc_window',reason:'payment'}}:{}),
@@ -49,10 +50,10 @@ async function fixture(t,{initial='ready'}={}) {
     const outcome=checkout.receiptOutcomeForState(state);
     const ack=queue.complete({operation:'complete',jobId:claim.jobId,lease:claim.lease,taskDigest:claim.taskDigest,outcome,result,
       ...(result.reason?{reason:result.reason}:{})},workerHash,worker);
-    assert.equal(ack.status,outcome,JSON.stringify(ack));return result;
+    assert.equal(ack.status,expectedStatus,JSON.stringify(ack));return result;
   }
-  completeJob(queue.claim(workerHash,worker),initial);
   t.after(async()=>{broker.close();queue.close();key.fill(0);await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true,force:true});});
+  completeJob(queue.claim(workerHash,worker),initial,initialData);
   return {broker,dir,post,poll,worker,workerHash,openTask,first,config,get queue(){return queue;},get at(){return at;},
     advance(ms){at+=ms;},rotate(){registration={workerHash:digest(randomBytes(32)),...worker};},
     restartQueue(){queue.close();queue=openStationQueue(config,key,{queueKind:'checkout',protocol:checkout,clock:()=>at});},
@@ -226,6 +227,185 @@ test('changed worker, forged frame and cross-channel completion cannot acquire i
   assert.equal((await f.completeCommand({...command,channelId:'e'.repeat(64)},{status:'frame',frame:f.frame()})).status,'command_unavailable');
   f.rotate();assert.equal(f.broker.describe(link.channelId),null);
   assert.equal((await f.completeCommand(command,{status:'frame',frame:f.frame()})).http,401);
+});
+
+// Synthetic worker receipts only. The displayed URL omits the query, as on
+// the PC. The actual model must come from the original encrypted open task.
+const modelCode='SM-R640NZKAKOO',displayUrl='https://www.samsung.com/sec/buds/galaxy-buds4/buy/';
+const color={ref,action:'select',field:'option',label:'색상',options:[
+  {value:'SM-R640NZWAKOO',label:'화이트'},{value:modelCode,label:'블랙'}]};
+const review={ref:'r_'+'c'.repeat(32),action:'click',label:'주문서 확인'};
+const buds={merchantId:'samsung-kr',url:displayUrl+'?modelCode='+modelCode,displayUrl,initialData:{controls:[color]}};
+const summary={merchant:'삼성닷컴',purpose:'갤럭시 버즈4 프로',currency:'KRW',amount:339000,
+  selectedOptions:['모델명 SM-R640NZKAKOO','색상 블랙','수량 1개','상품금액 359,000원','배송비 0원','할인 20,000원']};
+
+function claimStep(f,expected) {
+  const claim=f.queue.claim(f.workerHash,f.worker);
+  assert.equal(claim.status,'claimed');
+  assert.deepEqual(claim.task,{kind:'checkout',sessionId:f.openTask.sessionId,actionId:claim.task.actionId,...expected});
+  return claim;
+}
+const selectBlack={operation:'action',revision:1,ref,action:'select',value:modelCode};
+const handoff=revision=>({operation:'handoff',reason:'payment',revision});
+const expectIdle=f=>assert.equal(f.queue.claim(f.workerHash,f.worker).status,'idle');
+
+test('owner prepares one exact draft through private authentication, review and a manual-only payment handoff',async t=>{
+  const f=await fixture(t,buds),link=await f.link(),view=()=>f.broker.view(link.channelId);
+  assert.deepEqual(view().draft,{merchantId:buds.merchantId,url:buds.url,product:'갤럭시 버즈4 프로',
+    modelCode,color:'블랙',quantity:1,currency:'KRW',state:'draft'});
+  assert.equal(view().canPrepare,true);
+  await f.poll();
+  expectIdle(f);
+  const requestId=randomUUID(),start=()=>f.act(link,{kind:'prepare'},1,requestId);
+  const first=await start();
+  assert.equal(first.status,'queued');
+  assert.deepEqual(await start(),first);
+  assert.notEqual((await f.act(link,{kind:'prepare'},1)).status,'queued');
+  const choice=claimStep(f,selectBlack);
+  assert.equal(choice.jobId,first.jobId);
+  // The PC may increment once on dispatch and again on observation.
+  f.completeJob(choice,'needs_user',{revision:3});
+  assert.equal(view().status,'needs_user');
+  assert.equal(view().preparation,'needs_user');
+  assert.equal((await f.poll()).status,'idle');
+  expectIdle(f);
+  assert.equal((await f.act(link,{kind:'resume'})).status,'queued');
+  const release=(await f.poll()).command;
+  assert.equal(release.channelId,link.channelId);
+  assert.equal(release.mode,'authentication');
+  assert.equal(release.action.kind,'release');
+  assert.equal((await f.completeCommand(release,{status:'released'})).status,'accepted');
+  const resume=claimStep(f,{operation:'resume',revision:3});
+  f.completeJob(resume,'ready',{controls:[{...color,ref:'r_'+'b'.repeat(32)},review]});
+  assert.equal(view().status,'ready');
+  assert.equal(f.broker.create(owner,f.first.jobId).channelId,link.channelId);
+  assert.equal((await f.poll({authorization:'Bearer '+'z'.repeat(43)})).http,401);
+  expectIdle(f);
+  await f.poll();
+  await f.poll();
+  const order=claimStep(f,{operation:'action',action:'click',ref:review.ref,revision:4});
+  f.completeJob(order,'ready_for_payment',{summary,revision:6});
+  assert.deepEqual(view().job.result.summary,summary);
+  expectIdle(f);
+  await f.poll();
+  const paymentStep=claimStep(f,handoff(6));
+  f.completeJob(paymentStep,'user_control',{summary});
+  assert.equal(view().status,'user_control');
+  assert.equal(view().preparation,'manual_payment');
+  assert.equal(view().job.result.finalControl.automatable,false);
+  assert.equal(f.queue.status(owner,f.first.jobId).phoneContinuationJobId,paymentStep.jobId);
+  for(const kind of ['resume','prepare','handoff'])assert.notEqual((await f.act(link,{kind})).status,'queued');
+  assert.equal(f.queue.phoneRelease(owner,paymentStep.jobId,f.workerHash,f.worker,link.channelId),false);
+  assert.equal((await f.poll()).status,'idle');
+  expectIdle(f);
+});
+
+test('an unclaimed order step expires with the phone even when the normal queue timeout is later',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  f.advance(PHONE_TTL_MS-200);
+  f.queue.heartbeat(f.workerHash,f.worker);
+  await f.poll();
+  const step=await f.act(link,{kind:'prepare'});
+  assert.equal(step.status,'queued');
+  f.advance(201);
+  expectIdle(f);
+  assert.equal(f.queue.status(owner,step.jobId).status,'expired');
+  assert.equal(f.broker.view(link.channelId).status,'expired');
+});
+
+test('a different internally consistent total cannot replace the review during a payment handoff',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  await f.act(link,{kind:'prepare'});
+  f.completeJob(claimStep(f,selectBlack),'ready_for_payment',{summary});
+  await f.poll();
+  const transfer=claimStep(f,handoff(2));
+  const altered={...summary,amount:340000,selectedOptions:[...summary.selectedOptions.slice(0,-1),'할인 19,000원']};
+  f.completeJob(transfer,'user_control',{summary:altered},'evidence_unverified');
+  assert.equal(f.broker.view(link.channelId).status,'working');
+  expectIdle(f);
+  f.completeJob(transfer,'user_control',{summary});
+  assert.equal(f.broker.view(link.channelId).status,'user_control');
+});
+
+test('a draft cannot reach payment via a direct queue handoff before an owner phone exists',async t=>{
+  const f=await fixture(t,{...buds,initial:'ready_for_payment',initialData:{summary}});
+  const task={kind:'checkout',sessionId:f.openTask.sessionId,actionId:randomUUID(),...handoff(1)};
+  assert.notEqual(f.queue.enqueue(owner,randomUUID(),task,f.workerHash,f.worker.hostname).status,'queued');
+  expectIdle(f);
+  const link=await f.link();
+  assert.equal((await f.act(link,{kind:'handoff'})).status,'queued');
+  claimStep(f,handoff(1));
+});
+
+test('draft preparation stops on a different SKU and blocks explicit payment handoff too',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  const wrong={...summary,selectedOptions:['모델명 SM-R640NZWAKOO','색상 화이트',...summary.selectedOptions.slice(2)]};
+  f.completeJob(claimStep(f,selectBlack),'ready_for_payment',{summary:wrong});
+  await f.poll();
+  assert.equal(f.broker.view(link.channelId).preparation,'selection_mismatch');
+  assert.notEqual((await f.act(link,{kind:'handoff'})).status,'queued');
+  await f.poll();
+  expectIdle(f);
+});
+
+test('an unrecognized next control never becomes an automated click or a repeated color selection',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  f.completeJob(claimStep(f,selectBlack),'ready',{controls:[{...color,ref:'r_'+'b'.repeat(32)},{...review,label:'기타'}]});
+  await f.poll();
+  assert.equal(f.broker.view(link.channelId).preparation,'no_safe_step');
+  await f.poll();
+  expectIdle(f);
+});
+
+test('a changed but matching review pauses until the owner explicitly hands off the new revision',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  f.completeJob(claimStep(f,selectBlack),'ready_for_payment',{summary});
+  await f.poll();
+  const updated={...summary,amount:349000,selectedOptions:[...summary.selectedOptions.slice(0,5),'할인 10,000원']};
+  f.completeJob(claimStep(f,handoff(2)),'ready_for_payment',{summary:updated,reason:'checkout_review_changed'});
+  await f.poll();
+  assert.equal(f.broker.view(link.channelId).preparation,'review_changed');
+  assert.deepEqual(f.broker.view(link.channelId).job.result.summary,updated);
+  assert.notEqual((await f.act(link,{kind:'handoff'},2)).status,'queued');
+  await f.poll();
+  expectIdle(f);
+  assert.equal((await f.act(link,{kind:'handoff'},3)).status,'queued');
+  f.completeJob(claimStep(f,handoff(3)),'user_control',{summary:updated});
+  assert.equal(f.broker.view(link.channelId).status,'user_control');
+  await f.poll();
+  expectIdle(f);
+});
+
+test('a matching draft review with a stale revision is unverified and cannot trigger handoff',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  const claim=claimStep(f,selectBlack);
+  f.completeJob(claim,'ready_for_payment',{summary,revision:claim.task.revision},'evidence_unverified');
+  assert.equal(f.queue.status(owner,claim.jobId).status,'claimed');
+  assert.notEqual((await f.act(link,{kind:'handoff'},1)).status,'queued');
+  await f.poll();
+  expectIdle(f);
+  // An invalid receipt must not consume the lease or store its stale review.
+  f.completeJob(claim,'ready_for_payment',{summary,revision:3});
+  await f.poll();
+  claimStep(f,handoff(3));
+});
+
+test('a worker failure cannot reuse an earlier ready snapshot to continue draft preparation',async t=>{
+  const f=await fixture(t,buds),link=await f.link();
+  assert.notEqual((await f.act(link,{kind:'prepare'},2)).status,'queued');
+  expectIdle(f);
+  assert.equal((await f.act(link,{kind:'prepare'})).status,'queued');
+  const {jobId,lease,taskDigest}=claimStep(f,selectBlack);
+  assert.equal(f.queue.complete({jobId,lease,taskDigest,outcome:'failed',reason:'execution_failed'},f.workerHash,f.worker).status,'failed');
+  await f.poll();
+  assert.equal(f.broker.view(link.channelId).job.status,'failed');
+  assert.notEqual((await f.act(link,{kind:'prepare'},1)).status,'queued');
+  await f.poll();
+  expectIdle(f);
 });
 
 test('private contract has no URL, script, selector, OS shortcut or oversized text operation',()=>{

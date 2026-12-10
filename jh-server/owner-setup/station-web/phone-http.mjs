@@ -3,6 +3,7 @@ import {assertConfig} from '../deployment/owner-config.mjs';
 import {GoogleOwnerVerifier} from '../owner-enrollment/owner-enrollment.mjs';
 import {parseOwnerJson} from '../owner-enrollment/owner-enrollment-http.mjs';
 import {normalizeCheckoutResult, normalizeCheckoutTask} from '../station-checkout/contract.mjs';
+import {checkoutDraftForUrl, matchesCheckoutDraft} from '../station-checkout/selection.mjs';
 import {PHONE_PATH, PHONE_TTL_MS, phoneId, phoneEventId, phoneReasons,
   normalizePhoneAction, normalizePhoneFrame} from './phone-contract.mjs';
 import {PUBLIC_PHONE_PATH} from './public-phone-contract.mjs';
@@ -22,6 +23,7 @@ const escape = value => String(value).replace(/[&<>"']/gu, c => ({'&':'&amp;','<
 const reasons = new Set(phoneReasons);
 const viewStates = new Set(['ready','working','needs_user','user_control','returned','closed','outcome_unknown','expired','worker_unavailable','unavailable']);
 const jobStates = new Set(['queued','claimed','completed','needs_user','outcome_unknown','failed','expired','closed','result_expired']);
+const preparationStates = new Set(['active','needs_user','selection_mismatch','review_changed','no_safe_step','stopped','manual_payment']);
 const actStates = new Set(['queued','accepted','request_conflict','invalid_request','busy','unavailable']);
 const unavailable = () => ({status:'unavailable', reason:'phone_unavailable'});
 const revision = value => Number.isSafeInteger(value) && value >= 1;
@@ -47,6 +49,16 @@ function publicView(raw, id, expiresAt) {
   if (!plain(raw) || !viewStates.has(raw.status) || (raw.channelId != null && raw.channelId !== id)) return unavailable();
   const value = {status:raw.status, channelId:id, expiresAt};
   if (reasons.has(raw.reason)) value.reason = raw.reason;
+  if (raw.canPrepare != null && typeof raw.canPrepare !== 'boolean') return unavailable();
+  if (raw.draft != null) {
+    const choice = checkoutDraftForUrl(raw.draft.url);
+    if (!choice || !exact(raw.draft,Object.keys(choice)) || Object.keys(choice).some(key => choice[key] !== raw.draft[key]) ||
+        (raw.preparation != null && !preparationStates.has(raw.preparation))) return unavailable();
+    const {product,color,modelCode,quantity} = choice;
+    value.draft = {product,color,modelCode,quantity};
+    value.preparation = raw.preparation ?? null;
+    value.canPrepare = raw.canPrepare === true;
+  } else if (raw.canPrepare || raw.preparation != null) return unavailable();
   if (raw.job != null) {
     if (!plain(raw.job) || !phoneEventId(raw.job.jobId) || !jobStates.has(raw.job.status)) return unavailable();
     value.job = {jobId:raw.job.jobId, status:raw.job.status};
@@ -61,7 +73,14 @@ function publicView(raw, id, expiresAt) {
       return unavailable();
     value.pending = {status:raw.pending.status, commandId:raw.pending.commandId};
   }
-  if (raw.frame != null && !['returned','closed'].includes(raw.status) && manualMode(value.job?.result)) {
+  const snapshot = value.job?.result;
+  if (value.canPrepare && (value.status !== 'ready' || value.pending || value.job?.status !== 'completed' ||
+      snapshot?.state !== 'ready' || snapshot.merchantId !== raw.draft.merchantId || value.preparation)) return unavailable();
+  const payment = value.draft && ['ready_for_payment','user_control'].includes(snapshot?.state);
+  const matches = payment && snapshot.merchantId === raw.draft.merchantId && matchesCheckoutDraft(raw.draft,snapshot.summary);
+  if (payment && !matches) value.preparation = 'selection_mismatch';
+  if (raw.frame != null && !['returned','closed'].includes(raw.status) && manualMode(value.job?.result) &&
+      (!payment || (matches && (value.preparation === 'manual_payment' || value.status === 'outcome_unknown')))) {
     const frame = normalizePhoneFrame(raw.frame);
     if (!frame) return unavailable();
     value.frame = frame;
@@ -81,7 +100,7 @@ function actionInput(raw) {
   if (!exact(raw, ['id','csrf','requestId','revision','action']) || !phoneId(raw.id) || !phoneId(raw.csrf) ||
       !phoneEventId(raw.requestId) || !revision(raw.revision) || !plain(raw.action)) return null;
   const action = raw.action;
-  if (['handoff','resume','cancel'].includes(action.kind))
+  if (['prepare','handoff','resume','cancel'].includes(action.kind))
     return exact(action, ['kind']) ? {requestId:raw.requestId, revision:raw.revision, action:{kind:action.kind}} : null;
   if (action.kind === 'control' && exact(action, ['kind','ref','action'], ['value'])) {
     const task = normalizeCheckoutTask({kind:'checkout', operation:'action', sessionId:ZERO_UUID,
@@ -129,7 +148,13 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 input,select{width:100%;font:inherit;padding:13px;border:1px solid #aabcc8;border-radius:9px;min-height:48px}
 label{display:block;font-weight:650;margin:12px 0 8px}.row{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.row>*{flex:1}
 .control{border:1px solid #dce5ec;padding:14px;border-radius:12px;margin:12px 0}.control button{width:100%;margin-top:10px}
-dl{display:grid;grid-template-columns:80px 1fr;gap:12px}dt{color:#536977}dd{margin:0;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:80px minmax(0,1fr);gap:12px}dt{color:#536977}dd{margin:0;overflow-wrap:anywhere}
+#summary{line-height:1.55}#summary ul{list-style:none;margin:0;padding:0}#summary li+li{margin-top:4px}
+.total{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:14px 0;border-top:1px solid #cad9e2}
+.total strong{font-size:22px;color:#144b6a;font-variant-numeric:tabular-nums}
+.changed{background:#fff4d9;color:#654000;border-radius:12px;padding:12px}
+.ack{display:flex;align-items:center;gap:10px;min-height:48px}.ack input{width:22px;min-height:22px;flex:none}
+#handoff,#frame,#prepare{width:100%}#notice:empty{display:none}#task-title,#draft{overflow-wrap:anywhere}
 .screen{display:block;width:100%;height:auto;outline:1px solid #9eb3c2;border-radius:8px;touch-action:pan-y pinch-zoom}
 .keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}.keypad button{padding:12px 4px}
 .foot{font-size:13px;color:#526775}#notice{min-height:1.6em}#summary{overflow-wrap:anywhere}[hidden]{display:none!important}
@@ -149,6 +174,9 @@ function phoneApp(id, csrf) {
   const notice = byId('notice'), status = byId('status'), controls = byId('controls'), summary = byId('summary');
   const screen = byId('screen'), privatePanel = byId('private-panel'), textBox = byId('private-text');
   let state = null, busy = false, reading = false, timer = null, dead = false, pointer = null, renderKey = '';
+  let session = null, revision = 0, epoch = 0, expiryTimer, frameTimer, review = null, sentReview = 0, sentPrepare = 0;
+  const usedFrames = new Set();
+  let boundDraft = null, previewedRevision = 0;
   const messages = {
     ready:'작업 내용을 확인하고 원하는 항목을 선택해 주세요.', working:'JH Station이 작업을 진행하고 있습니다.', needs_user:'주인님 확인이 필요한 단계입니다.',
     user_control:'주인님이 직접 진행하는 단계입니다.', closed:'작업 창이 닫혔습니다.',
@@ -158,19 +186,39 @@ function phoneApp(id, csrf) {
     worker_unavailable:'Station 연결을 확인할 수 없습니다. 잠시 후 상태를 다시 확인해 주세요.',
     unavailable:'현재 작업 상태를 확인할 수 없습니다. 잠시 후 다시 확인해 주세요.'
   };
+  const preparationHelp = {
+    active:'선택하신 상품의 주문서를 준비하고 있습니다. 잠시 기다려 주세요.',
+    needs_user:'휴대폰에서 로그인이나 본인인증을 마친 뒤 “인증 후 계속”을 누르세요.',
+    selection_mismatch:'선택한 상품과 주문 내역이 일치하는지 확인할 수 없어 결제 화면을 열지 않았습니다.',
+    review_changed:'주문 내역이 변경되었습니다. 다시 확인한 뒤 결제 화면을 열어 주세요.',
+    no_safe_step:'다음 선택을 확인할 수 없어 자동 진행을 멈췄습니다. 아래 항목을 직접 확인해 주세요.',
+    stopped:'주문서 준비가 중단되었습니다. 현재 상태를 확인해 주세요.',
+    manual_payment:'자동 진행이 멈췄습니다. 휴대폰에서 주문 내역과 금액을 확인하고 직접 결제하세요.'
+  };
   const mode = snapshot => snapshot?.state === 'user_control' && snapshot.handoff?.reason === 'payment' ? 'payment' :
     snapshot?.state === 'needs_user' && ['authentication','challenge'].includes(snapshot.handoff?.reason) ? snapshot.handoff.reason : null;
   const snapshot = () => state?.job?.result;
+  const fresh = frame => frame && !usedFrames.has(frame.frameId) &&
+    frame.capturedAt <= Date.now() && Date.now() < frame.capturedAt+10000;
   const canAct = kind => {
     const result = snapshot();
-    if (dead || busy || !result?.revision || ['returned','closed','expired','unavailable','worker_unavailable'].includes(state?.status)) return false;
+    if (dead || busy || !result?.revision || !(Date.now() < state.expiresAt) ||
+        ['returned','closed','expired','unavailable','worker_unavailable'].includes(state.status)) return false;
     if (kind === 'cancel') return result.state !== 'closed';
-    if (state?.status === 'outcome_unknown') return kind === 'frame' && !!mode(result);
     if (state?.status === 'working' || state?.pending || ['queued','claimed'].includes(state?.job?.status)) return false;
+    if (state.status === 'outcome_unknown') return kind === 'frame' && !!mode(result);
+    if (!['completed','needs_user'].includes(state.job.status)) return false;
+    if (state.draft && result.state === 'ready' && state.preparation === 'active') return false;
+    if (kind === 'prepare') return state.canPrepare === true && sentPrepare !== result.revision;
+    if (state.draft && mode(result) === 'payment' && state.preparation !== 'manual_payment') return false;
     if (kind === 'resume') return result.state === 'ready' || ['authentication','challenge'].includes(mode(result));
-    if (kind === 'handoff') return result.state === 'ready_for_payment';
+    if (kind === 'handoff') return result.state === 'ready_for_payment' && state.status === 'ready' &&
+      state.job.status === 'completed' && review?.revision === result.revision && sentReview !== result.revision &&
+      (!state.draft || ['manual_payment','review_changed'].includes(state.preparation)) &&
+      (!review.changed || review.confirmed);
     if (kind === 'control') return result.state === 'ready';
-    return !!mode(result);
+    return !!mode(result) && (kind === 'frame' || (fresh(state.frame) && screen.dataset.frame === state.frame.frameId &&
+      screen.complete && screen.naturalWidth > 0 && !screen.hidden));
   };
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
@@ -187,36 +235,118 @@ function phoneApp(id, csrf) {
     byId('refresh-state').disabled = reading || dead;
   }
   function clearFrame() {
+    clearTimeout(frameTimer);
     screen.removeAttribute('src'); screen.hidden = true;
     delete screen.dataset.frame;
     textBox.value = ''; privatePanel.hidden = true; pointer = null;
   }
   function expire() {
-    dead = true; clearTimeout(timer); state = null; clearFrame(); controls.replaceChildren(); summary.replaceChildren();
+    dead = true; clearTimeout(timer); clearTimeout(expiryTimer); state = null; review = null; clearFrame();
+    renderKey = ''; boundDraft = null; usedFrames.clear();
+    controls.replaceChildren(); summary.replaceChildren(); byId('draft').replaceChildren();
+    for (const name of ['prepare','handoff','resume','cancel']) byId(name).hidden = true;
     byId('task-title').textContent = '현재 작업'; byId('manual').hidden = true;
     status.textContent = '작업 확인 시간이 지났습니다.';
     notice.textContent = '이 작업 링크를 다시 열어 소유자를 확인해 주세요.';
     byId('reopen').hidden = false; lockButtons();
   }
+  const won = amount => amount.toLocaleString('ko-KR') + '원';
+  function renderOrder(detail, manual) {
+    // The signed-in phone only receives the normalized observation. Never
+    // infer free shipping, a quantity, a discount or a successful charge.
+    if (!manual && review.changed) {
+      const change = node('div',undefined,'changed');
+      change.setAttribute('role','alert');
+      change.append(node('strong','주문 내용이 바뀌었습니다.'));
+      if (review.previous != null && review.previous !== detail.amount)
+        change.append(node('div',won(review.previous) + '에서 ' + won(detail.amount) + '으로 변경'));
+      change.append(node('div','변경된 상품과 금액을 다시 확인해 주세요.'));
+      summary.append(change);
+    }
+    summary.append(node('h2',manual ? '직접 조작 전 주문 내역' : '결제 전 주문 확인'));
+    const list = node('dl'), options = node('ul');
+    for (const option of detail.selectedOptions) options.append(node('li',option));
+    list.append(node('dt','판매처'),node('dd',detail.merchant),node('dt','상품'),node('dd',detail.purpose));
+    const choices = node('dd');
+    choices.append(options.childElementCount ? options : node('span','미확인'));
+    list.append(node('dt','선택 내역'),choices);
+    const total = node('div',undefined,'total');
+    total.append(node('span',manual ? '조작 전 총액' : '주문서 총액'),node('strong',won(detail.amount)+' ('+detail.currency+')'));
+    summary.append(list,total);
+    const missing = [['수량',/^수량\s+[1-9]\d*개?$/u],['배송비',/^배송비\s+[\d,]+원$/u],['할인',/^할인\s+-?[\d,]+원$/u]]
+      .filter(([,pattern]) => detail.selectedOptions.filter(option => pattern.test(option)).length !== 1)
+      .map(([label]) => label);
+    if (missing.length) summary.append(node('p','미확인 항목은 ' + missing.join(' · ') + '입니다. 판매처에서 확인해 주세요.','muted'));
+    if (manual) {
+      summary.append(node('p','직접 조작 후 바뀐 금액은 위 내역에 반영되지 않습니다. 아래 판매처 화면에서 최종 금액을 확인하세요.','foot'));
+    } else {
+      summary.append(node('p','화면을 열어도 결제되지 않습니다. 마지막 결제 버튼은 휴대폰에서 직접 누르세요.','muted'));
+      if (review.changed) {
+        const label = node('label',undefined,'ack'), check = node('input'), shown = review;
+        check.type = 'checkbox'; check.id = 'confirm-review'; check.checked = shown.confirmed;
+        check.addEventListener('change',event => {
+          if (!event.isTrusted || shown !== review || !check.isConnected) return;
+          shown.confirmed = check.checked; lockButtons();
+        });
+        label.append(check,node('span','변경된 주문 내역을 확인했습니다')); summary.append(label);
+      }
+    }
+  }
   function render(data) {
+    if (dead) return;
+    if (data.status === 'expired' || (data.expiresAt && Date.now() >= data.expiresAt)) {expire(); return;}
+    if (data.expiresAt) {
+      clearTimeout(expiryTimer);
+      expiryTimer = setTimeout(expire,Math.max(0,data.expiresAt-Date.now()));
+    }
+    const incoming = data.job?.result;
+    if (incoming) {
+      session ??= incoming.sessionId;
+      if (session !== incoming.sessionId || incoming.revision < revision) {expire(); return;}
+      if (data.draft) boundDraft ??= JSON.stringify(data.draft);
+      if (boundDraft && boundDraft !== JSON.stringify(data.draft)) {expire(); return;}
+      revision = incoming.revision;
+    }
     state = data;
-    if (data.expiresAt && Date.now() >= data.expiresAt) {expire(); return;}
     status.textContent = messages[data.status] || messages.unavailable;
     const result = snapshot(), currentMode = mode(result);
-    const key = JSON.stringify([result?.state,result?.revision,result?.controls,result?.summary,currentMode,data.status]);
+    const ready = data.status === 'ready' && data.job?.status === 'completed' && !data.pending && result?.state === 'ready_for_payment' &&
+      (!data.draft || ['manual_payment','review_changed'].includes(data.preparation));
+    const manual = data.status === 'user_control' && data.job?.status === 'completed' && currentMode === 'payment' &&
+      (!data.draft || data.preparation === 'manual_payment');
+    const ended = ['returned','closed'].includes(data.status);
+    const preparing = data.preparation === 'active' && result?.state === 'ready';
+    if (data.draft && !ended && ['ready','working','needs_user','user_control'].includes(data.status))
+      status.textContent = preparationHelp[data.preparation] || (data.canPrepare ?
+        '선택하신 상품입니다. 주문서를 준비한 뒤 휴대폰에서 금액을 확인해 주세요.' : status.textContent);
+    if (ready || manual) {
+      const contents = JSON.stringify([result.merchantId,result.summary,result.finalControl]);
+      // New terms must arrive in a new revision, before manual control.
+      if (review && review.contents !== contents && (manual || review.revision === result.revision)) {expire(); return;}
+      // A phone-started preparation can reach manual control between polls.
+      // Pin its first verified review even when no handoff button was shown.
+      if (!review || (ready && review.revision !== result.revision)) {
+        review = {revision:result.revision,contents,amount:result.summary.amount,previous:review?.amount,
+          changed:result.reason === 'checkout_review_changed' || data.preparation === 'review_changed' ||
+            !!(review && review.contents !== contents),confirmed:false};
+      }
+      if (ready && !review.changed) status.textContent = '아직 결제 전입니다. 상품과 주문서 총액을 확인해 주세요.';
+    } else if (review) review.confirmed = false;
+    const key = JSON.stringify([result?.state,result?.revision,result?.controls,result?.summary,result?.reason,currentMode,
+      data.status,ready,manual,data.draft,data.preparation,data.canPrepare]);
     if (key !== renderKey) {
       renderKey = key; controls.replaceChildren(); summary.replaceChildren();
       byId('task-title').textContent = result?.title || '현재 작업';
-      if (result?.summary) {
-        const detail = result.summary;
-        const list = node('dl');
-        for (const [label,value] of [['판매처',detail.merchant],['내용',detail.purpose],
-          ['현재 총액',detail.amount.toLocaleString('ko-KR') + '원'],['선택',detail.selectedOptions.join(' · ')]]) {
-          list.append(node('dt',label),node('dd',value));
-        }
-        summary.append(list, node('p','표시된 총액은 현재 주문 화면의 관찰 결과입니다. 결제 완료를 뜻하지 않습니다.','foot'));
+      const draft = byId('draft');
+      draft.replaceChildren();
+      if (data.draft && !ended && !ready && !manual && !['outcome_unknown','worker_unavailable','unavailable'].includes(data.status)) {
+        const item = data.draft;
+        draft.append(node('h2','선택한 상품'),node('strong',item.product),
+          node('p',item.color + ' · ' + item.modelCode + ' · ' + item.quantity + '개'),
+          node('p','판매처 주문서에서 금액을 확인하기 전입니다.','foot'));
       }
-      if (result?.state === 'ready' && !['returned','closed'].includes(data.status)) {
+      if (ready || manual) renderOrder(result.summary,manual);
+      if (result?.state === 'ready' && !ended && !preparing) {
         for (const control of result.controls) {
           const box = node('div',undefined,'control');
           let input;
@@ -252,41 +382,64 @@ function phoneApp(id, csrf) {
         }
       }
     }
-    const ended = ['returned','closed'].includes(data.status);
-    byId('handoff').hidden = ended || result?.state !== 'ready_for_payment';
-    byId('resume').hidden = ended || !(result?.state === 'ready' || ['authentication','challenge'].includes(currentMode));
+    byId('prepare').hidden = data.canPrepare !== true;
+    byId('handoff').hidden = !ready;
+    byId('resume').hidden = ended || preparing || !(result?.state === 'ready' || ['authentication','challenge'].includes(currentMode));
     byId('resume').textContent = result?.state === 'ready' ? '선택을 마치고 대화에서 계속' : '인증 후 계속';
     byId('cancel').hidden = ended || !result || result.state === 'closed';
     byId('manual-heading').textContent = currentMode === 'payment' ? '판매처 결제 화면 직접 조작' : '로그인·본인인증 직접 조작';
     byId('manual-help').textContent = currentMode === 'payment'
       ? '아래 실제 화면에서 금액과 결제수단을 확인하고 직접 조작하세요. JH의 자동 실행은 멈춘 상태입니다. 화면 변화만으로 결제 완료를 추정하지 않습니다.'
       : '아래 실제 화면을 눌러 로그인이나 본인인증을 직접 진행하세요. 필요한 입력은 이 화면에서만 전송합니다. 인증이 끝나면 “인증 후 계속”을 누르세요.';
-    byId('manual').hidden = ended || !currentMode;
-    if (!ended && currentMode && data.frame) {
+    byId('manual').hidden = ended || !currentMode || (currentMode === 'payment' && data.draft &&
+      data.preparation !== 'manual_payment' && (data.status !== 'outcome_unknown' || data.preparation === 'selection_mismatch'));
+    const visible = !data.pending && (manual || (data.status === 'needs_user' && currentMode !== 'payment') ||
+      data.status === 'outcome_unknown');
+    if (visible && currentMode && fresh(data.frame)) {
       privatePanel.hidden = false; screen.hidden = false;
       if (screen.dataset.frame !== data.frame.frameId) {
+        clearTimeout(frameTimer); textBox.value = ''; pointer = null;
         screen.dataset.frame = data.frame.frameId;
         screen.src = 'data:image/jpeg;base64,' + data.frame.data;
         screen.width = data.frame.width; screen.height = data.frame.height;
+        frameTimer = setTimeout(() => {
+          clearFrame(); lockButtons();
+          notice.textContent = '화면 확인 시간이 지났습니다. 새로 보기를 눌러 주세요.';
+        },Math.max(0,data.frame.capturedAt+10000-Date.now()));
       }
-    } else clearFrame();
-    if (data.status === 'closed') clearFrame();
+    } else {
+      clearFrame();
+      if (visible && currentMode && data.frame) notice.textContent = '새로 보기를 눌러 최신 화면을 확인해 주세요.';
+    }
     lockButtons();
   }
   async function poll() {
-    if (dead || reading) return;
+    if (dead || reading || busy) return;
+    const requested = epoch;
     reading = true; lockButtons();
     try {
       const response = await request('/station/phone/state?id=' + id, {credentials:'same-origin',cache:'no-store',redirect:'error'});
       if (response.status === 401 || response.status === 403 || response.status === 410) {expire(); return;}
       const data = await response.json();
-      if (!response.ok) {notice.textContent = '현재 상태를 다시 확인해 주세요.'; return;}
+      if (dead || requested !== epoch) return;
+      if (!response.ok) throw Error('state');
       render(data);
+      // Fetch one view on entering a new private step from the visible,
+      // signed-in phone only. Never synthesize a touch or retry an effect.
+      if (!dead && data.draft && document.visibilityState === 'visible' &&
+          ((data.status === 'needs_user' && data.preparation === 'needs_user') ||
+           (data.status === 'user_control' && data.preparation === 'manual_payment')) &&
+          mode(snapshot()) && revision > previewedRevision) {
+        previewedRevision = revision;
+        if (!data.frame && !data.pending && !data.reason && canAct('frame')) await send({kind:'frame'});
+      }
     } catch {
+      if (dead || requested !== epoch) return;
+      render({status:'unavailable'});
       notice.textContent = '연결을 확인할 수 없습니다. 입력을 반복하지 말고 상태를 다시 확인해 주세요.';
     } finally {
       reading = false; lockButtons(); clearTimeout(timer);
-      if (!dead) timer = setTimeout(poll,1500);
+      if (!dead) timer = setTimeout(poll,requested !== epoch ? 0 : 1500);
     }
   }
   async function request(url, options) {
@@ -300,14 +453,18 @@ function phoneApp(id, csrf) {
     if (['click','text','key','scroll'].includes(action.kind)) {
       if (!mode(result) || !state?.frame) return;
       action.frameId = state.frame.frameId;
+      usedFrames.add(action.frameId);
     }
-    busy = true; notice.textContent = '요청을 전달하고 있습니다.'; lockButtons();
+    if (action.kind === 'handoff') sentReview = result.revision;
+    if (action.kind === 'prepare') sentPrepare = result.revision;
+    epoch++; busy = true; notice.textContent = '요청을 전달하고 있습니다.'; lockButtons();
     // One event keeps one UUID and identical bytes on its bounded transport
     // retry. Typed contents are cleared from the input before this request.
     let encoded = JSON.stringify({id,csrf,requestId:crypto.randomUUID(),revision:result.revision,action});
     let response;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (dead || Date.now() >= state.expiresAt) {expire(); return;}
         try {
           response = await request('/station/phone/action', {method:'POST',credentials:'same-origin',cache:'no-store',
             redirect:'error',headers:{'content-type':'application/json'},body:encoded});
@@ -316,12 +473,13 @@ function phoneApp(id, csrf) {
       }
       if ([401,403,410].includes(response.status)) {expire(); return;}
       const value = await response.json();
+      if (dead) return;
       notice.textContent = response.ok && ['queued','accepted'].includes(value.status)
         ? '요청을 전달했습니다. 현재 화면과 결과를 확인하고 있습니다.'
         : value.status === 'busy' ? '앞선 요청을 확인하고 있습니다. 상태가 바뀐 뒤 진행해 주세요.'
         : '요청 상태를 다시 확인해 주세요. 같은 결제를 새로 실행하지 마세요.';
     } catch {
-      notice.textContent = '전달 결과를 확인하지 못했습니다. 같은 입력을 반복하지 말고 현재 상태를 확인해 주세요.';
+      if (!dead) notice.textContent = '전달 결과를 확인하지 못했습니다. 같은 입력을 반복하지 말고 현재 상태를 확인해 주세요.';
     } finally {
       encoded = ''; if (Object.hasOwn(action,'text')) action.text = ''; if (Object.hasOwn(action,'value')) action.value = '';
       busy = false; await poll(); lockButtons();
@@ -330,7 +488,7 @@ function phoneApp(id, csrf) {
   const direct = (name, action) => byId(name).addEventListener('click', event => {
     if (event.isTrusted) void send(typeof action === 'function' ? action() : {...action});
   });
-  direct('frame',{kind:'frame'}); direct('handoff',{kind:'handoff'});
+  direct('frame',{kind:'frame'}); direct('handoff',{kind:'handoff'}); direct('prepare',{kind:'prepare'});
   direct('resume',{kind:'resume'}); direct('cancel',{kind:'cancel'});
   direct('scroll-up',{kind:'scroll',deltaY:-480}); direct('scroll-down',{kind:'scroll',deltaY:480});
   byId('send-text').addEventListener('click', event => {
@@ -341,6 +499,7 @@ function phoneApp(id, csrf) {
   for (const button of document.querySelectorAll('[data-key]')) {
     button.addEventListener('click', event => {if (event.isTrusted) void send({kind:'key',key:button.dataset.key});});
   }
+  screen.addEventListener('load',lockButtons);
   screen.addEventListener('pointerdown', event => {
     if (!event.isPrimary) {pointer = null; return;}
     if (event.isTrusted && event.isPrimary && canAct('click')) pointer = {x:event.clientX,y:event.clientY,id:event.pointerId,frame:state?.frame?.frameId};
@@ -358,13 +517,14 @@ function phoneApp(id, csrf) {
     void send({kind:'click',x,y});
   });
   byId('refresh-state').addEventListener('click', () => {void poll();});
-  window.addEventListener('pagehide', () => {dead = true; clearTimeout(timer); textBox.value = ''; clearFrame();});
+  window.addEventListener('pagehide',expire);
   window.addEventListener('pageshow', event => {if (event.persisted) location.reload();});
   void poll();
 }
 
 function appPage(id, csrf, nonce) {
   const body = '<section id="phone-app"><h1 id="task-title">현재 작업</h1><p id="status" class="notice" role="status">작업 상태를 확인하고 있습니다.</p>' +
+    '<div id="draft"></div><button id="prepare" data-action="prepare" hidden>선택한 상품 주문서 준비</button>' +
     '<div id="summary"></div><div id="controls"></div><p id="notice" role="status" aria-live="polite"></p>' +
     '<button id="handoff" data-action="handoff" hidden>휴대폰에서 결제 화면 직접 열기</button>' +
     '<section id="manual" hidden><h2 id="manual-heading"></h2><p id="manual-help" class="muted"></p>' +

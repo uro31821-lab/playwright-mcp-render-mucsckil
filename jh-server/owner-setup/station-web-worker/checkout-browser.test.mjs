@@ -273,10 +273,42 @@ test('an action reservation survives engine/process recreation and cannot be exe
   await assert.rejects(restarted.execute(same), {message: 'checkout_action_already_used'});
 });
 
-function fixture({authenticationResponse = {}, requireAuthentication = false, paymentAuthentication = false} = {}) {
+// Synthetic in-memory responses only. The product URL exercises the server's
+// exact choice binding. All authentication and review routes are fictitious.
+// This profile is test-only and is never included in a deployed catalog.
+const draftSku = 'SM-R640NZKAKOO', draftOrigin = 'https://www.samsung.com';
+const draftPath = '/sec/buds/galaxy-buds4/buy/', draftEntry = draftPath + '?modelCode=' + draftSku;
+const draftLines = ['모델명 ' + draftSku, '색상 블랙', '수량 1개', '상품금액 359,000원', '배송비 0원', '할인 20,000원'];
+function offlineDraftProfile() {
+  const p = profile(), query = {modelCode:{required:true, values:[draftSku]}};
+  p.id = 'samsung-kr';
+  p.startUrl = draftOrigin + draftEntry;
+  p.pages = p.pages.filter(page => ['login','review'].includes(page.id));
+  p.pages.unshift({id:'draft', origin:draftOrigin, path:draftPath, query, phase:'prepare',
+    identity:{target:target('h1'), text:'Offline synthetic product'}, controls:[
+      control('color','select','색상',{field:'option', values:['SM-R640NZWAKOO',draftSku]}),
+      control('order','navigate','주문서 확인',{destination:origin + '/login'})]});
+  const review = p.pages.find(page => page.id === 'review');
+  review.summary.selectedOptions = draftLines.map((_,i) => target('#line' + i));
+  review.finalControl.label = '결제하기';
+  p.network = p.network.filter(rule => ['authentication','login','review','payment'].includes(rule.id));
+  p.network.push(rule('draft',draftPath,'read',{origin:draftOrigin,query}));
+  assert.ok(validateCheckoutProfile(p));
+  return p;
+}
+
+function fixture({authenticationResponse = {}, requireAuthentication = false, paymentAuthentication = false, draft = false} = {}) {
   const state = {seen: [], prepared: [], payments: 0, authenticated: 0};
   const shell = (title, body) => '<!doctype html><meta charset="utf-8"><title>' + title + '</title><h1>' + title + '</h1>' + body;
   const html = path => {
+    if (draft && path === draftEntry) return shell('Offline synthetic product',
+      '<select id="color" aria-label="색상"><option value="SM-R640NZWAKOO">화이트</option><option value="' + draftSku + '">블랙</option></select>' +
+      '<a id="order" href="' + origin + '/login">주문서 확인</a>');
+    if (draft && path === '/review') return shell('Synthetic review',
+      '<p id="merchant">삼성닷컴</p><p id="purpose">갤럭시 버즈4 프로</p><p id="amount">339,000원</p><p id="currency">KRW</p>' +
+      draftLines.map((v,i) => '<p id="line' + i + '">' + v + '</p>').join('') +
+      '<button id="pay">결제하기</button><script>pay.onclick=()=>fetch("/pay",{method:"POST",headers:{"content-type":"application/json"},' +
+      'body:JSON.stringify({operation:"purchase"})})</script>');
     if (path === '/') return shell('Synthetic search', '<label>Destination <input id="query"></label><button id="search">Search</button>' +
       '<script>search.onclick=()=>location.href="/results?q="+encodeURIComponent(query.value)</script>');
     if (path.startsWith('/results?')) return shell('Synthetic results', '<a id="choose" href="' + (requireAuthentication ? '/login' : '/checkout') + '">Select room</a>');
@@ -304,7 +336,8 @@ function fixture({authenticationResponse = {}, requireAuthentication = false, pa
       if (req.destroyed) return;
       const body = Buffer.concat(chunks).toString('utf8');
       state.seen.push({hostname: options.hostname, path: options.path, method: options.method, body, headers: options.headers, lookup: options.lookup});
-      assert.equal(options.hostname, 'merchant.example'); assert.equal(options.rejectUnauthorized, true);
+      assert.equal(options.hostname, draft && options.path===draftEntry ? 'www.samsung.com' : 'merchant.example');
+      assert.equal(options.rejectUnauthorized, true);
       let responseBody, status = 200, headers = {'content-type': 'text/html; charset=utf-8'};
       if (options.path === '/prepare' && options.method === 'POST') {state.prepared.push(JSON.parse(body)); responseBody = '{}'; headers['content-type'] = 'application/json';}
       else if (options.path === '/pay' && options.method === 'POST') {
@@ -339,6 +372,10 @@ async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}, engin
     launched.push({path, options});
     const actual = {...options, headless: true}; // CI has no interactive desktop; production default is checked below.
     if (process.env.CHROME_BIN) {actual.executablePath = process.env.CHROME_BIN; delete actual.channel;}
+    if (fixtureOptions.draft) {
+      assert.ok(options.args.includes('--host-resolver-rules=MAP * ~NOTFOUND'));
+      actual.args = [...options.args,'--proxy-server=http://127.0.0.1:1','--disable-component-update'];
+    }
     const context = await realChromium.launchPersistentContext(path, actual); contexts.push(context); return context;
   }};
   const engine = createCheckoutBrowser({chromium, userDataRoot: directory(t), profiles, request: f.request,
@@ -795,10 +832,18 @@ test('closing an actual phone session aborts an in-flight input without claiming
   assert.equal(f.state.payments, 0); assert.equal(f.state.authenticated, 0);
 });
 
-test('actual phone HTTP, worker relay and Chromium keep selection, owner login, private authentication and resume in one checkout session', live, async t => {
+test('actual phone HTTP, worker relay and Chromium keep selection, owner login, private authentication and resume in one checkout session',
+  live, t => phoneRoundTrip(t, false));
+test('offline draft selects the SKU and reaches the same authenticated private viewport without submitting payment',
+  live, t => phoneRoundTrip(t, true));
+
+async function phoneRoundTrip(t, draft) {
   let now = Date.now(); const clock = () => now;
-  const p = profile(); p.pages.find(page => page.id === 'results').controls[0].destination = origin + '/login';
-  const f = await liveBrowser(t, [p], {requireAuthentication: true}, {clock}), sessionId = randomUUID();
+  const p = draft ? offlineDraftProfile() : profile();
+  if (!draft) p.pages.find(page => page.id === 'results').controls[0].destination = origin + '/login';
+  const destination = draft ? '/review' : '/checkout';
+  const f = await liveBrowser(t, [p], {requireAuthentication:true, draft, authenticationResponse:{location:destination}}, {clock});
+  const sessionId = randomUUID();
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'jh-phone-round-trip-')));
   const clientId = 'synthetic-station-phone.apps.googleusercontent.com';
   const config = validateOwnerConfiguration({version: 1, serverOrigin: EXPECTED_ORIGIN, catalogDigest: EXPECTED_CATALOG,
@@ -833,7 +878,7 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
     const receipt = {operation: 'complete', jobId: claim.jobId, lease: claim.lease, taskDigest: claim.taskDigest, outcome,
       result: {...observed, execution: {...worker, startedAt, finishedAt: clock()}}, ...(observed.reason ? {reason: observed.reason} : {})};
     assert.equal(queue.complete(receipt, workerHash, worker).status, outcome);
-    receipts.push(receipt); return {jobId: claim.jobId, result: observed};
+    receipts.push(receipt); return {jobId: claim.jobId, result: observed, task:claim.task};
   }
   async function model(input) {
     queue.heartbeat(workerHash, worker);
@@ -841,8 +886,10 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
     return completeNext();
   }
   let observed = await model(task(sessionId, 'open', {merchantId: p.id, url: p.startUrl, profileBinding: checkoutProfileBinding(p)}));
-  observed = await model(action(observed.result, 'Destination', 'Jeju'));
-  observed = await model(action(observed.result, 'Search'));
+  if (!draft) {
+    observed = await model(action(observed.result, 'Destination', 'Jeju'));
+    observed = await model(action(observed.result, 'Search'));
+  }
   const post = phoneTransport({stationOrigin: config.serverOrigin}, token, (url, options) => {
     assert.equal(url, config.serverOrigin + '/station/phone/worker');
     return fetch(base + '/station/phone/worker', options);
@@ -877,8 +924,20 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
     if (['text','click','key','scroll'].includes(action.kind)) inputIds.push(requestId);
     return reply;
   }
-  const selection = (await state()).job.result.controls.find(control => control.label === 'Select room');
-  await send({kind: 'control', ref: selection.ref, action: selection.action});
+  if (draft) {
+    const initial = await state();
+    assert.equal(initial.draft.modelCode,draftSku);
+    assert.equal(initial.canPrepare,true);
+    await send({kind:'prepare'});
+    observed = await completeNext();
+    assert.equal(observed.task.action,'select');
+    assert.equal(observed.task.value,draftSku);
+    assert.equal(await f.contexts[0].pages()[0].locator('#color').inputValue(),draftSku);
+    assert.equal((await cycle()).status,'idle');
+  } else {
+    const selection = (await state()).job.result.controls.find(control => control.label === 'Select room');
+    await send({kind: 'control', ref: selection.ref, action: selection.action});
+  }
   observed = await completeNext();
   assert.equal(observed.result.state, 'needs_user'); assert.equal(observed.result.handoff.reason, 'authentication');
   const authenticationRevision = observed.result.revision;
@@ -889,24 +948,26 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
   let frame = await privateAction({kind: 'frame'});
   assert.equal((await f.engine.execute(task(sessionId, 'resume', {revision: authenticationRevision}))).reason, 'checkout_user_control',
     'an already queued model command cannot resume while the phone owns the tab');
-  // Lose the completion of a successful release. Only release confirmation is
-  // idempotent: the old frame remains closed and no input is replayed. The user
-  // can then ask to continue again, even if authentication is not finished yet.
-  await send({kind: 'resume'});
-  let lostCommand, released;
-  const lost = await runPhoneOne({worker, clock, human: (command, options) => f.engine.human(command, options),
-    post: async (payload, options) => {
-      if (payload.operation === 'complete') {released = payload.result; throw Error('synthetic_lost_release_completion');}
-      const response = await post(payload, options); lostCommand = response.command; return response;
-    }});
-  assert.equal(lost.status, 'outcome_unknown'); assert.deepEqual(released, {status: 'released'});
-  assert.equal((await f.engine.human({...lostCommand, commandId: randomUUID(), action: {kind: 'frame'}})).reason, 'phone_expired');
-  now += PHONE_COMMAND_MS + 1;
-  assert.equal((await state()).reason, 'phone_command_expired');
-  await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
-  observed = await completeNext(); assert.equal(observed.result.state, 'needs_user');
-  assert.ok(observed.result.revision > authenticationRevision);
-  frame = await privateAction({kind: 'frame'});
+  if (!draft) {
+    // Lose the completion of a successful release. Only release confirmation is
+    // idempotent: the old frame remains closed and no input is replayed. The user
+    // can then ask to continue again, even if authentication is not finished yet.
+    await send({kind: 'resume'});
+    let lostCommand, released;
+    const lost = await runPhoneOne({worker, clock, human: (command, options) => f.engine.human(command, options),
+      post: async (payload, options) => {
+        if (payload.operation === 'complete') {released = payload.result; throw Error('synthetic_lost_release_completion');}
+        const response = await post(payload, options); lostCommand = response.command; return response;
+      }});
+    assert.equal(lost.status, 'outcome_unknown'); assert.deepEqual(released, {status: 'released'});
+    assert.equal((await f.engine.human({...lostCommand, commandId: randomUUID(), action: {kind: 'frame'}})).reason, 'phone_expired');
+    now += PHONE_COMMAND_MS + 1;
+    assert.equal((await state()).reason, 'phone_command_expired');
+    await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
+    observed = await completeNext(); assert.equal(observed.result.state, 'needs_user');
+    assert.ok(observed.result.revision > authenticationRevision);
+    frame = await privateAction({kind: 'frame'});
+  }
   const page = f.contexts[0].pages()[0];
   for (const [label, value] of [['Username','synthetic-phone-user'], ['Password','SYNTHETIC_PHONE_PASSWORD'], ['OTP','753159']]) {
     frame = await privateAction({kind: 'click', frameId: frame.frameId, ...await phonePoint(page.getByLabel(label, {exact: true}))});
@@ -915,15 +976,36 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
   frame = await privateAction({kind: 'click', frameId: frame.frameId,
     ...await phonePoint(page.getByRole('button', {name: 'Sign in', exact: true}))});
   assert.equal(f.state.authenticated, 1); assert.equal(f.state.payments, 0);
-  assert.equal(page.url(), origin + '/checkout');
+  assert.equal(page.url(), origin + destination);
   await send({kind: 'resume'}); assert.equal((await cycle()).status, 'accepted');
   observed = await completeNext();
+  if (draft) {
+    assert.equal(observed.task.operation,'resume');
+    assert.equal(observed.result.state,'ready_for_payment');
+    assert.deepEqual(observed.result.summary.selectedOptions,draftLines);
+    assert.equal(observed.result.summary.amount,339000);
+    assert.equal((await cycle()).status,'idle');
+    observed = await completeNext();
+    assert.equal(observed.task.operation,'handoff');
+    assert.equal(observed.task.reason,'payment');
+    const manual = await state();
+    assert.equal(manual.status,'user_control');
+    assert.equal(manual.preparation,'manual_payment');
+    assert.equal(manual.job.result.finalControl.automatable,false);
+    const viewport = await privateAction({kind:'frame'});
+    assert.equal(viewport.mimeType,'image/jpeg');
+    assert.ok(viewport.data.length>100);
+    assert.equal(queue.claim(workerHash,worker).status,'idle');
+    assert.deepEqual(f.state.seen.map(row => row.path),[draftEntry,'/login','/authenticate','/review']);
+  }
   const returned = await state();
-  assert.equal(returned.status, 'returned'); assert.equal(returned.job.result.state, 'ready');
+  if (!draft) {
+    assert.equal(returned.status, 'returned'); assert.equal(returned.job.result.state, 'ready');
+  }
   assert.equal(returned.job.result.sessionId, sessionId); assert.equal(returned.job.jobId, observed.jobId);
-  assert.equal(returned.job.result.url, origin + '/checkout');
+  assert.equal(returned.job.result.url, origin + destination);
   assert.equal(f.contexts.length, 1); assert.equal(f.launched.length, 1);
-  assert.ok(f.state.seen.some(row => row.path === '/checkout' && row.headers.cookie?.includes('synthetic_auth=yes')),
+  assert.ok(f.state.seen.some(row => row.path === destination && row.headers.cookie?.includes('synthetic_auth=yes')),
     'phone authentication retained the same merchant cookie and browser session');
   const ordinary = JSON.stringify(receipts);
   for (const secret of ['SYNTHETIC_PHONE_PASSWORD','753159','synthetic-phone-user','"frameId"','"image/jpeg"'])
@@ -931,7 +1013,7 @@ test('actual phone HTTP, worker relay and Chromium keep selection, owner login, 
   for (const commandId of inputIds) assert.deepEqual(JSON.parse(readFileSync(join(dirname(f.launched[0].path),
     'action-reservations', commandId + '.json'))), {version: 1, commandId});
   assert.equal(f.state.payments, 0, 'neither the phone login nor workflow return submits a payment');
-});
+}
 
 test('actual browser keeps manual login/OTP in the same persistent session, then resumes safe prep', live, async t => {
   const auth = profile(); auth.id = 'synthetic-auth'; auth.entryUrls = [origin + '/login'];

@@ -3,6 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {openSync, closeSync, constants, lstatSync, realpathSync} from 'node:fs';
 import {isAbsolute, join} from 'node:path';
 import * as publicWebContract from './contract.mjs';
+import {checkoutDraftForUrl, matchesCheckoutDraft} from '../station-checkout/selection.mjs';
 import {normalizeReceiverHealth, receiverDispatchReady, receiverStatus} from './health.mjs';
 
 export const READY_MS = 60000;
@@ -189,12 +190,23 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       worker: {...observed.info}, lastSeenAt: observed.at,
       ...(observed.health ? {health: {...observed.health}, heartbeatAgeMs: Math.max(0, at - observed.at)} : {})};
   }
+  // The original encrypted open is the source of the choice. Never rebuild a
+  // draft from the latest page URL (which omits the SKU) or a phone payload.
+  function checkoutOpening(sessionId,scope) {
+    const row = db.prepare(`SELECT j.id,j.payload,j.task_digest FROM station_checkout_actions a
+      JOIN station_web_jobs j ON a.job_id=j.id WHERE a.session=? AND j.scope=?
+      ORDER BY j.created,j.rowid LIMIT 1`).get(sessionId,scope);
+    if (!row?.payload) return null;
+    const first = open(row.id+'/task',row.payload);
+    return first.operation==='open' && first.sessionId===sessionId && taskDigest(first)===row.task_digest ? first : null;
+  }
   function enqueue(binding, requestId, rawTask, workerHash, expectedHost, admission, phoneChannel = null) {
     const task = normalizeTask(rawTask);
     if (!bindingValid(binding) || !requestPattern.test(requestId) || !task || !hashPattern.test(workerHash) || !hostValid(expectedHost)) return {status: 'invalid_web_request'};
     const digest = taskDigest(task), scope = mac(['scope', binding]), dedupe = mac(['request', binding, requestId]);
     return transaction(() => {
       const at = now(); expire(at);
+      let queuedUntil = at + QUEUE_MS;
       const prior = db.prepare('SELECT * FROM station_web_jobs WHERE dedupe=?').get(dedupe);
       if (prior) return prior.task_digest === digest ? snapshot(prior) : {status: 'request_conflict'};
       const tombstone = db.prepare('SELECT * FROM station_web_tombstones WHERE dedupe=?').get(dedupe);
@@ -234,6 +246,9 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
         if (phoneChannel != null && (!phone || phone.scope !== scope ||
             phone.channel !== mac(['phone-channel', phoneChannel]) || phone.expires <= at))
           return {status: 'phone_control_unavailable'};
+        // An unclaimed phone step cannot outlive the owner's channel. An
+        // explicit close is still allowed to clean up a browser after expiry.
+        if (phoneChannel!=null && task.operation!=='close') queuedUntil=Math.min(queuedUntil,phone.expires);
         // Reserve manual control before dispatching a payment handoff. A lost
         // lease or receipt cannot reopen automation on a page the user may now
         // be operating. This latch is not evidence that the browser handoff ran.
@@ -242,6 +257,24 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
           SELECT 1 AS pending FROM station_checkout_actions AS a JOIN station_web_jobs AS j ON a.job_id=j.id
           WHERE a.session=? AND j.state IN ('queued','claimed') LIMIT 1`).get(task.sessionId))
           return {status: 'checkout_action_in_progress'};
+        if (task.operation === 'handoff' && task.reason === 'payment') {
+          const first = checkoutOpening(task.sessionId,scope);
+          if (!first) return {status:'checkout_session_unavailable'};
+          const draft = checkoutDraftForUrl(first.url);
+          if (draft) {
+            // Enforce the same gate for every caller, including an MCP request
+            // before a phone has attached or after its owner has returned.
+            const latest = db.prepare(`SELECT j.* FROM station_checkout_actions a
+              JOIN station_web_jobs j ON a.job_id=j.id WHERE a.session=? AND j.scope=?
+              ORDER BY j.created DESC,j.rowid DESC LIMIT 1`).get(task.sessionId,scope);
+            const review = latest?.state==='completed' && snapshot(latest,true).result;
+            if (!phoneChannel || !protocol.normalizeProfileBinding?.(first.profileBinding) ||
+                first.merchantId!==draft.merchantId || review?.merchantId!==draft.merchantId ||
+                review.sessionId!==task.sessionId || review.state!=='ready_for_payment' ||
+                review.revision!==task.revision || !matchesCheckoutDraft(draft,review.summary))
+              return {status:'checkout_selection_mismatch'};
+          }
+        }
       }
       // Trusted bridge preflight runs only for a new request, after replay and
       // session checks and before reserving a session or a browser action.
@@ -270,7 +303,7 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       }
       db.prepare(`INSERT INTO station_web_jobs(id,dedupe,scope,worker,machine,expected_host,state,task_digest,created,expires,payload,worker_info)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, dedupe, scope, mac(['credential', workerHash]), mac(['machine', info]),
-        mac(['host', expectedHost]), 'queued', digest, at, at + QUEUE_MS, seal(id + '/task', task), seal(id + '/worker', info));
+        mac(['host', expectedHost]), 'queued', digest, at, queuedUntil, seal(id + '/task', task), seal(id + '/worker', info));
       if (queueKind === 'checkout') {
         db.prepare('INSERT INTO station_checkout_actions VALUES(?,?,?,?,?)')
           .run(scope, mac(['action', scope, task.actionId]), task.sessionId, digest, id);
@@ -345,6 +378,22 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
           const session = db.prepare('SELECT merchant FROM station_checkout_sessions WHERE id=?').get(result.sessionId);
           const lost = result.merchantId === '' && result.reason === 'checkout_session_unavailable' && ['needs_user','outcome_unknown'].includes(result.state);
           if (!session || (!lost && mac(['merchant', result.sessionId, result.merchantId]) !== session.merchant)) return {status: 'evidence_unverified'};
+          if (result.state==='ready_for_payment' && ['action','resume'].includes(resultTask.operation) &&
+              result.revision<=resultTask.revision && checkoutDraftForUrl(checkoutOpening(result.sessionId,row.scope)?.url))
+            return {status:'evidence_unverified'};
+          if (result.state==='user_control' && checkoutDraftForUrl(checkoutOpening(result.sessionId,row.scope)?.url)) {
+            // If the phone missed a poll, the first review it sees might be
+            // this handoff. Compare it with the preceding authenticated review
+            // on the server as well as the receiver's live DOM check.
+            const previous=db.prepare(`SELECT j.* FROM station_checkout_actions a JOIN station_web_jobs j
+              ON a.job_id=j.id WHERE a.session=? AND j.scope=? AND j.state='completed'
+              ORDER BY j.created DESC,j.rowid DESC LIMIT 1`).get(result.sessionId,row.scope);
+            const review=previous && snapshot(previous,true).result;
+            if (review?.state!=='ready_for_payment' || review.revision!==resultTask.revision ||
+                result.revision<=review.revision || JSON.stringify(review.summary)!==JSON.stringify(result.summary) ||
+                JSON.stringify(review.finalControl)!==JSON.stringify(result.finalControl))
+              return {status:'evidence_unverified'};
+          }
         }
       }
       db.prepare('UPDATE station_web_jobs SET state=?,terminal_at=?,receipt=?,result=?,reason=? WHERE id=?')
@@ -414,12 +463,12 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       if (!hashPattern.test(channelId) || !lock || lock.scope !== scope ||
           lock.channel !== mac(['phone-channel', channelId]) || lock.expires <= now()) return null;
     }
-    const opening = db.prepare(`SELECT j.id,j.payload FROM station_checkout_actions a JOIN station_web_jobs j ON a.job_id=j.id
-      WHERE a.session=? ORDER BY j.created,j.rowid LIMIT 1`).get(task.sessionId);
-    if (!opening?.payload) return null;
-    const first = open(opening.id + '/task',opening.payload);
-    if (first.operation !== 'open' || !protocol.normalizeProfileBinding?.(first.profileBinding)) return null;
+    const first = checkoutOpening(task.sessionId,scope);
+    if (!first || !protocol.normalizeProfileBinding?.(first.profileBinding)) return null;
+    const draft = checkoutDraftForUrl(first.url);
+    if (draft && first.merchantId!==draft.merchantId) return null;
     return {job:snapshot(row,true),sessionId:task.sessionId,profileBinding:first.profileBinding,
+      ...(draft ? {draft} : {}),
       worker:{...expectedWorker},taskOperation:task.operation,manualOnly:!!session.manual_only};
   }
   function phoneAcquire(binding, jobId, expectedWorkerHash, expectedWorker, channelId, expiresAt) {

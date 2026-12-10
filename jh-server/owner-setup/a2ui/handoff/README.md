@@ -118,6 +118,11 @@ a cancelled draft. A stale first result on reopen preserves the newer
 checkpoint until current source data returns. These protections apply
 when the host provides the corresponding notifications or stored state.
 Station checks phone expiry after the final read in both tools.
+Optional preparation data comes only from the existing phone status
+service. The adapter validates the canonical draft and compares the review
+with the original choice. A changed or mismatched review, ongoing preparation
+or a stopped plan leaves only the original record inspection action.
+The status read never starts preparation.
 
 Ordinary responses use the existing assistant prose and concise chat tables.
 The widget is used when expandable source records or workflow selection help.
