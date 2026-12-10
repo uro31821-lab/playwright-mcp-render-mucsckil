@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI,TOOL_NAME,RESOLVE_TOOL_NAME} from '../handoff/bridge.mjs';
 import {pickleFixture} from '../handoff/pickle-fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
+import {checkPilotPresentation} from './presentation-http-checks.mjs';
 const failure=status=>({status,readOnly:true,dispatchesTools:false,authorizesExecution:false});
 const selectionFor=p=>({schema:'jh.a2ui.handoff-selection.v1',taskId:p.model.taskId,sourceRevision:p.model.sourceRevision,
   contextBinding:p.contextBinding,actionId:p.model.actions[0].id});
@@ -23,6 +24,7 @@ export async function checkHandoffCatalog({client,tools,enabled,base,suffix,toke
     assert(wire.securitySchemes.some(s=>s.type==='oauth2'));assert.deepEqual(wire.outputSchema,tool.outputSchema);
     assert.equal(tool.outputSchema.properties.writesState,undefined);
   }
+  checkPilotPresentation(tools.find(t=>t.name===TOOL_NAME), RESOURCE_URI);
   const resource=(await client.readResource({uri:RESOURCE_URI})).contents[0];
   assert.match(resource.text,/id="jh-a2ui-handoff-root"/);assert.deepEqual(resource._meta.ui.csp,{connectDomains:[],resourceDomains:[]});
   for(const secret of [ownerSubject,token,syntheticMetadata['openai/session']])assert.equal(resource.text.includes(secret),false);
