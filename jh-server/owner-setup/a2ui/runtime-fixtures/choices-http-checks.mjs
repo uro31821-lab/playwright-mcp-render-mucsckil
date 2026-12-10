@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RESOURCE_URI, RESOURCE_MIME, TOOL_NAME, RESOLVE_TOOL_NAME} from '../choices/bridge.mjs';
 import {choicesFixture} from '../choices/fixtures.mjs';
 import {syntheticMetadata} from '../fixtures.mjs';
-import {checkPilotPresentation} from './presentation-http-checks.mjs';
+import {checkPilotPresentation, checkPilotChatResult} from './presentation-http-checks.mjs';
 
 const failure = status => ({status, readOnly: true, writesState: false, dispatchesTools: false, authorizesExecution: false});
 const selectionFor = (payload, choiceId) => ({schema: 'jh.a2ui.choice-selection.v1',
@@ -70,6 +70,7 @@ export async function checkChoicesOwner({owner, tools, token, ownerSubject}) {
   assert.equal(missing.isError, true);
   assert.deepEqual(missing.structuredContent, failure('chat_session_required'));
   const result = await owner.callTool({name: TOOL_NAME, arguments: {request}, _meta: syntheticMetadata});
+  checkPilotChatResult(result);
   assert.notEqual(result.isError, true, JSON.stringify(result));
   const payload = result.structuredContent;
   assert.equal(payload.status, 'ready');
