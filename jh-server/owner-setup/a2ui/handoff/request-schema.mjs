@@ -29,7 +29,7 @@ export function handoffTypes(z) {
 
 export function createHandoffRequestSchema(z) {
   const t = handoffTypes(z);
-  return z.discriminatedUnion('domain',[
+  return z.union([
     z.object({domain:z.literal('station'),jobId:t.uuid,channelId:t.digest.nullable().optional()}).strict(),
     createPickleRequestSchema(z)
   ]).describe('Existing Station job reference or the unchanged output of supportFollow/refundTrace. No credentials, payment instructions, receipt overrides or execution grant.');

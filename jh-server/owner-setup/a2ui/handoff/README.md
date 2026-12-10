@@ -9,6 +9,12 @@ ChatGPT/phone acceptance and formal adoption.
 
 ## Original producers
 
+The display tool accepts only `request`. The resolver accepts only `request`
+and `selection`. Both reject extra top-level arguments before the handler runs.
+Each Pickle producer is paired with its own report shape in the published
+input schema and at runtime. Source, session and business checks still apply
+after structural validation.
+
 Station requests contain only `domain: "station"`, the existing `jobId`, and
 an optional existing `channelId`. The adapter reads the original
 `stationBridge.checkout.status`, optional phone **status**, and health under

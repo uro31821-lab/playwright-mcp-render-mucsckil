@@ -15,6 +15,8 @@ export async function checkHandoffCatalog({client,tools,enabled,base,suffix,toke
   assert.equal(response.status,200);const wireTools=(await response.json()).result.tools;
   for(const name of [TOOL_NAME,RESOLVE_TOOL_NAME]){
     const tool=tools.find(t=>t.name===name),wire=wireTools.find(t=>t.name===name);
+    assert.deepEqual(wire.inputSchema,tool.inputSchema);
+    assert.equal(wire.inputSchema.additionalProperties,false);
     assert.equal(tool.outputSchema.type,'object');assert.equal(tool.outputSchema.additionalProperties,false);
     assert.equal(typeof client.getToolOutputValidator(name),'function');assert.equal(tool.annotations.readOnlyHint,true);
     assert.equal(tool._meta['openai/widgetAccessible'],false);assert.deepEqual(wire.securitySchemes,tool._meta.securitySchemes);
@@ -46,6 +48,15 @@ export async function checkHandoffOwner({owner,token,ownerSubject}){
     assert.equal(stale.isError,true);
     const forged=await owner.callTool({name:TOOL_NAME,arguments:{request:{...request,paymentConfirmed:true}},_meta:syntheticMetadata});
     assert.equal(forged.isError,true);
+    const crossed={...request,producer:producer==='support_follow'?'refund_trace':'support_follow'};
+    for(const [name,args] of [[TOOL_NAME,{request}],[RESOLVE_TOOL_NAME,{request,selection}]]){
+      for(const invalid of [{...args,paymentConfirmed:true},{...args,request:crossed}]){
+        const denied=await owner.callTool({name,arguments:invalid,_meta:syntheticMetadata});
+        assert.equal(denied.isError,true);
+        assert.equal(denied.structuredContent,undefined);
+        assert.match(denied.content[0].text,/Input validation error/);
+      }
+    }
     for(const secret of [token,ownerSubject,syntheticMetadata['openai/session'],syntheticMetadata['openai/subject']]){
       assert.equal(JSON.stringify(result).includes(secret),false);assert.equal(JSON.stringify(resolved).includes(secret),false);
     }

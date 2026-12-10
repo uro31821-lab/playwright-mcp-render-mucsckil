@@ -121,6 +121,9 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
       'openai/widgetDescription':'휴대폰에서 핵심 상태·금액을 먼저 보고 원기록 상세를 펼치는 무채색 화면입니다.',
       'openai/widgetPrefersBorder':false,'openai/widgetCSP':{connect_domains:[],resource_domains:[]}}}]}));
   const annotations={readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true};
+  // The SDK wraps raw shapes in a stripping object. Keep the wire contract
+  // and the arguments reaching each handler equally strict.
+  const request=createHandoffRequestSchema(z);
   register(TOOL_NAME,{title:'Station·피클뮤즈 원 업무 이어가기',
     description:'현재 대화에 속한 기존 Station 작업 또는 피클뮤즈 원보고서를 연결합니다. '+
       '일반 설명과 결과 요약은 대화의 짧은 글·표를 우선하고, 원기록 펼침이나 업무 선택이 필요할 때 이 화면을 사용합니다. '+
@@ -132,7 +135,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
       '현재 원 기록을 다시 읽고 jh_a2ui_handoff_resolve로 선택을 대조한 후 기존 담당 절차에서 처리합니다. '+
       '미확인·중복 가능성은 기존 결과 확인부터, 변경 금액·옵션은 새 검토부터 진행합니다. '+
       '인증·PIN·OTP·카드 정보를 이 도구에 넣지 않습니다. 기존 사용자 인증·직접 결제·승인 경로를 유지합니다.',
-    inputSchema:{request:createHandoffRequestSchema(z)},outputSchema:output.schema,annotations,
+    inputSchema:z.object({request}).strict(),outputSchema:output.schema,annotations,
     _meta:{ui:{resourceUri:RESOURCE_URI,visibility:['model']},'openai/outputTemplate':RESOURCE_URI,'openai/widgetAccessible':false}
   },createHandoffToolHandler({session,service,validateReady:output.validateReady}));
   register(RESOLVE_TOOL_NAME,{title:'원 업무와 이어가기 선택 대조',
@@ -140,7 +143,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
       'Station은 기존 기록을 재조회하고, 피클뮤즈는 담당자가 새로 확인해 제공한 원보고서로 대조합니다. '+
       '결과는 원 조회 도구 인수나 사용자 창의 연결 정보만 준비하며 호출하지 않습니다. '+
       '미확인 주문·결제·문의·환급을 자동 재발급하지 않으며 실행 승인이나 외부 성공을 부여하지 않습니다.',
-    inputSchema:{request:createHandoffRequestSchema(z),selection:createHandoffSelectionSchema(z)},outputSchema:resolved.schema,annotations,
+    inputSchema:z.object({request,selection:createHandoffSelectionSchema(z)}).strict(),outputSchema:resolved.schema,annotations,
     _meta:{ui:{visibility:['model']},'openai/widgetAccessible':false}
   },createHandoffResolveHandler({session,service,validateResolved:resolved.validateResolved}));
   return true;
