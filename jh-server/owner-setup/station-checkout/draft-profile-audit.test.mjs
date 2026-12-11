@@ -118,6 +118,25 @@ test('authentication is private and must have a read route back to review',()=>{
   check('authentication_route_missing',auth,true);
   check('return_review_route_unverified',p=>{auth(p);p.network.push(write('auth','authentication'));p.network.splice(1,1);},true);
   check(null,p=>{auth(p);p.network.push(write('auth','authentication'));},true);
+  // Previous audit accepted any POST anywhere, even an unrelated host.
+  check('authentication_route_missing',p=>{
+    auth(p);
+    p.network.push({...write('outside','authentication'),origin:'https://unrelated.invalid'});
+  },true);
+  check('authentication_origin_unreviewed',p=>{
+    auth(p);
+    p.network.push(write('auth','authentication'));
+    p.network.push({...write('unreviewed','authentication'),origin:'https://unrelated.invalid'});
+  },true);
+  check('authentication_endpoint_conflict',p=>{
+    auth(p);
+    p.network.push(write('auth','authentication'));
+    p.network.push({...write('overlap','prepare'),path:'/auth'});
+  },true);
+  check('authentication_route_missing',p=>{
+    auth(p);
+    p.network.push({...write('auth','authentication'),resourceTypes:['fetch']});
+  },true);
 });
 
 test('CLI accepts just one explicit catalog and exact URL and returns only safe status data', t=>{
