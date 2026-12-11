@@ -251,6 +251,24 @@ test('site choice is read-only, preserves the selected link and distinguishes an
   assert.equal(f.ordinaryFallbacks, 0);
 });
 
+test('a worker-advertised Samsung entry does not turn public diagnostic into checkout proof', async t => {
+  const f = await fixture(t);
+  const buds = 'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO';
+  const binding = {reviewRevision:'synthetic-readiness-v1', profileDigest:'c'.repeat(64)};
+  await f.heartbeat(f.checkoutWorker, undefined, {version:2, profiles:[
+    {merchantId:'samsung-kr',...binding,entryDigests:[checkoutEntryDigest(buds)]}
+  ]});
+  const selected=await f.call('jh_station_checkout_sites', {operation:'resolve',url:buds});
+  assert.equal(selected.execution.status,'configured');
+  assert.deepEqual(selected.execution.profileBinding,binding);
+  assert.equal(selected.readiness.merchantProfile,'configured_unverified');
+  assert.equal(selected.readiness.productEntry,'unverified');
+  assert.equal(selected.readiness.authenticationReturn,'unverified');
+  assert.equal(selected.readiness.checkoutCanStart,false);
+  assert.equal(selected.readiness.paymentSubmissionAllowed,false);
+  assert.equal(selected.readiness.liveVerified,false);
+});
+
 test('authenticated exact-entry reports gate new work while retries survive removal, expiry and legacy heartbeats', async t => {
   const f = await fixture(t), selectedUrl = 'https://www.samsung.com/sec/accessories/synthetic-item/?colour=black';
   const profileBinding = {reviewRevision: 'synthetic-site-v1', profileDigest: 'b'.repeat(64)};
