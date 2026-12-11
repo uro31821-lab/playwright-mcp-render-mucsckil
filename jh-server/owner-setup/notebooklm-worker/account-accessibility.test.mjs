@@ -24,7 +24,9 @@ test('active account proof accepts the observed two-reference Gemini link and th
     await activeAccount(page,owner);
     await set('<button aria-label="Google 계정: Synthetic Owner ('+owner+')">Account</button>');
     await activeAccount(page,owner);
-    await set('<a href="#" title="Google Account: Synthetic Owner ('+owner+')"></a>');
+    // A title-only account link still needs a visible rendered box, as an
+    // icon-only real Google account link does. No inner text can replace title.
+    await set('<a href="#" style="display:inline-block;width:32px;height:32px" title="Google Account: Synthetic Owner ('+owner+')"></a>');
     await activeAccount(page,owner);
     await set(link('Google Account: Synthetic Owner','('+owner+')'));
     const control=page.getByRole('link',{name:/^Google Account:/});
