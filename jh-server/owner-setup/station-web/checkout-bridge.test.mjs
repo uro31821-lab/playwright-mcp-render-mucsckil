@@ -174,6 +174,16 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   assert.equal((await f.http(WORKER_PATH,receipt)).status,'completed');
   const original=await f.call('jh_station_web_status',{jobId:queued.jobId});
   assert.equal(original.status,'completed');
+  // This is the same existing tool ChatGPT already knows; it does not need
+  // to discover the new stand-alone original-receipt tool.
+  assert.equal(original.originalReadEvidence.status,'original_receipt_matched');
+  assert.equal(original.originalReadEvidence.confirmedPublicRead,true);
+  assert.equal(original.originalReadEvidence.worker.hostname,f.publicWorker.hostname);
+  assert.equal(original.originalReadEvidence.observedAt,startedAt+1);
+  assert.equal(original.originalReadEvidence.checkoutAuthorized,false);
+  assert.equal(original.originalReadEvidence.merchantProfileAuthorized,false);
+  assert.equal(JSON.stringify(original.originalReadEvidence).includes('DO_NOT_LEAK'),false);
+  assert.equal(JSON.stringify(original.originalReadEvidence).includes(f.publicWorker.workerId),false);
   const verified=await f.call('jh_station_original_web_receipt',{
     jobId:queued.jobId,expectedUrl:target});
   assert.equal(verified.status,'original_receipt_matched');
@@ -192,8 +202,13 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   for (const foreign of [
     {...f.metadata,'openai/session':'different-chat'},
     {...f.metadata,'openai/subject':'different-subject'}
-  ])assert.equal((await f.call('jh_station_original_web_receipt',{
-    jobId:queued.jobId,expectedUrl:target},foreign)).status,'job_unavailable');
+  ]) {
+    assert.equal((await f.call('jh_station_original_web_receipt',{
+      jobId:queued.jobId,expectedUrl:target},foreign)).status,'job_unavailable');
+    const foreignStatus=await f.call('jh_station_web_status',{jobId:queued.jobId},foreign);
+    assert.equal(foreignStatus.status,'job_unavailable');
+    assert.equal(foreignStatus.originalReadEvidence,undefined);
+  }
   const fakeRedirect=structuredClone(original);
   fakeRedirect.result.pages[0].url='https://www.google.com/about/';
   assert.equal(inspectOriginalWebReceipt(fakeRedirect,target).status,'original_page_mismatch');
