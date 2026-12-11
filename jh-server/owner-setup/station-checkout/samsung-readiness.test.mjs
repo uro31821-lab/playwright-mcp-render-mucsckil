@@ -4,54 +4,82 @@ import {samsungCheckoutReadiness,SAMSUNG_BUDS4_PRO_BLACK as item} from './samsun
 const synthetic=()=>({
   productUrl:item.productUrl,
   productObservation:{url:item.productUrl,state:'public_page_read',modelCode:item.modelCode},
-  accountObservation:{url:item.accountLandingUrl,state:'public_page_read'},
+  orderLookupObservation:{url:item.orderLookupUrl,state:'public_page_read'},
+  purchaseChoiceObservation:{url:item.purchaseChoiceCandidateUrl,state:'public_page_read'},
   profileStatus:'not_configured'
 });
-test('two public URLs do not authorize checkout or establish authenticated return',()=>{
+test('public product, post-order lookup and purchase gateway remain different classes',()=>{
   const x=samsungCheckoutReadiness(synthetic());
+  assert.equal(x.version,2);
   assert.equal(x.productEntry,'public_page_confirmed');
-  assert.equal(x.accountLanding,'public_landing_confirmed_not_authenticated');
+  assert.equal(x.orderLookup,'post_order_lookup_only');
+  assert.equal(x.purchaseChoice,'public_choice_page_not_authenticated');
+  assert.equal(x.productToPurchaseChoice,'unverified');
   assert.equal(x.authenticationReturn,'unverified');
   assert.equal(x.orderReview,'unverified');
   assert.equal(x.checkoutCanStart,false);
   assert.equal(x.paymentSubmissionAllowed,false);
 });
-test('a caller claiming configured profile remains unverified',()=>{
-  const x=samsungCheckoutReadiness({...synthetic(),profileStatus:'configured',authSuccess:true});
-  assert.equal(x.merchantProfile,'configured_unverified');
-  assert.equal(x.liveVerified,false);
-  assert.equal(x.checkoutCanStart,false);
+test('a post-order tracking page is NOT an authentication landing for new purchases',()=>{
+  const x=samsungCheckoutReadiness({...synthetic(),
+    purchaseChoiceObservation:{url:item.orderLookupUrl,state:'public_page_read'}});
+  assert.equal(x.orderLookup,'post_order_lookup_only');
+  assert.equal(x.purchaseChoice,'unverified');
+  assert.equal(x.authenticationReturn,'unverified');
 });
-test('a changed host, SKU, query or fragment never matches the selected item',()=>{
-  const bad=[
-    item.productUrl.replace('www.samsung.com','www.samsung.com.evil.invalid'),
+test('a purchase choice page is not proof of model-preserving login return',()=>{
+  const x=samsungCheckoutReadiness({...synthetic(),authenticated:true,
+    checkoutUrl:'https://www.samsung.com/sec/checkout/guessed'});
+  assert.equal(x.purchaseChoice,'public_choice_page_not_authenticated');
+  assert.equal(x.productToPurchaseChoice,'unverified');
+  assert.equal(x.authenticationReturn,'unverified');
+  assert.equal(x.orderReview,'unverified');
+  assert.equal(x.liveVerified,false);
+});
+test('a claimed configured profile or payment authorization cannot unlock execution',()=>{
+  const x=samsungCheckoutReadiness({...synthetic(),profileStatus:'configured',
+    checkoutCanStart:true,paymentSubmissionAllowed:true,verified:true});
+  assert.equal(x.merchantProfile,'configured_unverified');
+  assert.equal(x.checkoutCanStart,false);
+  assert.equal(x.paymentSubmissionAllowed,false);
+});
+test('lookalike item URLs never pass as the selected model',()=>{
+  for(const url of [
+    item.productUrl.replace('www.samsung.com','www.samsung.com.bad.invalid'),
     item.productUrl.replace('https:','http:'),
     item.productUrl.replace('SM-R640NZKAKOO','SM-R640NZWAKOO'),
-    item.productUrl+'&discount=1',item.productUrl+'#login'
-  ];
-  for (const url of bad) assert.equal(samsungCheckoutReadiness({...synthetic(),productUrl:url}).productEntry,'unverified');
+    item.productUrl+'&discount=1',item.productUrl+'#review'
+  ])assert.equal(samsungCheckoutReadiness({...synthetic(),productUrl:url}).productEntry,'unverified');
 });
-test('a wrong observation cannot be promoted by product URL alone',()=>{
-  for (const productObservation of [null,{},{
-    url:item.productUrl,state:'public_page_read',modelCode:'wrong'
-  },{url:item.productUrl,state:'public_page_read',modelCode:item.modelCode,script:'evil'}])
+test('unknown gateway or query cannot be misclassified as a verified public choice',()=>{
+  for(const url of [
+    item.purchaseChoiceCandidateUrl.replace('/sec//','/sec/'),
+    item.purchaseChoiceCandidateUrl+'&redirect=https://unsafe.invalid/',
+    item.orderLookupUrl,
+    'https://www.samsung.com.evil.invalid/sec//indexNonLogin/?loginType=NMOD'
+  ])assert.equal(samsungCheckoutReadiness({...synthetic(),
+      purchaseChoiceObservation:{url,state:'public_page_read'}}).purchaseChoice,'unverified');
+});
+test('wrong product observation, extra fields or blocked reads cannot become verified',()=>{
+  for(const productObservation of [null,{}, {
+    url:item.productUrl,state:'public_page_read',modelCode:'different'
+  },{url:item.productUrl,state:'public_page_read',modelCode:item.modelCode,script:'unsafe'}])
     assert.equal(samsungCheckoutReadiness({...synthetic(),productObservation}).productEntry,'unverified');
+  assert.equal(samsungCheckoutReadiness({...synthetic(),productObservation:{
+    url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode}}).productEntry,'policy_blocked');
 });
-test('blocked public page is not reported as confirmed',()=>{
-  const x=samsungCheckoutReadiness({...synthetic(),productObservation:{
-    url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode}});
-  assert.equal(x.productEntry,'policy_blocked');assert.equal(x.liveVerified,false);
-});
-test('do not echo private input or arbitrary URLs',()=>{
-  const x=synthetic();x.address='PRIVATE_STREET';x.password='PRIVATE_PASSWORD';x.checkoutUrl='https://evil.invalid/';
+test('no private input is echoed, even if caller invents an order',()=>{
+  const x=synthetic();x.address='PRIVATE_STREET';x.password='PRIVATE_PASSWORD';
+  x.order='SECRET_ORDER';x.paymentCard='SECRET_CARD';
   const before=structuredClone(x),report=samsungCheckoutReadiness(x);
   assert.deepEqual(x,before);
   assert.equal(JSON.stringify(report).includes('PRIVATE_'),false);
-  assert.equal(JSON.stringify(report).includes('evil.invalid'),false);
+  assert.equal(JSON.stringify(report).includes('SECRET_'),false);
 });
-test('untrusted input shapes always fail closed',()=>{
-  for (const input of [null,42,'str',[],new Date(),{profileStatus:'configured'}]) {
-    const x=samsungCheckoutReadiness(input);
-    assert.equal(x.checkoutCanStart,false);assert.equal(x.paymentSubmissionAllowed,false);
+test('all invalid inputs fail closed',()=>{
+  for(const x of [null,42,'str',[],new Date(),{profileStatus:'configured'}]){
+    const o=samsungCheckoutReadiness(x);
+    assert.equal(o.checkoutCanStart,false);assert.equal(o.paymentSubmissionAllowed,false);
+    assert.equal(o.liveVerified,false);
   }
 });
