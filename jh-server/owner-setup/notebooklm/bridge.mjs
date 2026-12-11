@@ -23,30 +23,81 @@ const safeOrigin=raw=>{
   }catch{return false;}
 };
 
-function selectedFile(file){
-  return !!file && line(file.file_id,255) && safeOrigin(file.download_url) &&
-    (file.mime_type==null||file.mime_type==='application/pdf') && (file.file_name==null||fileName(file.file_name));
+// Fixed diagnostics only; never return a filename, URL, token, raw headers,
+// HTTP body, thrown provider message or account information.
+function attachmentSelectionReason(file){
+  if(!file||typeof file!=='object'||Array.isArray(file))return 'attachment_file_object_missing';
+  if(!line(file.file_id,255))return 'attachment_id_missing';
+  if(typeof file.download_url!=='string'||!file.download_url.trim())return 'attachment_url_missing';
+  if(!safeOrigin(file.download_url))return 'attachment_origin_unverified';
+  if(file.mime_type!=null&&file.mime_type!=='application/pdf')return 'attachment_declared_type_invalid';
+  if(file.file_name!=null&&!fileName(file.file_name))return 'attachment_name_unverified';
+  return null;
 }
+const intakeReasons=new Set([
+  'attachment_file_object_missing','attachment_id_missing','attachment_url_missing',
+  'attachment_origin_unverified','attachment_declared_type_invalid','attachment_name_unverified',
+  'attachment_fetch_failed','attachment_download_denied_or_missing','attachment_response_rejected',
+  'attachment_type_unverified','attachment_length_invalid','attachment_body_unavailable',
+  'attachment_pdf_unverified','attachment_intake_unverified'
+]);
+class AttachmentIntakeError extends Error {
+  constructor(reason){
+    super(intakeReasons.has(reason)?reason:'attachment_intake_unverified');
+  }
+}
+function intakeFailure(reason){throw new AttachmentIntakeError(reason);}
+const attachmentRejected=reason=>({status:'attachment_unavailable',
+  reason:intakeReasons.has(reason)?reason:'attachment_intake_unverified',
+  startsNewWork:false});
 export async function fetchSelectedPdf(file,fetchOriginal=fetch){
-  if(!selectedFile(file))throw Error('attachment_invalid');
-  const response=await fetchOriginal(file.download_url,{method:'GET',redirect:'error',credentials:'omit',
-    headers:{accept:'application/pdf, application/octet-stream'},signal:AbortSignal.timeout(12000)});
-  if(response.status!==200||response.redirected||!response.body){await response.body?.cancel();throw Error('attachment_unavailable');}
+  const selection=attachmentSelectionReason(file);
+  if(selection)intakeFailure(selection);
+  let response;
+  try{
+    response=await fetchOriginal(file.download_url,{method:'GET',redirect:'error',credentials:'omit',
+      headers:{accept:'application/pdf, application/octet-stream'},signal:AbortSignal.timeout(12000)});
+  }catch{intakeFailure('attachment_fetch_failed');}
+  // Best-effort cancellation must not replace the bounded reason or expose
+  // upstream errors. Redirects and unreviewed hosts remain blocked.
+  async function reject(reason){
+    try{await response?.body?.cancel();}catch{}
+    intakeFailure(reason);
+  }
+  if(!response||response.status!==200||response.redirected||!response.body){
+    return reject([401,403,404,410].includes(response?.status)?
+      'attachment_download_denied_or_missing':'attachment_response_rejected');
+  }
   const name=file.file_name??advertisedName(response.headers.get('content-disposition')??'');
   const mime=(response.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
   const length=response.headers.get('content-length');
-  if(!fileName(name)||!['application/pdf','application/octet-stream'].includes(mime)||
-      (length!==null&&(!/^\d+$/.test(length)||+length>MAX_PDF))){await response.body.cancel();throw Error('attachment_invalid');}
-  const reader=response.body.getReader(),chunks=[];let size=0;
+  if(!fileName(name))return reject('attachment_name_unverified');
+  if(!['application/pdf','application/octet-stream'].includes(mime))return reject('attachment_type_unverified');
+  if(length!==null&&(!/^\d+$/.test(length)||+length>MAX_PDF))
+    return reject('attachment_length_invalid');
+  let reader;
+  const chunks=[];let size=0;
   try{
-    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;
-      if(size>MAX_PDF){await reader.cancel();throw Error('attachment_invalid');}chunks.push(Buffer.from(value));}
+    reader=response.body.getReader();
+    for(;;){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>MAX_PDF){try{await reader.cancel();}catch{}intakeFailure('attachment_length_invalid');}
+      chunks.push(Buffer.from(value));
+    }
     const bytes=Buffer.concat(chunks);
-    if((length!==null && !response.headers.get('content-encoding') && bytes.length!==Number(length)) ||
-       !bytes.subarray(0,5).equals(Buffer.from('%PDF-'))||!bytes.subarray(-2048).includes(Buffer.from('%%EOF'))){
-      bytes.fill(0);throw Error('attachment_invalid');}
+    if(length!==null&&!response.headers.get('content-encoding')&&bytes.length!==Number(length)){
+      bytes.fill(0);intakeFailure('attachment_length_invalid');
+    }
+    if(!bytes.subarray(0,5).equals(Buffer.from('%PDF-'))||
+       !bytes.subarray(-2048).includes(Buffer.from('%%EOF'))){
+      bytes.fill(0);intakeFailure('attachment_pdf_unverified');
+    }
     return {fileName:name,bytes};
-  }finally{reader.releaseLock();for(const chunk of chunks)chunk.fill(0);}
+  }catch(error){
+    if(error instanceof AttachmentIntakeError)throw error;
+    intakeFailure('attachment_body_unavailable');
+  }finally{try{reader?.releaseLock();}catch{}for(const chunk of chunks)chunk.fill(0);}
 }
 
 export function createNotebookBridge({config,queueFor,workerHash=()=>process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256,
@@ -67,17 +118,23 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
     const worker=workerHash(),queue=queueFor();if(!queue.ready(worker))return unavailable();
     const binding=chatBinding(first,metadata);if(!binding)return {status:'chat_session_required'};
     const notebook=target(args.notebook);if(!notebook||!block(args.question,2000))return {status:'invalid_notebook_request'};
-    if(!selectedFile(args.file))return {status:'attachment_unavailable'};
+    const selection=attachmentSelectionReason(args.file);
+    if(selection)return attachmentRejected(selection);
     const prior=queue.locate(binding,args.file.file_id,notebook,args.question);
     if(prior)return prior;
     if(fetching)return {status:'attachment_busy'};
     fetching=true;let pdf;
     try{
-      pdf=await fetchSelectedPdf(args.file,fetchOriginal);
+      try{pdf=await fetchSelectedPdf(args.file,fetchOriginal);}
+      catch(error){return attachmentRejected(error instanceof AttachmentIntakeError?
+        error.message:'attachment_intake_unverified');}
       if(!sameSession(first,scope(session())))return {status:'owner_authorization_required'};
       if(worker!==workerHash()||!queue.ready(worker))return unavailable();
-      return queue.enqueue(binding,pdf,notebook,args.question,pdf.bytes,args.file.file_id,worker);
-    }catch{return {status:'attachment_unavailable'};}finally{pdf?.bytes.fill(0);fetching=false;}
+      // Do not misreport a possibly committed enqueue as a pre-queue file
+      // failure. Require original-request reconciliation, never auto-resubmit.
+      try{return queue.enqueue(binding,pdf,notebook,args.question,pdf.bytes,args.file.file_id,worker);}
+      catch{return {status:'submission_state_unverified',retryAuthorized:false};}
+    }finally{pdf?.bytes.fill(0);fetching=false;}
   }
   function status(args,session,metadata){
     const current=scope(session());if(!current)return {status:'owner_authorization_required'};
