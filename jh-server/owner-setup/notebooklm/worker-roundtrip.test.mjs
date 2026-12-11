@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes, randomUUID} from 'node:crypto';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync, readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -12,7 +12,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {z} from 'zod';
 import {createNotebookBridge, registerNotebookTools} from './bridge.mjs';
 import {hash, openNotebookQueue} from './queue.mjs';
-import {probeServer, runOne, transport} from '../notebooklm-worker/worker.mjs';
+import {probeServer, observeWorkerReady, runOne, transport} from '../notebooklm-worker/worker.mjs';
 import {originalQuote} from '../notebooklm-worker/session.mjs';
 
 function fixturePdf(sentence) {
@@ -217,5 +217,61 @@ test('probe cannot refresh readiness or consume a queued PDF',async()=>{
   }finally{
     await new Promise(resolve=>listener.close(resolve));
     queue.close();rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+test('authenticated ready_poll survives a lost idle response and server restart without consuming a PDF',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'jh-notebooklm-ready-poll-')),key=randomBytes(32);
+  const config={accountDigest:'synthetic-ready-owner',serverOrigin:'https://station.invalid',stateDir:dir};
+  const token=randomBytes(32).toString('hex'),worker=hash(token),another=randomBytes(32).toString('hex');
+  let now=1000,queueCalls=0,downloads=0;
+  let queue=openNotebookQueue(config,key,{clock:()=>now});
+  const bridge=createNotebookBridge({config,workerHash:()=>worker,
+    queueFor:()=>{queueCalls++;return queue;},
+    fetchOriginal:async()=>{downloads++;throw Error('unexpected PDF fetch');}});
+  const listener=createServer(async(req,res)=>{if(!await bridge.worker(req,res))res.writeHead(404).end();});
+  try{
+    await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+    const settings={stationOrigin:'http://127.0.0.1:'+listener.address().port};
+    const post=transport(settings,token);
+    await assert.rejects(observeWorkerReady(transport(settings,another)),/server_unauthorized/);
+    await assert.rejects(post({operation:'ready_poll',jobId:randomUUID()}),/worker_poll_rejected/);
+    assert.equal(queueCalls,0);
+    assert.equal(queue.ready(worker),false);
+    assert.equal(await observeWorkerReady(post),'idle');
+    assert.equal(queue.ready(worker),true);
+    const pdf=fixturePdf('Synthetic original source.');
+    const job=queue.enqueue('synthetic-chat',{fileName:'fixture.pdf'},
+      {title:'Synthetic notebook'},'Read the fixture.',pdf,'synthetic-file',worker);
+    assert.equal(job.status,'queued');
+    const path=join(dir,'private-notebooklm.sqlite'),saved=readFileSync(path);
+    const lost=transport(settings,token,async(url,options)=>{
+      assert.equal(JSON.parse(options.body).operation,'ready_poll');
+      const reply=await fetch(url,options);
+      assert.deepEqual(await reply.json(),{status:'work_available',claimPerformed:false,startsNewWork:false});
+      throw Error('Synthetic lost no-claim response');
+    });
+    await assert.rejects(observeWorkerReady(lost),/worker_response_unavailable/);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    assert.deepEqual(readFileSync(path),saved);
+    queue.close();queue=openNotebookQueue(config,key,{clock:()=>now});
+    assert.equal(queue.ready(worker),false,'new server process must observe fresh worker readiness');
+    assert.equal(await observeWorkerReady(post),'work_available');
+    assert.equal(queue.ready(worker),true);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    const claimed=await post({operation:'claim'});
+    assert.equal(claimed.status,'claimed');assert.equal(claimed.jobId,job.jobId);
+    const claimedBytes=readFileSync(path);
+    await assert.rejects(observeWorkerReady(post),/worker_claim_reconciliation_required/);
+    assert.equal(queue.ready(worker),false);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'claimed',jobId:job.jobId});
+    assert.deepEqual(readFileSync(path),claimedBytes);
+    assert.equal(downloads,0);
+    assert.deepEqual(await post({operation:'complete',jobId:claimed.jobId,lease:claimed.lease,outcome:'unverified'}),{status:'unverified'});
+    assert.equal(await observeWorkerReady(post),'idle');
+    assert.equal(queue.ready(worker),true);
+  }finally{
+    await new Promise(resolve=>listener.close(resolve));
+    queue.close();key.fill(0);rmSync(dir,{recursive:true,force:true});
   }
 });
