@@ -41,6 +41,9 @@ function decode(args, checkout = false) {
     if (JSON.stringify(input) !== encoded) return null;
   } catch {return null;}
   if (input?.operation === 'health' && exact(input, ['operation'])) return {operation: 'health', args: {}};
+  // Old clients can ask about readiness, never submit a PDF or read a job.
+  if (!checkout && input?.operation === 'notebook_health' && exact(input,['operation']))
+    return {operation:'notebook_health',args:{operation:'health'}};
   if (checkout && input?.operation === 'sites' && exact(input, ['operation', 'request'])) {
     const request = normalizeSiteRequest(input.request);
     if (request) return {operation: 'sites', args: request};
@@ -76,6 +79,29 @@ function decode(args, checkout = false) {
   return null;
 }
 
+// An older backend without readiness support is not a disconnected worker.
+function notebookHealthReply(value) {
+  if (['owner_authorization_required','chat_session_required'].includes(value?.status))
+    return {status:value.status};
+  if (value?.status==='job_unavailable')
+    return {status:'notebook_health_unavailable',readOnly:true,startsNewWork:false,
+      mobileText:{version:1,format:'plain_text_ko',lines:[
+        '현재 서버의 NotebookLM 사전 연결 진단 지원이 확인되지 않았습니다.',
+        'PDF 제출이나 새 작업은 시작하지 않았습니다.']}};
+  const status=value?.status,ready=status==='ready',configured=status!=='worker_not_configured';
+  const mobile=value?.mobileText;
+  if (!['ready','worker_not_connected','worker_not_configured'].includes(status) ||
+      value.mode!=='notebook_worker_readiness'||value.workerConfigured!==configured||
+      value.recentPollObserved!==ready||value.providerAccountVerified!==false||
+      value.notebookVerified!==false||value.readOnly!==true||value.startsNewWork!==false||
+      mobile?.version!==1||mobile.format!=='plain_text_ko'||!Array.isArray(mobile.lines)||
+      mobile.lines.length!==3||mobile.lines.some(line=>typeof line!=='string'||!line.trim()||line.length>240))
+    return {status:'service_unavailable'};
+  return {status,mode:'notebook_worker_readiness',workerConfigured:configured,
+    recentPollObserved:ready,providerAccountVerified:false,notebookVerified:false,
+    readOnly:true,startsNewWork:false,mobileText:{version:1,format:'plain_text_ko',lines:[...mobile.lines]}};
+}
+
 /** Explicit legacy-input compatibility, never natural-language dispatch.
  *
  * Register on ordinary owner OAuth only. The host wrapper must publish the
@@ -88,14 +114,21 @@ function decode(args, checkout = false) {
  * and must never fall through. Valid markers return a Promise of the ordinary
  * Station result. Task arguments cannot supply claims or ChatGPT metadata.
  */
-export function createStationPeerCompat({service, session}) {
-  if (typeof service !== 'function' || typeof session !== 'function') throw Error('station_compat_dependencies_required');
+export function createStationPeerCompat({service, session, notebookService}) {
+  if (typeof service !== 'function' || typeof session !== 'function' ||
+      (notebookService!==undefined&&typeof notebookService!=='function')) throw Error('station_compat_dependencies_required');
   return (args, extra) => {
     if (typeof args?.question !== 'string' || (!args.question.includes(markerName) && !args.question.includes(checkoutMarkerName))) return null;
     const checkout = args.question.includes(checkoutMarkerName);
     const request = decode(args, checkout);
     if (!request) return invalid();
-    return Promise.resolve().then(() => {
+    return Promise.resolve().then(async () => {
+      if (request.operation==='notebook_health') {
+        const notebook=notebookService?.();
+        if (typeof notebook?.status!=='function') return {status:'service_unavailable'};
+        // Reuse the original owner/grant/chat validation, with no new scope.
+        return notebookHealthReply(await notebook.status(request.args,session,extra?._meta));
+      }
       const station = service(), bridge = checkout ? station?.checkout : station;
       if (!bridge || typeof bridge[request.operation] !== 'function') return {status: 'worker_not_connected'};
       // Reuse the real bridge. It freshly reads owner claims and binds the host
