@@ -37,6 +37,10 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert(peerDefinition.description.includes('selectionNumber=선택번호(1~3)'));
   assert(peerDefinition.description.includes('selectionRevision=원래목록버전'));
   assert(peerDefinition.description.includes('selection_stale'));
+  assert(peerDefinition.description.includes('currentMobileChoices.lines'),
+    'same-chat stale receipt choices must be described in existing mobile peer tool');
+  assert(peerDefinition.description.includes('이전 번호를 자동 재선택하지 않습니다'));
+  assert(peerDefinition.description.includes('새 selection.revision을 확인해야 합니다'));
   assert(peerDefinition.description.includes('mobileReadback.lines'));
   assert(peerDefinition.description.includes('실제 휴대폰 화면 표시·사용자 터치 확인은 별도 검증'),
     'tool description must not claim an unobserved physical phone acceptance');
