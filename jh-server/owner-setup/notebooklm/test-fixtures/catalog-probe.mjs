@@ -26,6 +26,11 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   assert(definition._meta.securitySchemes.some(s=>s.type==='oauth2'));
   assert.deepEqual(definition.inputSchema.properties.file.required.sort(),['download_url','file_id']);
   assert.equal((await submit(catalogClient)).status,'owner_authorization_required');
+  const health=client=>call(client,'jh_notebooklm_status',{operation:'health'});
+  const statusDefinition=listed.find(x=>x.name==='jh_notebooklm_status');
+  assert.equal(statusDefinition.annotations.readOnlyHint,true);
+  assert(statusDefinition.inputSchema.properties.operation);
+  assert.equal((await health(catalogClient)).status,'owner_authorization_required');
   const Google=createRequire(new URL('../../owner-enrollment/package.json',import.meta.url))('google-auth-library').OAuth2Client;
   async function ownerClient(){
     const verifier=randomBytes(32).toString('base64url');
@@ -66,11 +71,23 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   try{
     assert.equal((await submit(owner)).status,'worker_not_connected');
     assert.equal(downloads(),0);
+    assert.equal((await health(owner)).status,'worker_not_configured');
+    assert.equal((await call(owner,'jh_notebooklm_status',{operation:'health'},{})).status,'chat_session_required');
+    assert.equal((await call(owner,'jh_notebooklm_status',{operation:'health',jobId:randomUUID()})).status,'invalid_notebook_request');
     process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(token);
+    assert.equal((await health(owner)).status,'worker_not_connected');
     assert.equal((await submit(owner)).status,'worker_not_connected');
     assert.equal(downloads(),0);
     assert.equal((await worker({operation:'claim'},randomBytes(36).toString('hex'))).http,401);
     assert.equal((await worker({operation:'claim'})).status,'idle');
+    const readiness=await health(owner);
+    assert.equal(readiness.status,'ready');
+    assert.equal(readiness.recentPollObserved,true);
+    assert.equal(readiness.providerAccountVerified,false);
+    assert.equal(readiness.notebookVerified,false);
+    assert.equal(readiness.readOnly,true);assert.equal(readiness.startsNewWork,false);
+    assert.equal(readiness.jobId,undefined);
+    assert.equal((await worker({operation:'claim'})).status,'idle','health never queues a job');
     assert.equal((await call(owner,'jh_notebooklm_submit_pdf',args,{})).status,'chat_session_required');
     assert.equal(downloads(),0);
     const job=await submit(owner);
