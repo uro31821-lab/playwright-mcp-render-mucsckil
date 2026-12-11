@@ -5,6 +5,7 @@ import {buildHandoffModel,handoffContextBinding,resolveHandoffSelection,assertHa
 import {createHandoffRequestSchema,createHandoffSelectionSchema,createStationProgressSnapshotSchema} from './request-schema.mjs';
 import {makeStationProgressSnapshot,stationProgressText} from './progress-readback.mjs';
 import {handoffText} from './presentation.mjs';
+import {reviewFixedPickle} from './jh2-pickle-review.mjs';
 import {buildHandoffSurface} from './surface.mjs';
 import {createHandoffOutputContract,createHandoffResolveOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
@@ -79,13 +80,14 @@ function optionsFor(owner,service,extra,now){
   return {bindingKey:owner.digest,service:typeof service==='function'?service():service,session:()=>owner.claims,
     metadata:extra?._meta,clock:now??Date.now};
 }
-export function createHandoffToolHandler({session,service,validateReady,now}={}){
+export function createHandoffToolHandler({session,service,validateReady,now,env=process.env}={}){
   return async(args,extra={})=>{
     const owner=ownerFor(session,extra);if(owner.failure)return owner.failure;
     try{
       assertHandoffJson(args);
       if(!Object.hasOwn(args,'request')||Object.keys(args).some(k=>!['request','previousProgress'].includes(k)))return failure('invalid_handoff_request','같은 업무의 원 기록을 확인해 주세요.');
       const model=await buildHandoffModel(args.request,optionsFor(owner,service,extra,now));
+      const jh2Review=reviewFixedPickle({original:args.request,model,bindingKey:owner.digest,env});
       const progressSnapshot=model.domain==='station'?makeStationProgressSnapshot(model,owner.digest):undefined;
       const text=progressSnapshot?stationProgressText(model,progressSnapshot,args.previousProgress,owner.digest):
         handoffText(model)+(args.previousProgress===undefined?'':'\n\nStation 진행 비교는 같은 Station 업무에만 적용합니다.');
@@ -95,8 +97,10 @@ export function createHandoffToolHandler({session,service,validateReady,now}={})
         provenance:{renderer:'jh-a2ui-handoff-renderer@'+RENDERER_VERSION,adapter:'jh-a2ui-handoff-adapter@'+ADAPTER_VERSION,
           protocol:'A2UI 1.0',sourceRevision:model.sourceRevision}};
       if(validateReady)validateReady(structuredContent);
-      return {content:[{type:'text',text}],structuredContent,_meta:{'openai/widgetAccessible':false}};
-    }catch(e){return failure(errorCode(e),'같은 업무의 원 기록·조건·결과를 확인할 수 없습니다. 기존 결과를 확인한 뒤 이어가세요.');}
+      return {content:[{type:'text',text:text+(jh2Review===null?'':'\n'+jh2Review)}],structuredContent,_meta:{'openai/widgetAccessible':false}};
+    }catch(e){if(/^A2UI_HANDOFF_JH2_PICKLE_(?:FIXTURE_OUT_OF_SCOPE|REVIEW_MISMATCH)$/.test(e?.code??''))
+      return failure(errorCode(e),'JH2 가상 피클뮤즈 검토 보류: 고정 원보고서와 통화별 수치를 확인해 주세요. 외부 환급을 확인하거나 실행하지 않았습니다.');
+      return failure(errorCode(e),'같은 업무의 원 기록·조건·결과를 확인할 수 없습니다. 기존 결과를 확인한 뒤 이어가세요.');}
   };
 }
 export function createHandoffResolveHandler({session,service,validateResolved,now}={}){
@@ -150,7 +154,7 @@ export function registerHandoffA2uiTools({z,register,server,session,service,env=
       '인증·PIN·OTP·카드 정보를 이 도구에 넣지 않습니다. 기존 사용자 인증·직접 결제·승인 경로를 유지합니다.',
     inputSchema:z.object({request,previousProgress:createStationProgressSnapshotSchema(z).optional()}).strict(),outputSchema:output.schema,annotations,
     _meta:{ui:{resourceUri:RESOURCE_URI,visibility:['model']},'openai/outputTemplate':RESOURCE_URI,'openai/widgetAccessible':false}
-  },createHandoffToolHandler({session,service,validateReady:output.validateReady}));
+  },createHandoffToolHandler({session,service,validateReady:output.validateReady,env}));
   register(RESOLVE_TOOL_NAME,{title:'원 업무와 이어가기 선택 대조',
     description:'jhHandoffSelection.confirmedSelection을 현재 원 업무·대화·조건·선택과 대조합니다. '+
       'Station은 기존 기록을 재조회하고, 피클뮤즈는 담당자가 새로 확인해 제공한 원보고서로 대조합니다. '+
