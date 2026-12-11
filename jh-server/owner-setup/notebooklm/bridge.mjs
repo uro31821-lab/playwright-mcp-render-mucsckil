@@ -117,6 +117,10 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
       for await (const chunk of req){size+=chunk.length;if(size>128*1024)return send(413,{status:'invalid_worker_request'});chunks.push(chunk);}
       if(!authorized())return send(401,{status:'worker_unauthorized'});
       const msg=JSON.parse(Buffer.concat(chunks).toString());
+      // Authenticated connectivity only. Never create a queue, advertise
+      // browser readiness, claim a job or refresh a previous poll timestamp.
+      if(msg?.operation==='probe'&&Object.keys(msg).length===1)
+        return send(200,{status:'server_reachable',readOnly:true,startsNewWork:false});
       if(msg?.operation==='claim'&&Object.keys(msg).length===1)return send(200,queueFor().claim(workerHash()));
       if(msg?.operation==='complete'&&isId(msg.jobId)&&typeof msg.lease==='string'&&/^[a-f0-9]{64}$/.test(msg.lease)&&
           ['completed','unverified'].includes(msg.outcome))return send(200,queueFor().complete(msg,workerHash()));
