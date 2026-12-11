@@ -228,7 +228,16 @@ export function createStationBridge({config, queueFor,
           instruction:'목록이 변경되었습니다. 현재 번호에서 다시 선택해주세요.',
           requiresUserReselection:true,requiresFreshRevision:true,
           autoSelectAllowed:false,startsNewWork:false,historicalReadOnly:true
-        }}:{})};
+        }}:{mobileRecovery:{
+          version:1,format:'numbered_plain_text_ko',
+          lines:[
+            '현재 이 대화에서 다시 선택할 수 있는 원본 조회 기록이 없습니다.',
+            '보관 기한이 지났거나 현재 선택 가능한 기록이 없을 수 있습니다.',
+            '새 웹 조회는 별도로 요청할 때만 시작합니다.'
+          ],
+          requiresFreshRevision:true,autoSelectAllowed:false,startsNewWork:false,
+          historicalReadOnly:true
+        }})};
     };
     let jobId,chosen=null;
     if (numbered) {
@@ -481,9 +490,9 @@ export function registerStationTools({z, register, session, service}) {
     description: '같은 소유자 인증과 현재 대화에 배정된 작업의 상태·실제 페이지·PC 실행 기록을 읽습니다. ' +
       'handoff.kind=public_web인 needs_user는 기존 Google 검색의 휴대폰 보안 확인 대기입니다. jh_station_web_phone으로 같은 jobId만 연결하고, 사용자가 같은 검색 계속을 누른 뒤 이 도구로 원래 jobId를 다시 조회합니다. 새 검색 접수나 자동 재실행은 하지 않습니다. ' +
       '완료된 단일 주소 공개 READ의 원본 PC 영수증 대조가 성공하면 originalReadEvidence에 과거 조회 시각·등록 PC 정보를 덧붙입니다. 기존 jobId 조회는 그대로 유지됩니다. ' +
-      '최근 영수증 목록에서 번호를 고를 때는 jobId 없이 selectionNumber(1~3)와 처음 표시한 selection.revision을 함께 넘기세요. 서버가 현재 같은 소유자·대화의 목록과 대조해 번호가 바뀌거나 기록이 만료되면 selection_stale만 반환합니다. ' +
+      '최근 영수증 목록에서 번호를 고를 때는 jobId 없이 selectionNumber(1~3)와 처음 표시한 selection.revision을 함께 넘기세요. 서버가 현재 같은 소유자·대화의 목록과 대조해 번호가 바뀌거나 기록이 만료되면 selection_stale 상태와 안전한 복구 안내를 반환합니다. ' +
       '번호 선택 성공 시 mobileReadback.lines에 과거 조회 확인을 위한 짧은 한글 결과가 표시됩니다. 이 번호 선택 경로에는 페이지 원문·전체 URL·링크가 포함되지 않으므로 휴대폰에는 이 문구만 보여주세요. ' +
-      'selection_stale 응답에 currentMobileChoices.lines가 있으면 그 최신 목록을 그대로 보여주되 이전 번호를 자동으로 다시 선택하지 마세요. 사용자가 새 번호를 고른 다음 같은 대화에서 jh_station_worker_status로 현재 selection.revision을 확인해야 합니다. 이 응답에는 새로운 revision·작업 ID·원문이 없습니다. ' +
+      'selection_stale 응답에 currentMobileChoices.lines가 있으면 그 최신 목록을 그대로 보여주되 이전 번호를 자동으로 다시 선택하지 마세요. 사용자가 새 번호를 고른 다음 같은 대화에서 jh_station_worker_status로 현재 selection.revision을 확인해야 합니다. 이 응답에는 새로운 revision·작업 ID·원문이 없습니다. mobileRecovery.lines가 있으면 현재 선택 가능한 원본이 없다는 안내를 그대로 보여주고, 새 조회를 자동 시작하지 마세요. ' +
       '원문이 필요한 경우 명시적으로 별도 원본 조회를 요청해야 하며, 새 브라우저 작업을 자동 시작하지 않습니다. ' +
       '변경되었으면 jh_station_worker_status에서 목록을 다시 보여주며 임의 번호 변환·새 작업 재접수는 금지합니다. ' +
       '이는 추가 권한·새 작업이 아니며 SEARCH·진행 중·실패한 작업은 기존 형식을 유지합니다. ' +
