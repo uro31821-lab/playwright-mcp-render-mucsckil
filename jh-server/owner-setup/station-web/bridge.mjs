@@ -198,13 +198,22 @@ export function createStationBridge({config, queueFor,
         const requestedUrl=job.result?.pages?.length===1 ? job.result.pages[0]?.requestedUrl : null;
         const proof=inspectOriginalWebReceipt(job,requestedUrl);
         if (proof.status !== 'original_receipt_matched') continue;
-        items.push({jobId:job.jobId,observedAt:proof.observedAt,
+        items.push({number:items.length+1,jobId:job.jobId,observedAt:proof.observedAt,
           siteHost:new URL(requestedUrl).hostname,
           verification:proof.status,workerHost:proof.worker.hostname});
         if (items.length===3)break;
       }
+      // Numbers are local to exactly this displayed list, NOT permanent job
+      // identifiers. A later user "1번" requires a fresh status call and an
+      // identical revision / job ID before the original status is opened.
+      const selectionRevision=createHash('sha256')
+        .update(JSON.stringify(items.map(item=>[item.jobId,item.observedAt])))
+        .digest('hex');
       const recentPublicReadReceipts={
         status:items.length?'available':'none_retained',items,
+        selection:{version:1,mode:'chat_number',revision:selectionRevision,
+          mustRecheckSameChat:true,onRevisionChange:'redisplay_list',
+          originalLookupTool:'jh_station_web_status',startsNewWork:false},
         maxItems:3,maxRetainedMs:3600000,mode:'read_only_same_chat'
       };
       const service=phoneService();
@@ -416,7 +425,9 @@ export function registerStationTools({z, register, session, service}) {
   register('jh_station_worker_status', {
     title: '병원 PC 작업 수신기 연결 확인',
     description: '실제 인증된 PC 수신기의 최근 응답 시각과 실행 어댑터를 읽습니다. 연결 준비 상태는 개별 웹 작업의 성공과 다릅니다. ' +
-      'recentPublicReadReceipts에는 같은 소유자·대화에서 보관 중인 완료된 공개 웹 단일 주소 READ 영수증 최대 3건의 번호·주소 호스트·원래 관찰 시각만 표시합니다. 검색 결과, 만료·실패·미완료 작업과 원문·링크·개인정보는 포함하지 않습니다. 비어 있으면 none_retained이며 과거 조회가 없었음을 의미하지 않습니다. 새 작업을 시작하거나 PC에 접근하지 않습니다.',
+      'recentPublicReadReceipts에는 같은 소유자·대화에서 보관 중인 완료된 공개 웹 단일 주소 READ 영수증 최대 3건의 선택 번호·주소 호스트·원래 관찰 시각만 표시합니다. ' +
+      '사용자가 번호를 고르면 그때 보였던 selection.revision과 목록 내 jobId를 보존하고, 같은 대화에서 이 상태 도구를 다시 호출해 revision과 번호의 jobId가 둘 다 같을 때에만 기존 jh_station_web_status({jobId})로 조회하세요. 달라졌거나 보관 기록이 만료되면 현재 목록을 다시 보여주며 임의 번호 변환·새 작업 재접수는 금지합니다. ' +
+      '검색 결과, 만료·실패·미완료 작업과 원문·링크·개인정보는 포함하지 않습니다. 비어 있으면 none_retained이며 과거 조회가 없었음을 의미하지 않습니다. 새 작업을 시작하거나 PC에 접근하지 않습니다.',
     inputSchema: {}, annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
   }, (args, extra) => invoke('health', args, extra));
   const checkoutInvoke=(action,args,extra)=>Promise.resolve()
