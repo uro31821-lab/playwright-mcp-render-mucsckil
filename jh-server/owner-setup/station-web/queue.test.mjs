@@ -335,3 +335,72 @@ test('history capacity fails closed without evicting existing replay tombstones'
   try { assert.equal(check.prepare('SELECT count(*) AS n FROM station_web_tombstones').get().n, MAX_HISTORY); }
   finally { check.close(); }
 });
+
+/** JH2 G5/T04: exercise the existing durable queue in an isolated temporary
+ * database. Claims and receipts below are synthetic; no worker or public
+ * site is contacted. Do not equate these assertions with a physical PC run. */
+test('JH2 T04-01 identical public request and lost acknowledgement recover only the original job across restart', t => {
+  const f = fixture(t), id = 'synthetic-request-A';
+  const readTask = {kind:'read', urls:['https://www.google.com/']};
+  const enqueue = () => f.queue.enqueue(binding,id,readTask,workerHash,info.hostname);
+  f.queue.heartbeat(workerHash,info);
+  const first = enqueue();
+  assert.equal(first.status,'queued');
+  assert.equal(enqueue().jobId,first.jobId);
+  assert.equal(f.queue.status('other-conversation',first.jobId).status,'job_unavailable');
+  const claim = f.claim();
+  assert.equal(claim.jobId,first.jobId);
+  assert.equal(claim.taskDigest,taskDigest(readTask));
+  assert.equal(enqueue().status,'claimed');
+  assert.equal(f.claim().status,'idle');
+  f.advance(2);
+  const receipt = {jobId:claim.jobId,lease:claim.lease,taskDigest:claim.taskDigest,outcome:'completed',
+    result:{pages:[{requestedUrl:readTask.urls[0],url:readTask.urls[0],title:'Synthetic public read',
+      text:'Synthetic public content only.',capturedAt:claim.claimedAt+1,links:[]}],
+      execution:{...info,startedAt:claim.claimedAt,finishedAt:claim.claimedAt+2}}};
+  assert.equal(f.queue.complete(receipt,workerHash).status,'completed');
+  // Treat the first acknowledgement as lost; restart with no live heartbeat.
+  f.restart();
+  assert.equal(f.queue.ready(workerHash,info.hostname),false);
+  const again=enqueue();
+  assert.equal(again.status,'completed');
+  assert.equal(again.jobId,first.jobId);
+  assert.equal(again.taskDigest,claim.taskDigest);
+  assert.equal(f.queue.complete(receipt,workerHash).status,'completed');
+  assert.equal(f.queue.status(binding,first.jobId).result.pages[0].text,'Synthetic public content only.');
+  assert.equal(f.queue.enqueue(binding,id,{kind:'read',urls:['https://www.koreanair.com/']},workerHash,info.hostname).status,'request_conflict');
+  assert.equal(f.queue.recentCompleted(binding).length,1);
+  f.queue.heartbeat(workerHash,info);
+  assert.equal(f.claim().status,'idle');
+});
+
+test('JH2 T04-02 missing public result remains unknown through restart, late receipt and retention expiry', t => {
+  const f=fixture(t), first=f.enqueue('synthetic-request-A');
+  assert.equal(first.status,'queued');
+  const claim=f.claim();
+  assert.equal(claim.jobId,first.jobId);
+  // A claim is not evidence that the real world action completed.
+  f.advance(LEASE_MS);f.restart();
+  const read=()=>f.queue.status(binding,first.jobId);
+  const retry=()=>f.queue.enqueue(binding,'synthetic-request-A',task,workerHash,info.hostname);
+  const original=read();
+  assert.equal(original.status,'outcome_unknown');
+  assert.equal(original.jobId,first.jobId);
+  assert.equal(Object.hasOwn(original,'result'),false);
+  assert.equal(retry().jobId,first.jobId);
+  assert.equal(retry().status,'outcome_unknown');
+  assert.equal(f.queue.complete(completed(claim),workerHash).status,'outcome_unknown');
+  assert.equal(Object.hasOwn(read(),'result'),false);
+  f.queue.heartbeat(workerHash,info);
+  assert.equal(f.claim().status,'idle');
+  assert.deepEqual(f.queue.recentCompleted(binding),[]);
+  f.advance(RETENTION_MS+1);f.restart();
+  const expired=retry();
+  assert.equal(expired.status,'result_expired');
+  assert.equal(expired.jobId,first.jobId);
+  assert.equal(expired.outcome,'outcome_unknown');
+  assert.equal(Object.hasOwn(expired,'result'),false);
+  assert.equal(f.queue.status('other-conversation',first.jobId).status,'job_unavailable');
+  f.queue.heartbeat(workerHash,info);
+  assert.equal(f.claim().status,'idle');
+});

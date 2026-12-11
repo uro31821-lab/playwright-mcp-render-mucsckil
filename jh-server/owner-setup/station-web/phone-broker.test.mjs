@@ -674,3 +674,46 @@ test('explicit review just before the next worker poll never depends on automati
   await f.poll();expectIdle(f);
   assert.equal(f.broker.view(link.channelId).preparation,'manual_payment');
 });
+
+/** JH2 T04-03: both receiver loss and revision mismatch must be injected
+ * together, then checked separately. Only the existing loopback fixture and
+ * synthetic receipts are used; no physical receiver or external site. */
+test('JH2 T04-03 disconnected receiver and wrong revision never dispatch or silently replay',async t=>{
+  const f=await fixture(t),link=await f.link();
+  const first=await f.act(link,{kind:'control',ref,action:'select',value:'blue'},1);
+  assert.equal(first.status,'queued');
+  const claim=f.queue.claim(f.workerHash,f.worker);
+  assert.equal(claim.jobId,first.jobId);
+  f.completeJob(claim);
+  assert.equal(f.broker.view(link.channelId).job.result.revision,2);
+  f.advance(60000);
+  assert.equal(f.queue.ready(f.workerHash,f.worker.hostname),false);
+  assert.equal(f.broker.view(link.channelId).status,'worker_unavailable');
+  const action={kind:'control',ref,action:'select',value:'green'};
+  const wrong=await f.act(link,action,3);
+  assert.equal(wrong.status,'unavailable');
+  assert.equal(wrong.reason,'phone_session_changed');
+  const offline=await f.act(link,action,2);
+  assert.equal(offline.status,'unavailable');
+  assert.equal(offline.reason,'phone_receiver_update_required');
+  assert.equal(f.broker.view(link.channelId).job.jobId,first.jobId);
+  assert.equal(f.queue.claim(f.workerHash,f.worker).status,'idle');
+  // Reconnection is not approval and must not enqueue a blocked selection.
+  const poll=await f.poll();
+  assert.equal(poll.status,'idle');
+  assert.equal(f.broker.view(link.channelId).job.result.revision,2);
+  assert.equal((await f.act(link,action,3)).reason,'phone_session_changed');
+  assert.equal(f.queue.claim(f.workerHash,f.worker).status,'idle');
+  // Positive control: a new, explicit action with the current revision can
+  // be accepted once in this isolated queue, with no actual browser action.
+  const fresh=await f.act(link,action,2);
+  assert.equal(fresh.status,'queued');
+  assert.notEqual(fresh.jobId,first.jobId);
+  const accepted=f.queue.claim(f.workerHash,f.worker);
+  assert.equal(accepted.jobId,fresh.jobId);
+  assert.equal(accepted.task.sessionId,f.openTask.sessionId);
+  assert.equal(accepted.task.revision,2);
+  assert.equal(f.queue.claim(f.workerHash,f.worker).status,'idle');
+  f.completeJob(accepted);
+  assert.equal(f.broker.view(link.channelId).job.result.revision,3);
+});
