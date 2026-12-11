@@ -9,6 +9,7 @@ import {openEnrollment} from './enrollment.mjs';
 import {normalizeReceiverHealth} from './health.mjs';
 import {normalizeSiteRequest, getCheckoutSites} from '../station-checkout/sites.mjs';
 import {checkoutDraftForUrl} from '../station-checkout/selection.mjs';
+import {SAMSUNG_BUDS4_PRO_BLACK, samsungCheckoutReadiness} from '../station-checkout/samsung-readiness.mjs';
 import {normalizeCheckoutCapabilities, checkoutEntryDigest} from '../station-checkout/capabilities.mjs';
 import {createStationPhone} from './phone-broker.mjs';
 import {createPhoneHttp} from './phone-http.mjs';
@@ -164,8 +165,21 @@ export function createStationBridge({config, queueFor,
     if (request.operation === 'list') return {...selected, sites: selected.sites.map(site => ({...site,
       execution: entryConfiguration(site.id, site.homepage, current, observed)}))};
     const draft = checkoutDraftForUrl(selected.url);
-    return {...selected, ...(draft && selected.site.id===draft.merchantId ? {draft} : {}),
-      execution: entryConfiguration(selected.site.id, selected.url, current, observed)};
+    const execution = entryConfiguration(selected.site.id, selected.url, current, observed);
+    // A read-only description of why this *exact selected* product cannot
+    // proceed. It is deliberately independent of the execution capability
+    // binding and never supplies authorization, a selector or a new URL.
+    const exactSamsung = draft && selected.site.id === 'samsung-kr' &&
+      draft.modelCode === SAMSUNG_BUDS4_PRO_BLACK.modelCode &&
+      selected.url === SAMSUNG_BUDS4_PRO_BLACK.productUrl;
+    const readiness = exactSamsung ? samsungCheckoutReadiness({
+      productUrl: selected.url,
+      profileStatus: execution.status === 'profile_review_required' ? 'not_configured' :
+        execution.status === 'configured' ? 'configured' :
+        execution.status === 'entry_review_required' ? 'needs_review' : 'unavailable'
+    }) : null;
+    return {...selected, ...(draft && selected.site.id===draft.merchantId ?
+      {draft, ...(readiness ? {readiness} : {})} : {}), execution};
   }
   async function worker(req, res) {
     if (enrollmentHandler && await enrollmentHandler(req, res)) return true;
