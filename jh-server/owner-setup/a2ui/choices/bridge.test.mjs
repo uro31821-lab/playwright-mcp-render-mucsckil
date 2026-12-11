@@ -7,6 +7,8 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {z} from 'zod';
 import {syntheticSession, syntheticMetadata} from '../fixtures.mjs';
 import {choicesFixture} from './fixtures.mjs';
+import {chatFirstToolResult,CHAT_NUMBER_HINT} from '../chat-first.mjs';
+import {menuScope} from '../menu-scope.mjs';
 import {createChoicesOutputContract, createChoicesResolveOutputContract} from './output-schema.mjs';
 import {registerChoicesA2uiTools, choicesPilotEnabled, getChoicesWidgetHtml,
   TOOL_NAME, RESOLVE_TOOL_NAME, RESOURCE_URI, PILOT_FLAG, ADAPTER_VERSION} from './bridge.mjs';
@@ -132,4 +134,108 @@ test('complete output schemas and actual SDK validation reject corrupted success
   const rejected = await malformed.call();
   assert.equal(rejected.isError, true);
   assert.match(rejected.content[0].text, /Output validation error/);
+});
+
+/** JH2 T05: compose the real SDK projection, conversation-first display and
+ * existing resolver. Only synthetic supplied snapshots; never execute a choice. */
+function jh2NumberedChoice(result, number) {
+  const original = result.structuredContent;
+  assert.equal(original.status, 'ready');
+  assert.equal(original.a2ui.length, 1);
+  const displayed = chatFirstToolResult(TOOL_NAME, result, {JH_A2UI_PRESENTATION: 'text'});
+  const p = displayed.structuredContent, item = p.model.choices[number - 1];
+  assert.equal(p.a2ui, undefined);
+  assert.deepEqual(p.model, original.model);
+  assert.equal(p.contextBinding, original.contextBinding);
+  assert.ok(displayed.content[0].text.split('\n').includes(number + '. ' + item.label));
+  const ref = displayed.content[0].text.match(/^목록 구분값: (CHO-[A-F0-9]{16})$/m)?.[1];
+  assert.equal(ref, menuScope(TOOL_NAME, p.model, p.contextBinding).ref);
+  assert.ok(displayed.content[0].text.endsWith(CHAT_NUMBER_HINT));
+  assert.equal(p.authorizesExecution, false);
+  return {...selectionFor(p, item.id), displayedChoice:{number,label:item.label,menuRef:ref}};
+}
+function jh2SafeChoice(result) {
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  const p = result.structuredContent;
+  assert.equal(p.status, 'selection_checked_against_supplied_snapshot');
+  assert.equal(p.readOnly, true);
+  assert.equal(p.writesState, false);
+  assert.equal(p.dispatchesTools, false);
+  assert.equal(p.authorizesExecution, false);
+  assert.equal(p.resolution.authorizesExecution, false);
+  assert.equal(p.resolution.externalExecutionAllowed, false);
+  return p.resolution;
+}
+
+test('JH2 T05-01 displayed number 1 resolves only the original value with current same-task supplied evidence', async t => {
+  const f = await fixture(t);
+  for (const domain of ['food','shopping','reservation']) {
+    const request = choicesFixture(domain);
+    request.task.conditionRevision = 3;
+    const saved = structuredClone(request);
+    const selection = jh2NumberedChoice(await f.call(request),1);
+    const fresh = structuredClone(request);
+    fresh.source.observedAt = '2026-12-10T09:10:01+09:00';
+    fresh.source.storeRevision++;
+    const resolved = jh2SafeChoice(await f.resolve(fresh,selection));
+    assert.deepEqual(resolved.value,request.task.menu.choices[0].value);
+    assert.equal(resolved.label,selection.displayedChoice.label);
+    assert.deepEqual(resolved.resolverInput,{threadId:request.task.threadId,taskId:request.task.id,
+      menuId:request.task.menu.id,choiceId:request.task.menu.choices[0].id});
+    assert.equal(resolved.nextAction,'host_review');
+    assert.deepEqual(request,saved);
+  }
+});
+
+test('JH2 T05-02 original text selection refuses crossed chat, changed conditions, reordered menu and crossed list reference', async t => {
+  const f = await fixture(t), request = choicesFixture('food');
+  request.task.conditionRevision=3;
+  const selection=jh2NumberedChoice(await f.call(request),1), before=structuredClone(request);
+  const changed=structuredClone(request);changed.task.conditionRevision=4;
+  const reordered=structuredClone(request);reordered.task.menu.choices.reverse();
+  const valueChanged=structuredClone(request);valueChanged.task.menu.choices[0].value.option.suppliedAmount='1';
+  const differentThread=structuredClone(request);
+  differentThread.source.threadId='synthetic-choice-thread-B';
+  differentThread.task.threadId='synthetic-choice-thread-B';
+  differentThread.task.menu.threadId='synthetic-choice-thread-B';
+  differentThread.task.conditionRevision=4;
+  const other=choicesFixture('shopping');
+  other.task.menu.choices[0].label=request.task.menu.choices[0].label;
+  const otherSelection=jh2NumberedChoice(await f.call(other),1);
+  assert.notEqual(otherSelection.displayedChoice.menuRef,selection.displayedChoice.menuRef);
+  for (const [q,s,meta] of [
+    [changed,selection,syntheticMetadata],
+    [reordered,selection,syntheticMetadata],
+    [valueChanged,selection,syntheticMetadata],
+    [differentThread,selection,syntheticMetadata],
+    [request,selection,{...syntheticMetadata,'openai/session':'synthetic-other-chat'}],
+    [request,{...selection,displayedChoice:{...selection.displayedChoice,number:2}},syntheticMetadata],
+    [other,{...otherSelection,displayedChoice:{...otherSelection.displayedChoice,menuRef:selection.displayedChoice.menuRef}},syntheticMetadata]
+  ]) {
+    const r=await f.resolve(q,s,meta);
+    assert.equal(r.isError,true);
+    assert.equal(r.structuredContent.resolution,undefined);
+    assert.equal(r.structuredContent.writesState,false);
+    assert.equal(r.structuredContent.dispatchesTools,false);
+    assert.equal(r.structuredContent.authorizesExecution,false);
+  }
+  assert.deepEqual(request,before);
+  assert.equal(jh2SafeChoice(await f.resolve(request,selection)).choiceId,selection.choiceId);
+});
+
+test('JH2 T05-03 card-free numbered selection with unknown effect requires original inspection, not replay', async t => {
+  const f=await fixture(t), request=choicesFixture('reservation');
+  request.task.pendingEffectIds=['synthetic-unresolved-effect-A'];
+  const before=structuredClone(request), displayed=await f.call(request);
+  const selection=jh2NumberedChoice(displayed,1);
+  const resolved=jh2SafeChoice(await f.resolve(structuredClone(request),selection));
+  assert.equal(resolved.requiresResultInspection,true);
+  assert.equal(resolved.nextAction,'inspect_result');
+  assert.deepEqual(resolved.pendingEffectIds,['synthetic-unresolved-effect-A']);
+  assert.deepEqual(resolved.value,request.task.menu.choices[0].value);
+  const changed=structuredClone(request);changed.task.pendingEffectIds=[];
+  const stale=await f.resolve(changed,selection);
+  assert.equal(stale.isError,true);
+  assert.equal(stale.structuredContent.resolution,undefined);
+  assert.deepEqual(request,before);
 });
