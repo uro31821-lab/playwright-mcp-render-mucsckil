@@ -125,6 +125,13 @@ jobs:
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs jh-server/owner-setup/station-web-worker/repair-search.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify NotebookLM dedicated Windows logon task using a synthetic local worker
+        shell: powershell
+        env:
+          CI: 'true'
+        run: |
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm-worker/auto-start.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the existing-Node update delivery from reviewed Git inputs
         shell: powershell
         run: |
