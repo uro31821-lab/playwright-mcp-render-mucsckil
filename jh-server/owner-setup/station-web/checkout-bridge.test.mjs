@@ -373,8 +373,21 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
     'a stale 1번 must never silently select the new first job');
   const stale=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:originalList.selection.revision});
-  assert.deepEqual(stale,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.equal(stale.status,'selection_stale');
+  assert.equal(stale.next,'refresh_recent_public_reads');
+  assert.deepEqual(stale.currentMobileChoices.lines,changedList.selection.mobileText.lines,
+    'the same owner/chat can safely see the updated mobile list without a new web job');
+  assert.equal(stale.currentMobileChoices.format,'numbered_plain_text_ko');
+  assert.equal(stale.currentMobileChoices.requiresUserReselection,true);
+  assert.equal(stale.currentMobileChoices.requiresFreshRevision,true);
+  assert.equal(stale.currentMobileChoices.autoSelectAllowed,false);
+  assert.equal(stale.currentMobileChoices.startsNewWork,false);
+  assert.equal(stale.currentMobileChoices.historicalReadOnly,true);
   assert.equal(JSON.stringify(stale).includes(first.jobId),false);
+  assert.equal(JSON.stringify(stale).includes(second.jobId),false);
+  assert.equal(JSON.stringify(stale).includes(changedList.selection.revision),false);
+  assert.equal(JSON.stringify(stale).includes('PRIVATE_QUERY'),false);
+  assert.equal(JSON.stringify(stale).includes('PRIVATE_SOURCE_BODY'),false);
   const staleCompat=await f.compat({operation:'status',selectionNumber:1,
     selectionRevision:originalList.selection.revision},STATION_PEER_MARKER);
   assert.deepEqual(staleCompat,stale);
@@ -382,6 +395,8 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const absent=await f.call('jh_station_web_status',{
     selectionNumber:3,selectionRevision:changedList.selection.revision});
   assert.equal(absent.status,'selection_stale');
+  assert.deepEqual(absent.currentMobileChoices.lines,changedList.selection.mobileText.lines,
+    'a nonexistent number must not fall through to a valid neighboring receipt');
   const refreshed=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
   assert.equal(refreshed.selection.revision,changedList.selection.revision);
   const original=await f.call('jh_station_web_status',{
@@ -423,9 +438,14 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(capped.selection.mustRecheckSameChat,true);
   assert.equal(capped.selection.startsNewWork,false);
   assert.notEqual(capped.selection.revision,changedList.selection.revision);
-  assert.equal((await f.call('jh_station_web_status',{
-    selectionNumber:2,selectionRevision:changedList.selection.revision})).status,
-    'selection_stale');
+  const shifted=await f.call('jh_station_web_status',{
+    selectionNumber:2,selectionRevision:changedList.selection.revision});
+  assert.equal(shifted.status,'selection_stale');
+  assert.deepEqual(shifted.currentMobileChoices.lines,capped.selection.mobileText.lines);
+  assert.equal(shifted.currentMobileChoices.autoSelectAllowed,false);
+  assert.equal(shifted.currentMobileChoices.lines.length,3);
+  assert.equal(JSON.stringify(shifted).includes(third.jobId),false);
+  assert.equal(JSON.stringify(shifted).includes(fourth.jobId),false);
   const thirdChoice=await f.call('jh_station_web_status',{
     selectionNumber:3,selectionRevision:capped.selection.revision});
   assert.equal(thirdChoice.jobId,second.jobId);
