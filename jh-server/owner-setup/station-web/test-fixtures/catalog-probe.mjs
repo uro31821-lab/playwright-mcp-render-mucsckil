@@ -32,6 +32,14 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert.equal((await call(catalogClient, 'jh_station_checkout_sites', {operation: 'resolve'})).status, 'owner_authorization_required');
   const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
+  assert(peerDefinition.description.includes('recentPublicReadReceipts.selection.mobileText.lines'),
+    'the existing peer tool must teach mobile numbered read choices');
+  assert(peerDefinition.description.includes('selectionNumber=선택번호(1~3)'));
+  assert(peerDefinition.description.includes('selectionRevision=원래목록버전'));
+  assert(peerDefinition.description.includes('selection_stale'));
+  assert(peerDefinition.description.includes('mobileReadback.lines'));
+  assert(peerDefinition.description.includes('실제 휴대폰 화면 표시·사용자 터치 확인은 별도 검증'),
+    'tool description must not claim an unobserved physical phone acceptance');
   assert.equal(peerDefinition.annotations.openWorldHint, true);
   assert.equal((await compat(catalogClient, {operation: 'health'})).status, 'owner_authorization_required');
   assert.equal((await compat(catalogClient,{operation:'status',selectionNumber:1,
