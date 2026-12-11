@@ -52,7 +52,7 @@ function evidenceReviewPlan(readiness) {
     next={number:1,id:'original_receipt_review',label:'원본 PC 조회 영수증 대조'};
   }
   const instructions={
-    policy_review:'접근 차단 주장을 독립 확인합니다. 우회하거나 자동 재시도하지 않습니다.',
+    policy_review:'접근 차단 주장을 독립 확인하고, 우회하거나 자동 재시도하지 않고 사이트 정책을 확인합니다.',
     product_public:'등록 PC의 원래 작업에서 정확한 상품 페이지를 실제 읽은 결과가 필요합니다.',
     original_receipt_review:'원래 작업 번호·소유자 대화·등록 PC·정확한 URL·관찰 시각을 독립 대조합니다. 단순 주소나 자체 신고는 인정하지 않습니다.'
   };
