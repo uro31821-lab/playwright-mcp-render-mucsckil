@@ -10,7 +10,7 @@ export const TASK_NAME='JHStation-NotebookLM';
 export const REVIEWED_WORKER=Object.freeze({
   "worker.mjs": "7cdf8e4e9cca16cb1a73dceea61d0c3b08a1e2ea959c612f439fb2a335636506",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
-  "session.mjs": "63063895a8036690bbacfbe42dca7ee9382cecb293a6fa163617160498654ca2",
+  "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
   "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac"
 });
 const fixedStatuses=new Set(['auto_start_not_registered','auto_start_registered','auto_start_requested',
