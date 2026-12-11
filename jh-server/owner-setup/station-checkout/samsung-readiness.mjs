@@ -11,10 +11,10 @@ export const SAMSUNG_BUDS4_PRO_BLACK = Object.freeze({
   purchaseChoiceCandidateUrl:'https://www.samsung.com/sec//indexNonLogin/?loginType=NMOD'
 });
 const own=(v,k)=>Object.hasOwn(v,k);
-function observation(v,url,model=null) {
+function observation(v,url,model=null,state='public_page_read') {
   return v && Object.getPrototypeOf(v)===Object.prototype &&
     Object.keys(v).every(k=>['url','state','modelCode'].includes(k)) &&
-    v.url===url && v.state==='public_page_read' &&
+    v.url===url && v.state===state &&
     (model===null?!own(v,'modelCode'):v.modelCode===model);
 }
 // Read-only diagnostics: ignore claimant-supplied "configured"/success flags.
@@ -33,7 +33,8 @@ export function samsungCheckoutReadiness(raw={}) {
     version:2,mode:'read_only_development',product:item.product+' '+item.color+' '+item.quantity+'개',
     productModel:item.modelCode,
     productEntry:productRead?'public_page_confirmed':
-      exactItem&&v.productObservation?.state==='policy_blocked'?'policy_blocked':'unverified',
+      exactItem&&observation(v.productObservation,item.productUrl,item.modelCode,'policy_blocked')?
+        'policy_blocked':'unverified',
     orderLookup:orderLookupRead?'post_order_lookup_only':'unverified',
     purchaseChoice:choicePageRead?'public_choice_page_not_authenticated':'unverified',
     productToPurchaseChoice:'unverified',

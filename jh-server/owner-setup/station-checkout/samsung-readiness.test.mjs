@@ -68,6 +68,26 @@ test('wrong product observation, extra fields or blocked reads cannot become ver
   assert.equal(samsungCheckoutReadiness({...synthetic(),productObservation:{
     url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode}}).productEntry,'policy_blocked');
 });
+test('a blocked page report must match the exact selected URL, model and evidence shape',()=>{
+  const valid={url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode};
+  assert.equal(samsungCheckoutReadiness({...synthetic(),productObservation:valid}).productEntry,
+    'policy_blocked');
+  for(const productObservation of [
+    {state:'policy_blocked'},
+    {url:item.productUrl,state:'policy_blocked'},
+    {url:item.productUrl+'#redirect',state:'policy_blocked',modelCode:item.modelCode},
+    {url:item.productUrl.replace('www.samsung.com','www.samsung.com.invalid'),
+      state:'policy_blocked',modelCode:item.modelCode},
+    {url:item.productUrl,state:'policy_blocked',modelCode:'SM-R640NZWAKOO'},
+    {...valid,unexpected:'unverified'},
+    Object.assign(Object.create(null),valid)
+  ]) {
+    const x=samsungCheckoutReadiness({...synthetic(),productObservation});
+    assert.equal(x.productEntry,'unverified');
+    assert.equal(x.checkoutCanStart,false);
+    assert.equal(x.paymentSubmissionAllowed,false);
+  }
+});
 test('no private input is echoed, even if caller invents an order',()=>{
   const x=synthetic();x.address='PRIVATE_STREET';x.password='PRIVATE_PASSWORD';
   x.order='SECRET_ORDER';x.paymentCard='SECRET_CARD';
