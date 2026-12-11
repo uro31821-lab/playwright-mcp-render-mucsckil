@@ -111,9 +111,14 @@ test('numbered review plan shows the first missing fact without enabling a real 
 });
 test('two public page observations still cannot establish linked purchase or authentication',()=>{
   const x=samsungCheckoutReadiness(synthetic());
-  assert.equal(x.reviewPlan.stages[0].status,'public_only');
-  assert.equal(x.reviewPlan.stages[1].status,'public_only');
-  assert.equal(x.reviewPlan.next.id,'product_to_choice');
+  assert.equal(x.reviewPlan.stages[0].status,'claimed_public_unverified');
+  assert.equal(x.reviewPlan.stages[1].status,'claimed_public_unverified');
+  assert.equal(x.reviewPlan.next.id,'original_receipt_review');
+  assert.equal(x.reviewPlan.next.number,1);
+  assert.equal(x.reviewPlan.sourceTrust.status,'original_receipt_not_verified');
+  assert.deepEqual(x.reviewPlan.sourceTrust.requiredProof,[
+    'same_owner_and_chat','original_job_id','registered_worker_receipt',
+    'exact_product_and_url','observed_time']);
   assert.equal(x.reviewPlan.stages[2].status,'unverified');
   assert.equal(x.reviewPlan.stages[3].status,'unverified');
   assert.equal(x.reviewPlan.stages[4].status,'unverified');
@@ -135,13 +140,47 @@ test('untrusted success flags and secrets cannot promote or leak into review pla
     orderReview:true,shippingAndDiscount:true,checkoutCanStart:true,
     password:'SECRET_PASSWORD',address:'SECRET_ADDRESS',card:'SECRET_CARD'};
   const x=samsungCheckoutReadiness(raw);
-  assert.equal(x.reviewPlan.next.id,'product_to_choice');
+  assert.equal(x.reviewPlan.next.id,'original_receipt_review');
+  assert.equal(x.reviewPlan.sourceTrust.status,'original_receipt_not_verified');
   assert.equal(x.reviewPlan.stages[3].status,'unverified');
   assert.equal(x.reviewPlan.stages[4].status,'unverified');
   assert.equal(x.reviewPlan.stages[5].status,'unverified');
   assert.equal(x.reviewPlan.stages[6].status,'configured_unverified');
   assert.equal(x.reviewPlan.canActivateMerchantProfile,false);
   assert.equal(JSON.stringify(x.reviewPlan).includes('SECRET'),false);
+});
+
+test('forged original job id, browser claims and source timestamps never attest evidence',()=>{
+  const input={...synthetic(),workerId:'FAKE_WORKER',jobId:'00000000-0000-0000-0000-000000000000',
+    ownerChatBound:true,originalReceiptVerified:true,receiptSource:'trusted',
+    observedAt:Date.now(),profileStatus:'configured',authenticationReturn:'verified',
+    checkoutCompleted:true,approved:true};
+  const x=samsungCheckoutReadiness(input);
+  assert.equal(x.reviewPlan.next.id,'original_receipt_review');
+  assert.equal(x.reviewPlan.sourceTrust.status,'original_receipt_not_verified');
+  assert.equal(x.reviewPlan.sourceTrust.linkedPurchaseRouteVerified,false);
+  assert.equal(x.reviewPlan.canActivateMerchantProfile,false);
+  assert.equal(x.checkoutCanStart,false);
+  assert.equal(x.paymentSubmissionAllowed,false);
+  assert.equal(JSON.stringify(x.reviewPlan).includes('FAKE_WORKER'),false);
+});
+test('a public purchase choice alone cannot skip the exact product receipt',()=>{
+  const x=samsungCheckoutReadiness({productUrl:item.productUrl,
+    purchaseChoiceObservation:{url:item.purchaseChoiceCandidateUrl,state:'public_page_read'}});
+  assert.equal(x.reviewPlan.stages[0].status,'unverified');
+  assert.equal(x.reviewPlan.stages[1].status,'claimed_public_unverified');
+  assert.equal(x.reviewPlan.next.id,'product_public');
+  assert.equal(x.reviewPlan.sourceTrust.purchaseChoiceClaim,'unattested_public_claim');
+  assert.equal(x.reviewPlan.sourceTrust.productClaim,'not_observed');
+});
+test('unattested blocked-page claims remain manual and never trigger any automatic retry',()=>{
+  const x=samsungCheckoutReadiness({...synthetic(),productObservation:{
+    url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode}});
+  assert.equal(x.reviewPlan.next.id,'policy_review');
+  assert.equal(x.reviewPlan.stages[0].status,'claimed_policy_blocked_unverified');
+  assert.equal(x.reviewPlan.sourceTrust.productClaim,'unattested_policy_block_claim');
+  assert.equal(x.reviewPlan.automaticRetryAllowed,false);
+  assert.equal(x.reviewPlan.sourceTrust.linkedPurchaseRouteVerified,false);
 });
 test('all invalid inputs fail closed',()=>{
   for(const x of [null,42,'str',[],new Date(),{profileStatus:'configured'}]){
