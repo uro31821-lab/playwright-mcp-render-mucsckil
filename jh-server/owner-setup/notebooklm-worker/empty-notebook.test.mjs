@@ -41,11 +41,19 @@ function fixture({initial=transient,account=settings.ownerEmail,title='Fixture',
   const gemini={url:()=>'https://gemini.google.com/u/1/app',getByRole:()=>accountControl(geminiAccount)};
   const notebook={
     url:()=>url,async waitForURL(matches){if(!matches(new URL(url)))throw Error('wrong_return');},
+    async waitForFunction(_predicate,args,options){
+      assert.equal(args.url,url);assert.equal(args.title,settings.notebookTitle);
+      assert.equal(options.timeout,12000);assert.equal(options.polling,200);
+      if(title!==args.title)throw Object.assign(Error('synthetic title timeout'),{name:'TimeoutError'});
+      return {async dispose(){}};
+    },
     getByRole(role,{name}) {
       if(role==='link'||name.test('Google Account: Test')) return accountControl(account,true);
       if(name.test('파일 업로드'))return position('upload');
       if(name.test('복사된 텍스트')) return position('pasted');
-      if(name.test('노트북 공유'))return {async click(){assert.equal(url,target);shareOpen=true;events.push('share');}};
+      if(name.test('노트북 공유'))return {async waitFor(options){
+        assert.equal(options.state,'visible');assert.equal(options.timeout,12000);
+      },async click(){assert.equal(url,target);shareOpen=true;events.push('share');}};
       throw Error('unexpected_control');
     },
     locator(sel){
