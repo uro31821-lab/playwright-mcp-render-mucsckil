@@ -30,7 +30,13 @@ function fixture({initial=transient,account=settings.ownerEmail,title='Fixture',
     return {or(){return this;},async waitFor() {
       if (race && autoOpen && !events.includes('dismiss')) {url=transient;throw Error('account_hidden');}
       if (race && url===transient) throw Error('account_hidden');
-    },async getAttribute(){return 'Google Account: Test ('+email+')';}};
+    },async count(){return 1;},async evaluate(read){
+      // Execute the real account evidence reader against the fixture's legacy
+      // control, rather than returning a fabricated verification result.
+      return read({isConnected:true,getAttribute(name){
+        return name==='aria-label'?'Google Account: Test ('+email+')':null;
+      }});
+    }};
   }
   const gemini={url:()=>'https://gemini.google.com/u/1/app',getByRole:()=>accountControl(geminiAccount)};
   const notebook={

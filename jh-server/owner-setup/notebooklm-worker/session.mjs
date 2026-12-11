@@ -54,11 +54,50 @@ export function providerPage(raw, product, expected) {
   return 'other';
 }
 
-async function activeAccount(page, expected) {
+// Read identity only from the exact active account control. A nearby
+// address, account-menu entry, body text, URL slot, or login cookie is not
+// evidence. Preserve the original exact parenthesized owner requirement.
+function ownerLabelMatches(evidence, expected) {
+  const label=evidence?.label;
+  if(typeof label!=='string'||!label.trim()||label.length>2048||
+     !new RegExp('\\('+escapeRE(expected)+'\\)', 'i').test(label))return false;
+  // Reject competing identities even if the expected address is also shown.
+  // The two legacy attributes must not contradict the authoritative IDREF.
+  return [label,evidence.ariaLabel,evidence.title].every(value=>{
+    if(value==null)return true;
+    if(typeof value!=='string'||value.length>2048)return false;
+    const tokens=normalized(value).split(/[\s()<>,;:"\[\]{}]+/u).filter(x=>x.includes('@'));
+    return tokens.every(x=>x.toLowerCase()===expected.toLowerCase());
+  });
+}
+export async function activeAccount(page, expected) {
   const matches = page.getByRole('button', {name:UI.account}).or(page.getByRole('link', {name:UI.account}));
   await matches.waitFor({state:'visible', timeout:12000});
-  const label = await matches.getAttribute('aria-label') || await matches.getAttribute('title');
-  if (!new RegExp('\\('+escapeRE(expected)+'\\)', 'i').test(label ?? '')) fail('owner_account_unverified');
+  if(await matches.count()!==1)fail('owner_account_unverified');
+  const evidence=await matches.evaluate(el=>{
+    const ariaLabel=el.getAttribute('aria-label'),title=el.getAttribute('title');
+    if(!el.isConnected)return null;
+    const labelledBy=el.getAttribute('aria-labelledby');
+    if(labelledBy===null)return {label:ariaLabel||title,ariaLabel,title};
+    // Gemini's current account link has multiple IDREF labels. Resolve
+    // only those exact references, in order, within this document.
+    if(labelledBy.length>2048)return null;
+    const ids=labelledBy.trim().split(/\s+/u);
+    if(ids.length<1||ids.length>8||new Set(ids).size!==ids.length||
+       ids.some(id=>!id||id.length>256))return null;
+    const parts=[];
+    for(const id of ids){
+      const refs=el.ownerDocument.querySelectorAll('#'+CSS.escape(id));
+      if(refs.length!==1||refs[0]===el)return null;
+      const value=refs[0].textContent;
+      if(typeof value!=='string'||!value.trim()||value.length>1024)return null;
+      parts.push(value.replace(/\s+/gu,' ').trim());
+    }
+    const label=parts.join(' ');
+    if(label.length>2048)return null;
+    return {label,ariaLabel,title};
+  });
+  if(!ownerLabelMatches(evidence,expected))fail('owner_account_unverified');
 }
 
 export async function verifyOwnerPages(notebook, gemini, settings) {
