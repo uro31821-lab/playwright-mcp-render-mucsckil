@@ -6,7 +6,8 @@ import {buildOpsChatUpdate} from './delta.mjs';
 import {createOpsDisplayPreferencesSchema,applyOpsDisplayPreferences} from './personal-display.mjs';
 import {createOpsInterfaceReviewSchema,appendOpsInterfaceReview} from './interface-review.mjs';
 import {createOpsRequestSchema,createOpsPreviousSchema,createOpsRequestEnvelopeSchema,
-  MAX_OPS_REQUEST_BYTES} from './request-schema.mjs';
+  MAX_OPS_REQUEST_BYTES, OPS_ENVELOPE_CHUNK_CHARS, MAX_OPS_ENVELOPE_ENCODED_CHARS,
+  MAX_OPS_ENVELOPE_CHUNKS} from './request-schema.mjs';
 import {buildOpsSurface} from './surface.mjs';
 import {createOpsOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
@@ -126,18 +127,48 @@ function failureDetail(stage, code, mismatch) {
 function decodeRequestEnvelope(envelope) {
   const fail = code => {throw Object.assign(new Error('A2UI_OPS_' + code), {code: 'A2UI_OPS_' + code});};
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) ||
-      Object.keys(envelope).length !== 2 || !Object.hasOwn(envelope,'json') ||
-      !Object.hasOwn(envelope,'sha256') || typeof envelope.json !== 'string' ||
-      typeof envelope.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(envelope.sha256))
-    fail('ENVELOPE_INVALID');
-  const {json,sha256} = envelope;
-  if (Buffer.byteLength(json,'utf8') > MAX_OPS_REQUEST_BYTES) fail('DATA_LIMIT');
-  if (hash(json) !== sha256) fail('ENVELOPE_DIGEST_MISMATCH');
+      !Object.hasOwn(envelope,'sha256') || typeof envelope.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(envelope.sha256)) fail('ENVELOPE_INVALID');
+  let json, bytes;
+  if (Object.hasOwn(envelope,'json')) {
+    if (Object.keys(envelope).length !== 2 || typeof envelope.json !== 'string')
+      fail('ENVELOPE_INVALID');
+    json = envelope.json;
+    if (Buffer.byteLength(json,'utf8') > MAX_OPS_REQUEST_BYTES) fail('DATA_LIMIT');
+    bytes = Buffer.from(json,'utf8');
+  } else {
+    if (Object.keys(envelope).length !== 3 || !Object.hasOwn(envelope,'encoding') ||
+        !Object.hasOwn(envelope,'chunks') || envelope.encoding !== 'utf8-base64-chunks' ||
+        !Array.isArray(envelope.chunks) || envelope.chunks.length === 0)
+      fail('ENVELOPE_INVALID');
+    const chunks = envelope.chunks;
+    if (chunks.length > MAX_OPS_ENVELOPE_CHUNKS) fail('DATA_LIMIT');
+    let size = 0;
+    for (let i=0; i<chunks.length; i++) {
+      const chunk = chunks[i], last = i===chunks.length-1;
+      if (typeof chunk !== 'string' || chunk.length < 4 || chunk.length%4 !== 0 ||
+          (!last && chunk.length !== OPS_ENVELOPE_CHUNK_CHARS)) fail('ENVELOPE_INVALID');
+      if (chunk.length > OPS_ENVELOPE_CHUNK_CHARS) fail('DATA_LIMIT');
+      // Padding is only valid at the very end; round-trip check below also
+      // rejects noncanonical pad bits, whitespace and permissive decoding.
+      if (!(last ? /^[A-Za-z0-9+/]+={0,2}$/ : /^[A-Za-z0-9+/]+$/).test(chunk))
+        fail('ENVELOPE_INVALID');
+      size += chunk.length;
+      if (size > MAX_OPS_ENVELOPE_ENCODED_CHARS) fail('DATA_LIMIT');
+    }
+    const encoded = chunks.join('');
+    bytes = Buffer.from(encoded,'base64');
+    if (bytes.length > MAX_OPS_REQUEST_BYTES) fail('DATA_LIMIT');
+    if (bytes.toString('base64') !== encoded) fail('ENVELOPE_INVALID');
+    json = bytes.toString('utf8');
+    if (!Buffer.from(json,'utf8').equals(bytes)) fail('ENVELOPE_INVALID');
+  }
+  if (hash(bytes) !== envelope.sha256) fail('ENVELOPE_DIGEST_MISMATCH');
   let value;
   try { value = JSON.parse(json); }
   catch { fail('ENVELOPE_INVALID'); }
-  // Require the exact compact encoding produced by JSON.stringify. This also
-  // rejects duplicate object keys and ambiguous alternative JSON encodings.
+  // Require the same compact JSON.stringify representation in both modes.
+  // Never repair, normalize, or accept a mismatched original document.
   if (JSON.stringify(value) !== json) fail('ENVELOPE_INVALID');
   return value;
 }
@@ -198,7 +229,7 @@ export function registerOpsA2uiTools({z, register, server, session, env = proces
       '인터페이스 개선 검토는 실제 제공된 반복 입력·재선택 관찰을 interfaceFeedback에 전달할 때만 진행합니다. 원결과의 taskId/sourceRevision/contextBinding 및 현재 목록의 원 업무 ID로 대조합니다. 관찰을 추정하거나 입력값·인증값·개인정보를 넣지 않습니다. 화면 개선 후보만 제시하며 필수 인증·승인·조건 재검토를 생략하지 않습니다. ' +
       '하던 일 또는 계속 요청은 원장에서 현재 대화에 등록된 업무만 이어보기 후보로 사용합니다. 마지막 수정일·첫 항목·상세 선택으로 업무를 추측하지 않으며 최신 원장 확인 전 자동 재개하지 않습니다. ' +
       '원장을 조회하지 못했으면 호출하지 말고 조회 불가를 알려주세요. 가상 작업·예시 상태를 실제 원장으로 넣지 않습니다. ' +
-      '기존 request의 전달 과정에서 문자열 변형이 확인되면 원 생산자가 기존 관리 조회 요청을 JSON.stringify로 한 번 직렬화하고 정확한 UTF-8 SHA-256을 계산한 requestEnvelope를 대신 사용할 수 있습니다. 둘 중 하나만 전달합니다. JSON이나 해시를 모델이 다시 작성·추정하거나 사용자에게 입력시키지 않습니다. 원장 자체를 전달하지 않습니다. 서버는 동일한 원자료·업무 대조를 계속 수행하며 해시 일치가 승인이나 원자료 진실성 확인을 의미하지 않습니다. ' +
+      '기존 request의 전달 과정에서 문자열 변형이 확인되면 원 생산자가 기존 관리 조회 요청을 JSON.stringify로 한 번 직렬화하고 정확한 UTF-8 SHA-256을 계산한 requestEnvelope를 대신 사용할 수 있습니다. 둘 중 하나만 전달합니다. 한글·긴 문자열의 무결성 전달이 불안정한 경우 같은 원 UTF-8 JSON 바이트를 표준 Base64로 변환해 순서대로 8192자씩 분할한 encoding=utf8-base64-chunks와 chunks를 대신 전달할 수 있습니다. SHA-256은 변환 전 정확한 원 바이트의 값입니다. JSON·인코딩·해시를 모델이 다시 작성·추정하거나 사용자에게 입력시키지 않습니다. 원장 자체, 인증값, 접근 불가 또는 정책상 거부된 자료는 전달하지 않습니다. 인코딩은 암호화나 권한 부여, 접근 제한 우회가 아닙니다. 서버는 동일한 원자료·업무 대조를 계속 수행하며 해시 일치가 승인이나 원자료 진실성 확인을 의미하지 않습니다. ' +
       '부분 갱신은 같은 대화의 이전 조회 요청과 당시 결과의 taskId/sourceRevision/contextBinding을 previous에 전달하고 현재 원장 요청을 새로 읽어 비교합니다. 이전 상세 선택이 남아 있고 새 선택이 없으면 상세를 유지합니다. 현재 원장 미확인·결속 불일치·이전 선택 누락이면 전체 목록에서 다시 확인합니다. 이 기능은 저장이나 재실행이 아닙니다. ' +
       '진행 준비와 도구 실행, 사용자 응답 대기와 승인, 작업 완료와 비서 기능 검증을 구분합니다. ' +
       '원자료의 상태를 그대로 보여주며 오늘 파일을 읽었다는 이유로 외부 결과 확인 시각을 갱신하지 않습니다. ' +
