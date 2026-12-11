@@ -223,6 +223,10 @@ test('site choice is read-only, preserves the selected link and distinguishes an
   assert.equal(choice.readiness.orderReview,'unverified');
   assert.equal(choice.readiness.checkoutCanStart,false);
   assert.equal(choice.readiness.liveVerified,false);
+  assert.deepEqual(choice.readiness.reviewPlan.stages.map(s=>s.number),[1,2,3,4,5,6,7,8]);
+  assert.equal(choice.readiness.reviewPlan.next.id,'product_public');
+  assert.equal(choice.readiness.reviewPlan.automaticRetryAllowed,false);
+  assert.equal(choice.readiness.reviewPlan.canActivateMerchantProfile,false);
   assert.deepEqual(await f.compat({operation:'sites',request:{...request,url:buds}}),choice);
   for (const color of ['SM-R640NZWAKOO','SM-R640NZDAKOO']) {
     const other=await f.call('jh_station_checkout_sites',
