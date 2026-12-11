@@ -456,7 +456,14 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       return db.prepare(`SELECT * FROM station_web_jobs
         WHERE scope=? AND state='completed' AND result IS NOT NULL
         ORDER BY terminal_at DESC,created DESC,rowid DESC LIMIT 32`).all(scope)
-        .map(row => snapshot(row,true));
+        .map(row => {
+          // Queue terminal_at, not browser captureAt, determines the exact
+          // one-hour retention cutoff. This is an INTERNAL field on the
+          // verified candidate snapshot, never a new job/lease entitlement.
+          const retainedUntil=row.terminal_at+RETENTION_MS;
+          if (!Number.isSafeInteger(retainedUntil)) throw Error('station_state_unavailable');
+          return {...snapshot(row,true),retainedUntil};
+        });
     });
   }
   // Read-only attestation of one still-claimed Google search. A phone handoff
