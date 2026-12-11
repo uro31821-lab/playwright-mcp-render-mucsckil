@@ -16,6 +16,45 @@ import {createPhoneHttp} from './phone-http.mjs';
 import {phoneId} from './phone-contract.mjs';
 import {createPublicStationPhone} from './public-phone-broker.mjs';
 
+
+// A compact examination of the server's original, owner/chat-scoped PUBLIC
+// web result. The queue has already verified the registered worker, receipt
+// lease and encrypted result. This second check does NOT attest hardware,
+// infer a purchase flow or authorize a new website.
+export function inspectOriginalWebReceipt(raw, expectedUrl) {
+  const report=(status,details={})=>({version:1,mode:'original_job_read_only',
+    status,confirmedPublicRead:status==='original_receipt_matched',
+    checkoutAuthorized:false,merchantProfileAuthorized:false,...details});
+  const target=publicWebContract.allowedUrl(expectedUrl);
+  // Samsung is not on the PUBLIC web allowlist. A receipt, even one allegedly
+  // containing this URL, cannot expand network rights or prove a checkout.
+  if (!target) return report('target_not_allowed',{next:'review_public_web_policy'});
+  if (!raw || raw.status==='job_unavailable' || raw.status==='worker_not_connected')
+    return report('job_unavailable');
+  if (raw.status==='result_expired') return report('original_receipt_expired');
+  if (raw.status!=='completed') return report('original_receipt_not_completed');
+  const digest=publicWebContract.taskDigest({kind:'read',urls:[target]});
+  if (!digest || raw.taskDigest!==digest) return report('original_task_mismatch');
+  const worker=publicWebContract.workerInfo(raw.worker);
+  const execution=raw.result?.execution, pages=raw.result?.pages;
+  if (!worker || !execution || execution.workerId!==worker.workerId ||
+      execution.hostname!==worker.hostname || execution.adapter!==worker.adapter ||
+      !Number.isSafeInteger(execution.startedAt) || !Number.isSafeInteger(execution.finishedAt) ||
+      execution.startedAt>execution.finishedAt || !Array.isArray(pages) || pages.length!==1)
+    return report('original_receipt_unverified');
+  const page=pages[0];
+  if (!page || page.requestedUrl!==target || page.url!==target ||
+      !Number.isSafeInteger(page.capturedAt) ||
+      page.capturedAt<execution.startedAt || page.capturedAt>execution.finishedAt)
+    return report('original_page_mismatch');
+  // Never return page text, links, cookies, task bodies or private identifiers.
+  // The timestamp identifies the previous read, not the current site state.
+  return report('original_receipt_matched',{source:'registered_public_web_worker',
+    worker:{hostname:worker.hostname,adapter:worker.adapter},
+    observedAt:page.capturedAt,scope:'same_owner_chat',
+    siteState:'historical_public_read_only'});
+}
+
 export const WORKER_PATH = '/station/web/worker';
 export const VERIFY_PATH = '/station/web/verify';
 export const VERIFY_TASK = Object.freeze({kind: 'read', urls: Object.freeze(['https://www.google.com/'])});
@@ -126,6 +165,15 @@ export function createStationBridge({config, queueFor,
     const result=queueFor().status(owner.value, args.jobId);
     const handoff=!isCheckout && result.status === 'claimed' ? phoneService()?.handoffStatus?.(owner.value,args.jobId) : null;
     return handoff ? {...result,...handoff,executionStatus:result.status} : result;
+  }
+  function originalReceipt(args, session, metadata) {
+    if (isCheckout) return {status:'original_receipt_unavailable'};
+    const owner=binding(session,metadata);
+    if (owner.error) return {status:owner.error};
+    if (!keys(args,['jobId','expectedUrl']) || !uuid(args?.jobId) ||
+        !line(args?.expectedUrl,2048)) return {status:'invalid_original_receipt_request'};
+    const original=queueFor().status(owner.value,args.jobId);
+    return inspectOriginalWebReceipt(original,args.expectedUrl);
   }
   function health(_args, session, metadata) {
     const owner = binding(session, metadata);
@@ -257,7 +305,7 @@ export function createStationBridge({config, queueFor,
       for (const chunk of chunks) chunk.fill(0);
     }
   }
-  return {submit, status, health, worker, phone, ...(isCheckout ? {sites} : {})};
+  return {submit, status, health, worker, phone, ...(isCheckout ? {sites} : {originalReceipt})};
 }
 
 export function installStationBridge(config, ownerKey) {
@@ -318,6 +366,14 @@ export function registerStationTools({z, register, session, service}) {
     inputSchema: {jobId: z.string().uuid()},
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
   }, (args, extra) => invoke('status', args, extra));
+  register('jh_station_original_web_receipt', {
+    title:'원래 PC 공개 웹 조회 영수증 대조',
+    description:'기존에 실제 접수된 공개 웹 조회 작업의 원본 영수증을 같은 소유자·대화 안에서만 읽기 전용으로 대조합니다. 작업 번호와 기대 URL을 정확히 비교하며 새 검색·재시도·PC 동작은 실행하지 않습니다. ' +
+      '결과가 original_receipt_matched여도 과거 공개 웹 읽기 결과일 뿐 현재 상품 재고·주문서·로그인·결제 검증이 아닙니다. 삼성닷컴처럼 공개 웹 허용 목록 밖인 대상은 target_not_allowed로 표시하고 우회하지 않습니다. ' +
+      '페이지 본문·로그인 정보·개인정보는 반환하지 않습니다.',
+    inputSchema:{jobId:z.string().uuid(),expectedUrl:z.string().url().max(2048)},
+    annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
+  },(args,extra)=>invoke('originalReceipt',args,extra));
   register('jh_station_web_phone', {
     title:'현재 Google 검색의 보안 확인을 휴대폰에 연결',
     description:'현재 소유자와 대화에 묶여 실행 중인 같은 Google 공개 검색의 보안 확인만 휴대폰으로 연결합니다. '+
