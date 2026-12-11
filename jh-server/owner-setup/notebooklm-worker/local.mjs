@@ -8,15 +8,17 @@ export const digest = value => createHash('sha256').update(value).digest('hex');
 export const MAX_PDF = 64 * 1024 * 1024;
 const fail = message => { throw Error(message); };
 
-function privateDirectory(path) {
-  try { mkdirSync(path,{mode:0o700}); }
-  catch (error) { if (error.code !== 'EEXIST') throw error; }
-  const entry = lstatSync(path);
-  if (!entry.isDirectory() || realpathSync(path) !== path ||
+function privateDirectory(path,create=true) {
+  if(create){
+    try { mkdirSync(path,{mode:0o700}); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  const entry = lstatSync(path,{throwIfNoEntry:false});
+  if (!entry?.isDirectory() || realpathSync(path) !== path ||
       (process.platform !== 'win32' && (entry.mode & 0o077))) fail('unsafe_worker_state');
 }
 
-export function localSettings(file) {
+export function localSettings(file,{createState=true}={}) {
   if (!isAbsolute(file) || !lstatSync(file).isFile() || lstatSync(file).size>16384) fail('invalid_settings');
   const config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/u,''));
   if (!isAbsolute(config.stateDirectory) || !lstatSync(config.stateDirectory).isDirectory() ||
@@ -30,7 +32,7 @@ export function localSettings(file) {
       origin.search || origin.pathname !== '/') fail('invalid_station_origin');
   const state = realpathSync(config.stateDirectory);
   const dir = join(state,'notebooklm-worker');
-  privateDirectory(dir);
+  privateDirectory(dir,createState);
   const profile = join(state,'gemini-web-owner-profile');
   if (config.pdfTextExecutable != null && (!isAbsolute(config.pdfTextExecutable) ||
       !lstatSync(config.pdfTextExecutable).isFile() || !/^pdftotext(?:\.exe)?$/i.test(config.pdfTextExecutable.split(/[\\/]/).at(-1)))) fail('invalid_pdf_reader');
