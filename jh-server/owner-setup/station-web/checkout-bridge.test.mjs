@@ -212,7 +212,26 @@ test('site choice is read-only, preserves the selected link and distinguishes an
   assert.deepEqual(choice.draft, {state:'draft',merchantId:'samsung-kr',url:buds,product:'갤럭시 버즈4 프로',
     color:'블랙',modelCode:'SM-R640NZKAKOO',quantity:1,currency:'KRW'});
   assert.deepEqual(choice.execution,direct.execution);
+  // The owner can see exact, fail-closed readiness without enabling a visit.
+  assert.equal(choice.readiness.version,2);
+  assert.equal(choice.readiness.productModel,'SM-R640NZKAKOO');
+  assert.equal(choice.readiness.merchantProfile,'not_configured');
+  assert.equal(choice.readiness.productEntry,'unverified','a selected URL is not proof of a page visit');
+  assert.equal(choice.readiness.purchaseChoice,'unverified');
+  assert.equal(choice.readiness.productToPurchaseChoice,'unverified');
+  assert.equal(choice.readiness.authenticationReturn,'unverified');
+  assert.equal(choice.readiness.orderReview,'unverified');
+  assert.equal(choice.readiness.checkoutCanStart,false);
+  assert.equal(choice.readiness.liveVerified,false);
   assert.deepEqual(await f.compat({operation:'sites',request:{...request,url:buds}}),choice);
+  for (const color of ['SM-R640NZWAKOO','SM-R640NZDAKOO']) {
+    const other=await f.call('jh_station_checkout_sites',
+      {...request,url:buds.replace('SM-R640NZKAKOO',color)});
+    assert.equal(other.draft?.modelCode,color);
+    assert.equal(other.readiness,undefined,'black-only readiness must not label other colors');
+  }
+  assert.equal(direct.readiness,undefined);
+  assert.equal((await f.call('jh_station_checkout_sites',request)).readiness,undefined);
   assert.equal((await f.submit({...openTask(),merchantId:'samsung-kr',url:buds})).status,'checkout_profile_review_required');
   const sites = await f.call('jh_station_checkout_sites', {operation: 'list'});
   assert.equal(sites.sites.length, 6);
