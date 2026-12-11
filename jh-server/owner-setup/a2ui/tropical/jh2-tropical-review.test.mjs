@@ -78,7 +78,9 @@ test('JH2 T02 exact synthetic fixture, SDK contract, independent calculation and
 test('JH2 T02 changed fixed input is blocked through SDK, without a ready view',async t=>{
   const s=await sdk(t,on),x=fixture();x.instruments[0].analysis.result.averages['5']='103';
   const r=await s.call(x);assert.equal(r.isError,true);safe(r);
-  assert.equal(r.structuredContent.status,'JH2_TROPICAL_FIXTURE_OUT_OF_SCOPE');assert.equal(r.structuredContent.model,undefined);
+  assert.equal(r.structuredContent.status,'A2UI_TROPICAL_JH2_FIXTURE_OUT_OF_SCOPE');assert.equal(r.structuredContent.model,undefined);
+  assert.match(r.content[0].text,/JH2 가상 검토 보류/);
+  assert.equal(r.structuredContent.a2ui,undefined);
 });
 test('JH2 T02 existing ordinary requests are unchanged with flag enabled',()=>{
   const a=run(tropicalFixture(),off),b=run(tropicalFixture(),on);
