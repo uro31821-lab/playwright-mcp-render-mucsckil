@@ -145,6 +145,42 @@ async function fixture(t) {
   };
 }
 
+test('legacy NotebookLM readiness uses only the original owner/chat status handler',async()=>{
+  const metadata={'openai/session':'synthetic-notebook-health-chat'},session=()=>({owner:'synthetic-owner'});
+  const safe={status:'ready',mode:'notebook_worker_readiness',workerConfigured:true,
+    recentPollObserved:true,providerAccountVerified:false,notebookVerified:false,readOnly:true,startsNewWork:false,
+    mobileText:{version:1,format:'plain_text_ko',lines:['연결 확인','계정과 노트북은 미확인','새 작업 없음']}};
+  let calls=0,answer={...safe,jobId:'PRIVATE_JOB_ID',privateResult:'PRIVATE_RESULT'};
+  const handler=createStationPeerCompat({service:()=>{throw Error('unexpected Station service');},session,
+    notebookService:()=>({status:(args,getSession,meta)=>{
+      calls++;assert.deepEqual(args,{operation:'health'});assert.equal(getSession,session);assert.equal(meta,metadata);
+      return answer;
+    },submit:()=>{throw Error('unexpected PDF submit');}})});
+  const run=async(input,marker=STATION_PEER_MARKER)=> (await handler(compatArgs(input,marker),{_meta:metadata})).structuredContent;
+  const request={operation:'notebook_health'};
+  assert.deepEqual(await run(request),safe);
+  for (const status of ['worker_not_configured','worker_not_connected']) {
+    answer={...safe,status,workerConfigured:status!=='worker_not_configured',recentPollObserved:false};
+    assert.deepEqual(await run(request),answer);
+  }
+  for (const status of ['owner_authorization_required','chat_session_required']) {
+    answer={status,privateResult:'PRIVATE_RESULT'};
+    assert.deepEqual(await run(request),{status});
+  }
+  answer={status:'job_unavailable',jobId:'PRIVATE_JOB_ID'};
+  const old=await run(request);
+  assert.equal(old.status,'notebook_health_unavailable');assert.equal(old.readOnly,true);
+  assert.equal(old.startsNewWork,false);assert.equal(old.jobId,undefined);
+  answer={...safe,providerAccountVerified:true};
+  assert.deepEqual(await run(request),{status:'service_unavailable'});
+  const before=calls;
+  for (const input of [{...request,jobId:randomUUID()},{...request,file:{file_id:'synthetic'}},
+    {...request,requestId:'synthetic_request'}, {...request,operation:'Notebook_health'}])
+    assert.equal((await run(input)).status,'invalid_station_compat_request');
+  assert.equal((await run(request,STATION_CHECKOUT_MARKER)).status,'invalid_station_compat_request');
+  assert.equal(calls,before);
+  assert.equal(handler({...compatArgs(request),question:'Ordinary question'},{}),null);
+});
 test('original public web receipt is an immutable same-chat, same-PC read only evidence check', async t => {
   const f=await fixture(t);
   const target='https://www.google.com/';
