@@ -8,6 +8,7 @@ import {tropicalText} from './presentation.mjs';
 import {buildTropicalSurface} from './surface.mjs';
 import {createTropicalOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
+import {reviewFixedTropical} from './jh2-tropical-review.mjs';
 
 export const RESOURCE_URI = 'ui://jh-a2ui/tropical-v0.1.1-native-1.html';
 export const LEGACY_RESOURCE_URI = 'ui://jh-a2ui/tropical-v0.1.0.html';
@@ -80,7 +81,7 @@ export function getTropicalWidgetHtml() {
 const failure = (status, text) => ({isError: true, content: [{type: 'text', text: '🏴‍☠️ 열비서: ' + text}],
   structuredContent: {status, readOnly: true, writesState: false, dispatchesTools: false, ordersEnabled: false}});
 
-export function createTropicalToolHandler({session, validateReady}) {
+export function createTropicalToolHandler({session, validateReady, env = process.env}) {
   return (args, extra = {}) => {
     const owner = ownerSessionBinding(session(), extra._meta);
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required'
@@ -89,6 +90,7 @@ export function createTropicalToolHandler({session, validateReady}) {
       if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, 'request'))
         return failure('invalid_tropical_request', '현재 대화에서 확인한 종목·가격 원자료와 규칙 근거를 확인해 주세요.');
       const model = buildTropicalModel(args.request, {bindingKey: owner.digest});
+      const jh2Review = reviewFixedTropical({original: args.request, model, bindingKey: owner.digest, env});
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       const structuredContent = {status: 'ready', model, a2ui: [buildTropicalSurface(model)], contextBinding,
         readOnly: true, writesState: false, dispatchesTools: false, ordersEnabled: false,
@@ -96,11 +98,13 @@ export function createTropicalToolHandler({session, validateReady}) {
           adapter: 'jh-a2ui-tropical-adapter@' + ADAPTER_VERSION,
           protocol: 'A2UI 1.0', sourceRevision: model.sourceRevision}};
       if (validateReady) validateReady(structuredContent);
-      return {content: [{type: 'text', text: tropicalText(model)}], structuredContent,
+      return {content: [{type: 'text', text: tropicalText(model) + (jh2Review === null ? '' : '\n' + jh2Review)}], structuredContent,
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
       const code = typeof error?.code === 'string' && /^A2UI_TROPICAL_[A-Z0-9_]{1,64}$/.test(error.code)
         ? error.code : 'invalid_tropical_request';
+      if (typeof error?.code === 'string' && /^JH2_TROPICAL_(?:FIXTURE_OUT_OF_SCOPE|REVIEW_MISMATCH)$/.test(error.code))
+        return failure(error.code, 'JH2 가상 검토 보류: 고정 원자료와 독립 계산을 확인해 주세요. 실제 시장·주문 검증을 수행하지 않았습니다.');
       return failure(code, '종목 자료의 기준일·정확한 수치·규칙과 체결 근거를 확인해 주세요. 미확인 상태를 체결이나 주문으로 바꾸지 않았습니다.');
     }
   };
@@ -130,6 +134,6 @@ export function registerTropicalA2uiTools({z, register, server, session, env = p
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
-  }, createTropicalToolHandler({session, validateReady: output.validateReady}));
+  }, createTropicalToolHandler({session, validateReady: output.validateReady, env}));
   return true;
 }
