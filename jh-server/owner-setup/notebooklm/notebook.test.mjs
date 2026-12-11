@@ -70,6 +70,39 @@ test('owner session, audience, heartbeat expiry or token change stop acquisition
   assert.equal((await bridge.submit(args,()=>++authorizations===1?session:null,{'openai/session':'fixture-chat'})).status,'owner_authorization_required');
   assert.equal(calls,1);assert.equal(f.queue.claim(active).status,'idle');
 });
+test('NotebookLM health observes only the registered worker without queue writes or downloads',t=>{
+  const f=fixture(t);let active,reads=0;
+  const session={owner:'owner',aud:f.config.serverOrigin,resource:f.config.serverOrigin+'/mcp',
+    client:'synthetic-client',notebookGrant:'synthetic-grant'};
+  const meta={'openai/session':'fixture-chat'},args={operation:'health'};
+  const bridge=createNotebookBridge({config:f.config,workerHash:()=>active,
+    queueFor:options=>{assert.deepEqual(options,{create:false});return f.queue;},
+    fetchOriginal:async()=>{reads++;throw Error('unexpected download');}});
+  const check=()=>bridge.status(args,()=>session,meta);
+  const safe=(result,status,configured,ready)=>{
+    assert.equal(result.status,status);
+    assert.equal(result.workerConfigured,configured);assert.equal(result.recentPollObserved,ready);
+    assert.equal(result.providerAccountVerified,false);assert.equal(result.notebookVerified,false);
+    assert.equal(result.readOnly,true);assert.equal(result.startsNewWork,false);
+    assert.equal(result.mobileText.lines.length,3);assert.equal(result.jobId,undefined);
+    for(const privateValue of [worker,replacement,question,title])assert(!JSON.stringify(result).includes(privateValue));
+  };
+  assert.deepEqual(bridge.status(args,()=>null,meta),{status:'owner_authorization_required'});
+  assert.deepEqual(bridge.status(args,()=>session,{}),{status:'chat_session_required'});
+  assert.deepEqual(bridge.status({...args,jobId:randomUUID()},()=>session,meta),{status:'invalid_notebook_request'});
+  assert.deepEqual(bridge.status({operation:'unknown'},()=>session,meta),{status:'invalid_notebook_request'});
+  safe(check(),'worker_not_configured',false,false);
+  active=worker;safe(check(),'worker_not_connected',true,false);
+  f.queue.claim(worker);
+  const dbFile=join(f.config.stateDir,'private-notebooklm.sqlite'),saved=readFileSync(dbFile);
+  safe(check(),'ready',true,true);
+  f.tick(59999);safe(check(),'ready',true,true);
+  f.tick(1);safe(check(),'worker_not_connected',true,false);
+  assert.deepEqual(readFileSync(dbFile),saved);
+  f.queue.claim(worker);active=replacement;safe(check(),'worker_not_connected',true,false);
+  assert.equal(reads,0);
+  assert.equal(f.queue.claim(active).status,'idle');
+});
 test('private jobs survive restart, expire without raw data and are never reassigned',t=>{
   const f=fixture(t);
   f.queue.claim(worker);
@@ -151,6 +184,11 @@ test('installed status never creates an absent queue and preserves owner and cha
     client:'synthetic-client',notebookGrant:'synthetic-grant'};
   const args={jobId:randomUUID()},metadata={'openai/session':'synthetic-chat'};
   assert.deepEqual(bridge.status(args,()=>session,metadata),{status:'job_unavailable'});
+  const health=bridge.status({operation:'health'},()=>session,metadata);
+  assert.equal(health.status,'worker_not_connected');
+  assert.equal(health.readOnly,true);
+  assert.equal(health.startsNewWork,false);
+  assert.equal(health.providerAccountVerified,false);
   for(const denied of [null,{...session,owner:'another-owner'},{...session,aud:'https://other.invalid'},
     {...session,resource:'https://other.invalid/mcp'},{...session,notebookGrant:''}]){
     assert.deepEqual(bridge.status(args,()=>denied,metadata),{status:'owner_authorization_required'});
