@@ -179,8 +179,14 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   assert.equal(recent.recentPublicReadReceipts.mode,'read_only_same_chat');
   assert.equal(recent.recentPublicReadReceipts.items.length,1);
   assert.deepEqual(recent.recentPublicReadReceipts.items[0],{
-    jobId:queued.jobId,observedAt:startedAt+1,siteHost:'www.google.com',
+    number:1,jobId:queued.jobId,observedAt:startedAt+1,siteHost:'www.google.com',
     verification:'original_receipt_matched',workerHost:f.publicWorker.hostname});
+  assert.equal(recent.recentPublicReadReceipts.selection.mode,'chat_number');
+  assert.equal(recent.recentPublicReadReceipts.selection.mustRecheckSameChat,true);
+  assert.equal(recent.recentPublicReadReceipts.selection.onRevisionChange,'redisplay_list');
+  assert.equal(recent.recentPublicReadReceipts.selection.originalLookupTool,'jh_station_web_status');
+  assert.equal(recent.recentPublicReadReceipts.selection.startsNewWork,false);
+  assert.match(recent.recentPublicReadReceipts.selection.revision,/^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes('DO_NOT_LEAK'),false);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes(f.publicWorker.workerId),false);
   assert.equal((await f.call('jh_station_checkout_worker_status',{})).recentPublicReadReceipts,undefined);
@@ -235,6 +241,71 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
     jobId:queued.jobId,
     expectedUrl:'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'}))
     .confirmedPublicRead,false);
+});
+
+test('numbered recent reads recheck revision before mapping a chat choice to the original job', async t=>{
+  const f=await fixture(t);
+  assert.equal((await f.heartbeat(f.publicWorker)).status,'ready');
+  const before=await f.call('jh_station_worker_status',{});
+  assert.equal(before.recentPublicReadReceipts.status,'none_retained');
+  assert.equal(before.recentPublicReadReceipts.selection,undefined);
+
+  const finish=async target=>{
+    const queued=await f.call('jh_station_submit_web',{
+      requestId:'station_numbered_'+randomUUID().replaceAll('-',''),
+      task:{kind:'read',urls:[target]}});
+    assert.equal(queued.status,'queued');
+    const claimed=await f.http(WORKER_PATH,{operation:'claim',worker:f.publicWorker});
+    assert.equal(claimed.jobId,queued.jobId);
+    const stamp=Math.max(Date.now(),claimed.claimedAt);
+    const message={operation:'complete',jobId:claimed.jobId,lease:claimed.lease,
+      taskDigest:claimed.taskDigest,outcome:'completed',
+      result:{execution:{...f.publicWorker,startedAt:stamp,finishedAt:stamp+1},
+        pages:[{requestedUrl:target,url:target,title:'Synthetic historical read',
+          text:'PRIVATE_SOURCE_BODY_SHOULD_NOT_BE_IN_CHOICES',capturedAt:stamp,links:[]}]}};
+    assert.equal((await f.http(WORKER_PATH,message)).status,'completed');
+    return {jobId:queued.jobId,observedAt:stamp};
+  };
+
+  const first=await finish('https://www.google.com/');
+  const originalList=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
+  assert.equal(originalList.items.length,1);
+  assert.equal(originalList.items[0].number,1);
+  assert.equal(originalList.items[0].jobId,first.jobId);
+  assert.match(originalList.selection.revision,/^[a-f0-9]{64}$/);
+
+  const second=await finish('https://www.naver.com/');
+  const changedList=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
+  assert.deepEqual(changedList.items.map(x=>x.number),[1,2]);
+  assert.deepEqual(changedList.items.map(x=>x.jobId),[second.jobId,first.jobId]);
+  assert.notEqual(changedList.selection.revision,originalList.selection.revision);
+  assert.notEqual(changedList.items[0].jobId,originalList.items[0].jobId,
+    'a stale 1번 must never silently select the new first job');
+  // In the real chat the assistant re-reads worker status and compares both
+  // revision and job ID before using the known original status tool.
+  const refreshed=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
+  assert.equal(refreshed.selection.revision,changedList.selection.revision);
+  const choice2=refreshed.items.find(item=>item.number===2);
+  assert.equal(choice2.jobId,first.jobId);
+  const original=await f.call('jh_station_web_status',{jobId:choice2.jobId});
+  assert.equal(original.status,'completed');
+  assert.equal(original.originalReadEvidence.status,'original_receipt_matched');
+  assert.equal(original.originalReadEvidence.observedAt,first.observedAt);
+  assert.equal(JSON.stringify(refreshed).includes('PRIVATE_SOURCE_BODY'),false);
+
+  const third=await finish('https://www.koreanair.com/');
+  const fourth=await finish('https://www.booking.com/');
+  const capped=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
+  assert.deepEqual(capped.items.map(x=>x.number),[1,2,3]);
+  assert.deepEqual(capped.items.map(x=>x.jobId),[fourth.jobId,third.jobId,second.jobId]);
+  assert.equal(capped.maxItems,3);
+  assert.equal(capped.items.some(x=>x.jobId===first.jobId),false);
+  assert.equal(capped.selection.mustRecheckSameChat,true);
+  assert.equal(capped.selection.startsNewWork,false);
+  assert.notEqual(capped.selection.revision,changedList.selection.revision);
+  assert.equal((await f.call('jh_station_worker_status',{},{
+    ...f.metadata,'openai/session':'foreign-chat'
+  })).recentPublicReadReceipts.items.length,0);
 });
 
 test('real MCP and compatibility phone entry preserve owner scope and cannot carry private input',async t=>{
