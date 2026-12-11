@@ -5,6 +5,11 @@ export const OPS_STATUS_LABELS = {active: '진행 준비', awaiting_user: '사�
   verifying: '검증 단계', paused: '중단', canceled: '취소', completed: '작업 기록상 완료'};
 export const MAX_OPS_TASKS = 30;
 export const MAX_OPS_REQUEST_BYTES = 2 * 1024 * 1024;
+// Fixed ASCII chunks limit the size of each transport string. The decoded
+// byte limit remains identical to the original request contract.
+export const OPS_ENVELOPE_CHUNK_CHARS = 8192;
+export const MAX_OPS_ENVELOPE_ENCODED_CHARS = 4 * Math.ceil(MAX_OPS_REQUEST_BYTES / 3);
+export const MAX_OPS_ENVELOPE_CHUNKS = Math.ceil(MAX_OPS_ENVELOPE_ENCODED_CHARS / OPS_ENVELOPE_CHUNK_CHARS);
 
 function contracts(z) {
   const text = max => z.string().min(1).max(max).regex(/[^\s]/u)
@@ -81,12 +86,21 @@ function contracts(z) {
 /** Alternative transport of an existing compact JSON projection. The digest
  * detects transmission changes; it does not establish authorization or truth. */
 export function createOpsRequestEnvelopeSchema(z) {
-  return z.object({
+  const digest = z.string().regex(/^[a-f0-9]{64}$/)
+    .describe('SHA-256 of the exact original UTF-8 JSON bytes, computed by the producer before transmission.');
+  const plain = z.object({
     json: z.string().min(2).max(MAX_OPS_REQUEST_BYTES)
       .describe('Existing manager.view request serialized once with JSON.stringify; never reconstruct or edit the text.'),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/)
-      .describe('SHA-256 of the exact UTF-8 JSON, computed before transmission by the same producer.')
-  }).strict().describe('Optional lossless transport of the original read-only request. Use instead of request, never both. No raw task ledger or execution instruction.');
+    sha256: digest
+  }).strict();
+  const chunked = z.object({
+    encoding: z.literal('utf8-base64-chunks'),
+    chunks: z.array(z.string().min(4).max(OPS_ENVELOPE_CHUNK_CHARS))
+      .min(1).max(MAX_OPS_ENVELOPE_CHUNKS)
+      .describe('Standard padded Base64 of the same compact UTF-8 JSON bytes, split in order into 8192-character chunks except the final chunk. Generate programmatically; do not infer, repair or reorder chunks.'),
+    sha256: digest
+  }).strict();
+  return z.union([plain,chunked]).describe('Optional lossless transport of the original read-only request. Use instead of request, never both. Plain JSON and chunked Base64 are mutually exclusive. No raw ledger, credentials, unauthorized data or execution instructions. Encoding is not encryption, authorization or a way to bypass access policy.');
 }
 
 export function createOpsRequestSchema(z) {
