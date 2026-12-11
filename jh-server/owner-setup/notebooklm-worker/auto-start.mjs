@@ -128,7 +128,8 @@ try{
     $settings.AllowDemandStart=$true
     $settings.MultipleInstances=2
     $settings.ExecutionTimeLimit='PT0S'
-    $settings.RestartCount=0
+    # Default RestartCount=0; verify the OS readback rather than setting a
+    # restart policy that some scheduler versions reject when the count is zero.
     $settings.StartWhenAvailable=$true
     $settings.WakeToRun=$false
     $settings.DisallowStartIfOnBatteries=$false
