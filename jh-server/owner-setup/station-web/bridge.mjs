@@ -162,11 +162,15 @@ export function createStationBridge({config, queueFor,
   // numbered selection. A revision only detects list movement; it is NOT a
   // grant, a new job, a browser instruction or an attestation of a website.
   function recentReadList(ownerBinding) {
-      const items=[];
+      const items=[],retainedUntil=[];
+      const kst=at=>new Date(at+9*60*60*1000).toISOString().slice(0,16).replace('T',' ');
       for (const job of queueFor().recentCompleted(ownerBinding)) {
         const requestedUrl=job.result?.pages?.length===1 ? job.result.pages[0]?.requestedUrl : null;
         const proof=inspectOriginalWebReceipt(job,requestedUrl);
-        if (proof.status !== 'original_receipt_matched') continue;
+        if (proof.status !== 'original_receipt_matched' ||
+            !Number.isSafeInteger(job.retainedUntil) ||
+            job.retainedUntil<=proof.observedAt) continue;
+        retainedUntil.push(job.retainedUntil);
         items.push({number:items.length+1,jobId:job.jobId,observedAt:proof.observedAt,
           siteHost:new URL(requestedUrl).hostname,
           verification:proof.status,workerHost:proof.worker.hostname});
@@ -189,12 +193,10 @@ export function createStationBridge({config, queueFor,
           // is not executable, does not create a job, and cannot authorize a
           // checkout or replace the server's fresh list-revision comparison.
           mobileText:{version:1,format:'numbered_plain_text_ko',
-            lines:items.map(item=>{
-              const kst=new Date(item.observedAt+9*60*60*1000)
-                .toISOString().slice(0,16).replace('T',' ');
-              return item.number+'번 · '+item.siteHost+' · '+kst+' KST (이전 조회)';
-            }),
-            instruction:'원본을 볼 번호만 선택하세요. 목록이 변경되면 최신 번호를 다시 확인합니다.',
+            lines:items.map((item,i)=>item.number+'번 · '+item.siteHost+
+              ' · '+kst(item.observedAt)+' KST (이전 조회)'+
+              ' · 보관 종료 예정 '+kst(retainedUntil[i])+' KST'),
+            instruction:'보관 종료 예정은 서버의 완료 시각 기준입니다. 만료 전에 번호를 선택하고, 목록이 바뀌면 최신 번호를 다시 확인하세요.',
             requiresFreshRevision:true,startsNewWork:false,
             historicalReadOnly:true}
         }}:{}),
