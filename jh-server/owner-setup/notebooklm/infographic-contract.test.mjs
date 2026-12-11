@@ -42,7 +42,8 @@ test('request digest binds exact notebook, original source, chat, settings and e
   }
   assert(Object.isFrozen(base.intent));assert(Object.isFrozen(base.intent.preferences));
   for(const changed of [{sourceSha256:'bad'},{chatBindingSha256:''},{expiresAt:-1},{expiresAt:2.5},
-    {notebookId:'https://example.test/notebook'},{preferences:{...input.preferences,detail:'unknown'}},
+    {notebookId:'https://example.test/notebook'},{operationId:[input.operationId]},
+    {sourceSha256:[input.sourceSha256]},{chatBindingSha256:[binding]},{preferences:{...input.preferences,detail:'unknown'}},
     {preferences:{...input.preferences,prompt:'x'.repeat(2001)}},{extra:true}])
     assert.equal(bindInfographicIntent({...input,...changed}),null);
 });
@@ -72,7 +73,7 @@ test('a matching original PNG receipt verifies only structure and binding, never
   assert.equal(report.receiptBindingVerified,true);noAuthority(report);
   assert.deepEqual(inspectBoundInfographic(record,binding,receipt,bytes,now),report);
   for(const changed of [{operationId:input.notebookId},{notebookId:input.operationId},{sourceSha256:'c'.repeat(64)},
-    {requestDigest:'0'.repeat(64)},{artifactSha256:'e'.repeat(64)},{byteLength:bytes.length+1},{providerVerified:true}]){
+    {requestDigest:'0'.repeat(64)},{artifactSha256:'e'.repeat(64)},{artifactSha256:[receipt.artifactSha256]},{byteLength:bytes.length+1},{providerVerified:true}]){
     const r=inspectBoundInfographic(record,binding,{...receipt,...changed},bytes,now);
     assert.equal(r.status,'receipt_unverified');noAuthority(r);assert.equal(r.sha256,undefined);
   }
