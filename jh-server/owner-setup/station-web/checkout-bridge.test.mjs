@@ -12,7 +12,7 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {z} from 'zod';
 import {validateOwnerConfiguration, EXPECTED_ORIGIN, EXPECTED_CATALOG} from '../deployment/owner-config.mjs';
-import {installStationBridge, registerStationTools, WORKER_PATH} from './bridge.mjs';
+import {installStationBridge, registerStationTools, WORKER_PATH, inspectOriginalWebReceipt} from './bridge.mjs';
 import {openEnrollment, SETUP_PATH, APPROVE_PATH} from './enrollment.mjs';
 import {createStationPeerCompat, STATION_PEER_MARKER, STATION_CHECKOUT_MARKER} from './compat.mjs';
 import {ADAPTER as PUBLIC_ADAPTER} from './contract.mjs';
@@ -144,6 +144,68 @@ async function fixture(t) {
     claim() {return http(CHECKOUT_PATH, {operation: 'claim', worker: checkoutWorker});},
   };
 }
+
+test('original public web receipt is an immutable same-chat, same-PC read only evidence check', async t => {
+  const f=await fixture(t);
+  const target='https://www.google.com/';
+  const jobId=randomUUID();
+  assert.equal((await f.call('jh_station_original_web_receipt',{jobId,expectedUrl:target})).status,
+    'job_unavailable');
+  assert.equal((await f.call('jh_station_original_web_receipt',{jobId,expectedUrl:target},null)).status,
+    'chat_session_required');
+  assert.equal((await f.call('jh_station_original_web_receipt',{jobId,expectedUrl:
+    'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'})).status,
+    'target_not_allowed');
+  assert.equal((await f.heartbeat(f.publicWorker)).status,'ready');
+  const queued=await f.call('jh_station_submit_web',{requestId:'station_origin_'+randomUUID().replaceAll('-',''),
+    task:{kind:'read',urls:[target]}});
+  assert.equal(queued.status,'queued');
+  assert.equal((await f.call('jh_station_original_web_receipt',{
+    jobId:queued.jobId,expectedUrl:target})).status,'original_receipt_not_completed');
+  const claim=await f.http(WORKER_PATH,{operation:'claim',worker:f.publicWorker});
+  assert.equal(claim.status,'claimed');
+  assert.equal(claim.jobId,queued.jobId);
+  const startedAt=Math.max(Date.now(),claim.claimedAt),finishedAt=startedAt+5;
+  const receipt={operation:'complete',jobId:claim.jobId,lease:claim.lease,
+    taskDigest:claim.taskDigest,outcome:'completed',
+    result:{pages:[{requestedUrl:target,url:target,title:'Synthetic Google home',
+      text:'DO_NOT_LEAK_PRIVATE_RECEIPT_CONTENT',capturedAt:startedAt+1,links:[]}],
+      execution:{...f.publicWorker,startedAt,finishedAt}}};
+  assert.equal((await f.http(WORKER_PATH,receipt)).status,'completed');
+  const original=await f.call('jh_station_web_status',{jobId:queued.jobId});
+  assert.equal(original.status,'completed');
+  const verified=await f.call('jh_station_original_web_receipt',{
+    jobId:queued.jobId,expectedUrl:target});
+  assert.equal(verified.status,'original_receipt_matched');
+  assert.equal(verified.confirmedPublicRead,true);
+  assert.equal(verified.scope,'same_owner_chat');
+  assert.equal(verified.worker.hostname,f.publicWorker.hostname);
+  assert.equal(verified.observedAt,startedAt+1);
+  assert.equal(verified.checkoutAuthorized,false);
+  assert.equal(verified.merchantProfileAuthorized,false);
+  assert.equal(verified.siteState,'historical_public_read_only');
+  assert.equal(JSON.stringify(verified).includes('DO_NOT_LEAK'),false);
+  assert.equal(JSON.stringify(verified).includes(f.publicWorker.workerId),false);
+  assert.equal((await f.call('jh_station_original_web_receipt',{
+    jobId:queued.jobId,expectedUrl:'https://www.naver.com/'})).status,
+    'original_task_mismatch');
+  for (const foreign of [
+    {...f.metadata,'openai/session':'different-chat'},
+    {...f.metadata,'openai/subject':'different-subject'}
+  ])assert.equal((await f.call('jh_station_original_web_receipt',{
+    jobId:queued.jobId,expectedUrl:target},foreign)).status,'job_unavailable');
+  const fakeRedirect=structuredClone(original);
+  fakeRedirect.result.pages[0].url='https://www.google.com/about/';
+  assert.equal(inspectOriginalWebReceipt(fakeRedirect,target).status,'original_page_mismatch');
+  const fakeWorker=structuredClone(original);
+  fakeWorker.result.execution.workerId=randomUUID();
+  assert.equal(inspectOriginalWebReceipt(fakeWorker,target).status,'original_receipt_unverified');
+  // A public web result must never be interpreted as a merchant checkout.
+  assert.equal((await f.call('jh_station_original_web_receipt',{
+    jobId:queued.jobId,
+    expectedUrl:'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'}))
+    .confirmedPublicRead,false);
+});
 
 test('real MCP and compatibility phone entry preserve owner scope and cannot carry private input',async t=>{
   const f=await fixture(t),jobId=randomUUID();
