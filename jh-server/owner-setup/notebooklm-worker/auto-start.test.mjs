@@ -24,7 +24,7 @@ function fixture(t,synthetic=false){
     // bytes when constructing the synthetic reviewed payload.
     const bytes=synthetic?Buffer.from(name==='worker.mjs'?
       "import {writeFileSync} from 'node:fs';import {join,dirname} from 'node:path';\n"+
-      "if(process.argv[2]!=='--watch')process.exit(3);writeFileSync(join(dirname(process.argv[3]),'synthetic-started'),'started',{flag:'wx'});setTimeout(()=>{},10000);\n":
+      "if(process.argv[2]!=='--watch')process.exit(3);writeFileSync(join(dirname(process.argv[3]),'synthetic-started'),'started',{flag:'wx'});setTimeout(()=>{},30000);\n":
       'export const synthetic=true;\n'):
       Buffer.from(readFileSync(join(repoDir,name),'utf8').replace(/\r\n/gu,'\n'));
     writeFileSync(join(dir,name),bytes);
@@ -58,7 +58,7 @@ test('native invocation is fixed, does not use a shell override, and returns no 
     assert(!args.some(x=>/ExecutionPolicy|EncodedCommand/i.test(x)));
     assert.deepEqual(JSON.parse(options.input),req);
     assert(args.at(-1).includes("RegisterTaskDefinition($r.name,$def,2,$sid,$null,3,$null)"));
-    assert(args.at(-1).includes("$settings.RestartCount=0"));
+    assert(args.at(-1).includes("$s.RestartCount -eq 0"));
     assert(args.at(-1).includes("$settings.MultipleInstances=2"));
     return {status:0,stdout:JSON.stringify(ok)};
   };
@@ -95,7 +95,8 @@ test('Windows registers and starts one isolated current-user logon task without 
     }finally{
       // Only this unique synthetic fixture name is removed, never an existing
       // real Station task. Allow the child to finish before directory cleanup.
-      if(created){
+      const query=spawnSync(taskExe,['/Query','/TN',name],{windowsHide:true,timeout:15000});
+      if(created||query.status===0){
         spawnSync(taskExe,['/End','/TN',name],{windowsHide:true,timeout:15000});
         await pause(1500);
         const removal=spawnSync(taskExe,['/Delete','/TN',name,'/F'],{windowsHide:true,timeout:15000});
