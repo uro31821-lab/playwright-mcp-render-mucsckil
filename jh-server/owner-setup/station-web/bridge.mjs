@@ -182,7 +182,22 @@ export function createStationBridge({config, queueFor,
         status:items.length?'available':'none_retained',items,
         ...(items.length?{selection:{version:1,mode:'chat_number',revision:selectionRevision,
           mustRecheckSameChat:true,onRevisionChange:'redisplay_list',
-          originalLookupTool:'jh_station_web_status',startsNewWork:false}}:{}),
+          originalLookupTool:'jh_station_web_status',startsNewWork:false,
+          // A deterministic no-card alternative for mobile ChatGPT clients.
+          // Label derives ONLY from attested host + timestamp, never scraped
+          // title, page body, URL query or owner secrets. This display string
+          // is not executable, does not create a job, and cannot authorize a
+          // checkout or replace the server's fresh list-revision comparison.
+          mobileText:{version:1,format:'numbered_plain_text_ko',
+            lines:items.map(item=>{
+              const kst=new Date(item.observedAt+9*60*60*1000)
+                .toISOString().slice(0,16).replace('T',' ');
+              return item.number+'번 · '+item.siteHost+' · '+kst+' KST (이전 조회)';
+            }),
+            instruction:'원본을 볼 번호만 선택하세요. 목록이 변경되면 최신 번호를 다시 확인합니다.',
+            requiresFreshRevision:true,startsNewWork:false,
+            historicalReadOnly:true}
+        }}:{}),
         maxItems:3,maxRetainedMs:3600000,mode:'read_only_same_chat'
       };
       return recentPublicReadReceipts;
@@ -459,7 +474,8 @@ export function registerStationTools({z, register, session, service}) {
     title: '병원 PC 작업 수신기 연결 확인',
     description: '실제 인증된 PC 수신기의 최근 응답 시각과 실행 어댑터를 읽습니다. 연결 준비 상태는 개별 웹 작업의 성공과 다릅니다. ' +
       'recentPublicReadReceipts에는 같은 소유자·대화에서 보관 중인 완료된 공개 웹 단일 주소 READ 영수증 최대 3건의 선택 번호·주소 호스트·원래 관찰 시각만 표시합니다. ' +
-      '사용자가 번호를 고르면 그때 보였던 selection.revision과 목록 내 jobId를 보존하고, 같은 대화에서 이 상태 도구를 다시 호출해 revision과 번호의 jobId가 둘 다 같을 때에만 기존 jh_station_web_status({jobId})로 조회하세요. 달라졌거나 보관 기록이 만료되면 현재 목록을 다시 보여주며 임의 번호 변환·새 작업 재접수는 금지합니다. ' +
+      '선택 목록에 selection.mobileText.lines가 있으면 휴대폰에서도 카드 대신 번호별 한글 문자 목록을 그대로 보여주고 번호만 선택받으세요. 날짜·시간은 KST의 과거 조회 시각이며 현재 홈페이지 상태가 아닙니다. ' +
+      '사용자가 번호를 고르면 그때 보였던 selection.revision을 보존하고 같은 소유자·대화에서 새로 확인합니다. 현재 연결 도구의 번호 입력칸이 없으면 기존 jh_ask_peer 공개 웹 호환 경로에서 번호와 revision을 전달하세요. 달라졌거나 보관 기록이 만료되면 현재 목록을 다시 보여주며 임의 번호 변환·새 작업 재접수는 금지합니다. ' +
       '검색 결과, 만료·실패·미완료 작업과 원문·링크·개인정보는 포함하지 않습니다. 비어 있으면 none_retained이며 과거 조회가 없었음을 의미하지 않습니다. 새 작업을 시작하거나 PC에 접근하지 않습니다.',
     inputSchema: {}, annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false}
   }, (args, extra) => invoke('health', args, extra));
