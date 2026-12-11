@@ -13,7 +13,8 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'owner_account_unverified','sharing_unverified','private_owner_unverified','notebook_title_unverified','credential_protection_unavailable',
   'source_citation_unverified','owner_page_unverified','invalid_settings','invalid_station_origin','duplicate_job','server_unauthorized',
   'google_account_selection_required','google_sign_in_required','notebook_home','other_provider_page',
-  'profile_busy','worker_response_unavailable','pdf_reader_unavailable']);
+  'profile_busy','worker_response_unavailable','pdf_reader_unavailable','unsafe_worker_state',
+  'worker_probe_rejected','worker_probe_unverified']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 
 async function boundedJson(response, limit) {
@@ -42,10 +43,27 @@ export function transport(settings, token, http=fetch) {
       body:JSON.stringify(payload),signal:AbortSignal.timeout(45000)});
     if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('application/json')) {
       await response.body?.cancel();
-      throw Error(response.status===401?'server_unauthorized':'worker_response_unavailable');
+      if(response.status===401)throw Error('server_unauthorized');
+      if(payload.operation==='probe'&&response.status>=400&&response.status<500&&
+        ![408,429].includes(response.status))throw Error('worker_probe_rejected');
+      throw Error('worker_response_unavailable');
     }
     return boundedJson(response,payload.operation==='claim'?Math.ceil(MAX_PDF/3)*4+32768:32768);
   };
+}
+
+// This operation is safe to repeat: it cannot claim work. Do not confuse
+// the result with a verified Google account, notebook, or worker readiness.
+export async function probeServer(post) {
+  let value;
+  try {value=await post({operation:'probe'});}
+  catch(error){
+    if(['server_unauthorized','worker_probe_rejected'].includes(error?.message))throw error;
+    throw Error('worker_response_unavailable');
+  }
+  if(!value||Object.keys(value).length!==3||value.status!=='server_reachable'||
+    value.readOnly!==true||value.startsNewWork!==false)throw Error('worker_probe_unverified');
+  return {status:'server_reachable',readOnly:true,startsNewWork:false};
 }
 
 export async function runOne({settings, post, ready, run, extract=pdfText, claim=reserve}) {
@@ -97,6 +115,14 @@ async function openPages(settings,background=false) {
 export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings)}={}) {
   let observed=-Infinity;
   return async ()=>{
+    // Recover only before any claim has been sent. Once a claim or receipt
+    // becomes uncertain, retain the old stop/identical-receipt retry boundary.
+    try {await probeServer(post);}
+    catch(error){
+      observed=-Infinity;
+      if(error.message!=='worker_response_unavailable')throw error;
+      return {status:'server_waiting',reason:'worker_response_unavailable'};
+    }
     const ready=async()=>{
       if (now()-observed>=40000 || now()<observed) {
         await visit((notebook,gemini)=>verifyOwnerPages(notebook,gemini,settings));
@@ -131,9 +157,10 @@ async function visitPages(settings,background,use) {
 }
 
 export async function main(command,path) {
-  if (!['--enroll','--check','--once','--watch'].includes(command)) throw Error('invalid_settings');
-  const settings=localSettings(path);
+  if (!['--enroll','--check','--once','--watch','--probe'].includes(command)) throw Error('invalid_settings');
+  const settings=localSettings(path,{createState:command!=='--probe'});
   if (command==='--enroll') return {status:'credential_enrolled',sha256:digest(credential(settings,true))};
+  if (command==='--probe')return probeServer(transport(settings,credential(settings)));
   checkPdfReader(settings);
   if (command==='--check') return visitPages(settings,false,async(notebook,gemini)=>{
     await verifyOwnerPages(notebook,gemini,settings);
@@ -145,12 +172,14 @@ export async function main(command,path) {
     run:(job,bytes,text)=>executeOnNotebook(notebook,gemini,settings,job,bytes,text)
   }));
   const poll=watchPoll(settings,post,use=>visitPages(settings,true,use));
-  let lastStatus;
+  let lastStatus,serverWaits=0;
   for (;;) {
     const result=await poll();
-    if (result.status!==lastStatus || !['idle','profile_busy'].includes(result.status)) console.log(JSON.stringify(result));
+    if (result.status!==lastStatus || !['idle','profile_busy','server_waiting'].includes(result.status))
+      console.log(JSON.stringify(result));
     lastStatus=result.status;
-    await pause(20000);
+    serverWaits=result.status==='server_waiting'?Math.min(serverWaits+1,3):0;
+    await pause(serverWaits?Math.min(60000,20000*2**(serverWaits-1)):20000);
   }
 }
 
