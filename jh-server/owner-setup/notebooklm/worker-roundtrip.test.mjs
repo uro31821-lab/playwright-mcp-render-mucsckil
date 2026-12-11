@@ -12,7 +12,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {z} from 'zod';
 import {createNotebookBridge, registerNotebookTools} from './bridge.mjs';
 import {hash, openNotebookQueue} from './queue.mjs';
-import {runOne, transport} from '../notebooklm-worker/worker.mjs';
+import {probeServer, runOne, transport} from '../notebooklm-worker/worker.mjs';
 import {originalQuote} from '../notebooklm-worker/session.mjs';
 
 function fixturePdf(sentence) {
@@ -107,6 +107,9 @@ test('ordinary MCP and the private worker return one cited result to the origina
       }
       return response;
     });
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    assert.equal(queue.ready(hash(token)),false,'probe cannot certify browser readiness');
+    assert.equal(downloads,0);
     const once = () => runOne({settings, post,
       ready: async () => {if (!ready) throw Error('owner_profile_not_initialized');},
       // The input and Google surface are fixed local fixtures. The worker still
@@ -127,7 +130,7 @@ test('ordinary MCP and the private worker return one cited result to the origina
       }
     });
     await assert.rejects(once(), /owner_profile_not_initialized/);
-    assert.deepEqual(operations, []);
+    assert.deepEqual(operations, ['probe']);
     ready = true;
     assert.deepEqual(await once(), {status: 'idle'});
     const job = await submit();
@@ -137,7 +140,7 @@ test('ordinary MCP and the private worker return one cited result to the origina
     assert.deepEqual(await once(), {status: 'completed'});
     assert.deepEqual(await once(), {status: 'idle'});
     assert.equal(googleCalls, 1);
-    assert.deepEqual(operations, ['claim', 'claim', 'complete', 'complete', 'claim']);
+    assert.deepEqual(operations, ['probe', 'claim', 'claim', 'complete', 'complete', 'claim']);
     const args = {jobId: job.jobId};
     const answer = await call('jh_notebooklm_status', args);
     assert.equal(answer.status, 'completed');
@@ -150,5 +153,69 @@ test('ordinary MCP and the private worker return one cited result to the origina
     if (listener.listening) await new Promise(resolve => listener.close(resolve));
     queue.close();
     rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('authenticated probe is exact and never creates the private job queue',async()=>{
+  const token=randomBytes(32).toString('hex');let queueCalls=0,downloads=0;
+  const bridge=createNotebookBridge({config:{accountDigest:'synthetic-probe-owner'},
+    workerHash:()=>hash(token),queueFor:()=>{queueCalls++;throw Error('queue must not be touched');},
+    fetchOriginal:async()=>{downloads++;throw Error('must not fetch an attachment');}});
+  const server=createServer(async(req,res)=>{
+    if(!await bridge.worker(req,res))res.writeHead(404).end();
+  });
+  try{
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const settings={stationOrigin:'http://127.0.0.1:'+server.address().port};
+    const post=transport(settings,token);
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    await assert.rejects(probeServer(transport(settings,randomBytes(32).toString('hex'))),/server_unauthorized/);
+    await assert.rejects(post({operation:'probe',jobId:randomUUID()}),/worker_probe_rejected/);
+    assert.equal(queueCalls,0);assert.equal(downloads,0);
+  }finally{await new Promise(resolve=>server.close(resolve));}
+});
+
+test('probe cannot refresh readiness or consume a queued PDF',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'jh-notebooklm-probe-expiry-')),key=randomBytes(32);
+  const config={accountDigest:'synthetic-expiry-owner',serverOrigin:'https://station.invalid',stateDir:dir};
+  const token=randomBytes(32).toString('hex'),worker=hash(token);
+  let now=1000,queueCalls=0,downloads=0;
+  const queue=openNotebookQueue(config,key,{clock:()=>now});
+  key.fill(0);
+  const bridge=createNotebookBridge({config,workerHash:()=>worker,
+    queueFor:()=>{queueCalls++;return queue;},
+    fetchOriginal:async()=>{downloads++;throw Error('unexpected PDF fetch');}});
+  const listener=createServer(async(req,res)=>{
+    if(!await bridge.worker(req,res))res.writeHead(404).end();
+  });
+  try{
+    await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+    const post=transport({stationOrigin:'http://127.0.0.1:'+listener.address().port},token);
+    assert.deepEqual(await post({operation:'claim'}),{status:'idle'});
+    assert.equal(queue.ready(worker),true);
+    const bytes=fixturePdf('Synthetic queued source.');
+    const job=queue.enqueue('synthetic-chat',{fileName:'fixture.pdf'},
+      {title:'Synthetic notebook'},'Read only when assigned.',bytes,'synthetic-file',worker);
+    assert.equal(job.status,'queued');
+    const before=queueCalls;
+    now+=59999;
+    assert.equal(queue.ready(worker),true);
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    assert.equal(queueCalls,before);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    now+=1;
+    assert.equal(queue.ready(worker),false,'a probe is not a fresh ready poll');
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    assert.equal(queue.ready(worker),false);
+    assert.equal(queueCalls,before);
+    assert.equal(downloads,0);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    const assigned=await post({operation:'claim'});
+    assert.equal(assigned.status,'claimed');
+    assert.equal(assigned.jobId,job.jobId);
+    assert.equal(queue.ready(worker),true);
+  }finally{
+    await new Promise(resolve=>listener.close(resolve));
+    queue.close();rmSync(dir,{recursive:true,force:true});
   }
 });

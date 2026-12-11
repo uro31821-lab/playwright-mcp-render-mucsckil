@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname} from 'node:path';
 import {setupReader} from './setup-reader.mjs';
@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {credential,digest,localSettings,pdfText,validJob} from './local.mjs';
 import {notebookId,originalQuote,providerPage} from './session.mjs';
-import {runOne,transport,watchPoll} from './worker.mjs';
+import {probeServer,runOne,transport,watchPoll} from './worker.mjs';
 
 const targetId='00000000-0000-4000-8000-000000000001';
 const notebookUrl='https://notebooklm.google.com/notebook/'+targetId;
@@ -184,13 +184,75 @@ test('watch releases its owner profile before every idle wait and retries a busy
     if (busy) throw Error('profile_busy');
     open=true;checks++;open=false;
   };
-  const poll=watchPoll(owner,async()=>{assert.equal(open,false);posts++;return {status:'idle'};},visit,{now:()=>clock});
+  const poll=watchPoll(owner,async payload=>{
+    assert.equal(open,false);
+    if(payload.operation==='probe')return {status:'server_reachable',readOnly:true,startsNewWork:false};
+    assert.equal(payload.operation,'claim');posts++;return {status:'idle'};
+  },visit,{now:()=>clock});
   assert.equal((await poll()).status,'profile_busy');assert.equal(posts,0);
   busy=false;
   assert.equal((await poll()).status,'idle');assert.equal(checks,1);
   clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,1);
   clock+=20000;assert.equal((await poll()).status,'idle');assert.equal(checks,2);
   assert.equal(posts,3);
+});
+
+test('offline probe configuration does not initialize missing local worker state',t=>{
+  const dir=folder(t),file=join(dir,'owner.json');
+  writeFileSync(file,JSON.stringify({...owner,stateDirectory:dir}));
+  assert.throws(()=>localSettings(file,{createState:false}),/unsafe_worker_state/);
+  assert.equal(existsSync(join(dir,'notebooklm-worker')),false);
+  const initialized=localSettings(file);
+  assert.equal(localSettings(file,{createState:false}).dir,initialized.dir);
+  assert.equal(existsSync(join(initialized.dir,'credential.local')),false);
+});
+
+test('probe recognizes only the exact no-work receipt and rejects credentials or unsupported endpoints',async()=>{
+  const safe={status:'server_reachable',readOnly:true,startsNewWork:false};
+  assert.deepEqual(await probeServer(async payload=>{
+    assert.deepEqual(payload,{operation:'probe'});return safe;
+  }),safe);
+  for(const value of [null,{status:'idle'},{...safe,startsNewWork:true},{...safe,jobId:randomUUID()}])
+    await assert.rejects(probeServer(async()=>value),/worker_probe_unverified/);
+  for(const [status,reason] of [[401,'server_unauthorized'],[400,'worker_probe_rejected'],
+    [404,'worker_probe_rejected'],[429,'worker_response_unavailable'],[503,'worker_response_unavailable']]){
+    const post=transport(owner,'synthetic-token',async()=>Response.json({}, {status}));
+    await assert.rejects(probeServer(post),new RegExp(reason));
+  }
+});
+
+test('watch waits for a transient pre-claim probe outage but never retries an uncertain claim',async()=>{
+  const safe={status:'server_reachable',readOnly:true,startsNewWork:false};
+  let calls=[],visits=0,phase='normal',clock=1000;
+  const post=async payload=>{
+    calls.push(payload.operation);
+    if(payload.operation==='probe'){
+      if(phase==='offline')throw Error('Synthetic network outage');
+      if(phase==='unauthorized')throw Error('server_unauthorized');
+      return safe;
+    }
+    assert.equal(payload.operation,'claim');
+    if(phase==='lost_claim')throw Error('Synthetic unknown claim outcome');
+    return {status:'idle'};
+  };
+  const poll=watchPoll(owner,post,async()=>{visits++;},{now:()=>clock});
+  phase='offline';
+  assert.deepEqual(await poll(),{status:'server_waiting',reason:'worker_response_unavailable'});
+  assert.deepEqual(await poll(),{status:'server_waiting',reason:'worker_response_unavailable'});
+  assert.deepEqual(calls,['probe','probe']);assert.equal(visits,0);
+  phase='normal';
+  assert.equal((await poll()).status,'idle');
+  assert.deepEqual(calls,['probe','probe','probe','claim']);assert.equal(visits,1);
+  phase='offline';clock+=20000;
+  assert.equal((await poll()).status,'server_waiting');
+  phase='normal';
+  assert.equal((await poll()).status,'idle');assert.equal(visits,2,'lost connectivity invalidates cached owner observation');
+  phase='lost_claim';const before=calls.length;
+  await assert.rejects(poll(),/Synthetic unknown claim outcome/);
+  assert.deepEqual(calls.slice(before),['probe','claim']);
+  phase='unauthorized';const denied=calls.length;
+  await assert.rejects(poll(),/server_unauthorized/);
+  assert.deepEqual(calls.slice(denied),['probe']);
 });
 
 test('page diagnostics expose a category without disclosing any Google URL or its parameters',()=>{
