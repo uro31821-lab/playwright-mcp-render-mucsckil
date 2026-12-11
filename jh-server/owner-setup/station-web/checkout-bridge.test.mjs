@@ -225,6 +225,9 @@ test('site choice is read-only, preserves the selected link and distinguishes an
   assert.equal(choice.readiness.liveVerified,false);
   assert.deepEqual(choice.readiness.reviewPlan.stages.map(s=>s.number),[1,2,3,4,5,6,7,8]);
   assert.equal(choice.readiness.reviewPlan.next.id,'product_public');
+  assert.equal(choice.readiness.reviewPlan.version,2);
+  assert.equal(choice.readiness.reviewPlan.sourceTrust.status,'original_receipt_not_verified');
+  assert.equal(choice.readiness.reviewPlan.sourceTrust.linkedPurchaseRouteVerified,false);
   assert.equal(choice.readiness.reviewPlan.automaticRetryAllowed,false);
   assert.equal(choice.readiness.reviewPlan.canActivateMerchantProfile,false);
   assert.deepEqual(await f.compat({operation:'sites',request:{...request,url:buds}}),choice);
