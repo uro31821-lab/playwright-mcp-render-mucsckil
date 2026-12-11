@@ -9,6 +9,8 @@ import {z} from 'zod';
 import {syntheticSession,syntheticMetadata} from '../fixtures.mjs';
 import {pickleFixture} from './pickle-fixtures.mjs';
 import {stationFixture} from './fixtures.mjs';
+import {chatFirstToolResult,CHAT_NUMBER_HINT} from '../chat-first.mjs';
+import {menuScope} from '../menu-scope.mjs';
 import {registerHandoffA2uiTools,handoffPilotEnabled,getHandoffWidgetHtml,TOOL_NAME,RESOLVE_TOOL_NAME,RESOURCE_URI,LEGACY_RESOURCE_URI,PILOT_FLAG} from './bridge.mjs';
 
 async function fixture(t,{enabled=true,session=syntheticSession,mutateResult,service}={}){
@@ -236,4 +238,73 @@ test('역순 자료와 같은 조회 시각의 상충 기록은 복구로 판정
   assert.notEqual(pickle.isError,true,JSON.stringify(pickle));
   assert.match(pickle.content[0].text,/Station 진행 비교는 같은 Station 업무에만 적용/);
   assert.equal(pickle.structuredContent.progressSnapshot,undefined);
+});
+
+/** JH2 T05 uses the existing read-only handoff contract; the Station source
+ * here is a synthetic fixture, not a real PC, order or execution channel. */
+function jh2HandoffNumber(result,number=1){
+  const raw=result.structuredContent;
+  assert.equal(raw.status,'ready');
+  assert.equal(raw.a2ui.length,1);
+  const text=chatFirstToolResult(TOOL_NAME,result,{JH_A2UI_PRESENTATION:'text'});
+  const p=text.structuredContent,action=p.model.actions[number-1];
+  assert.equal(p.a2ui,undefined);
+  assert.deepEqual(p.model,raw.model);
+  assert.equal(p.contextBinding,raw.contextBinding);
+  assert.ok(text.content[0].text.split('\n').includes(number+'. '+action.label));
+  const menuRef=text.content[0].text.match(/^목록 구분값: (HOF-[A-F0-9]{16})$/m)?.[1];
+  assert.equal(menuRef,menuScope(TOOL_NAME,p.model,p.contextBinding).ref);
+  assert.ok(text.content[0].text.endsWith(CHAT_NUMBER_HINT));
+  assert.equal(p.authorizesExecution,false);
+  return {...selectionFor(p),actionId:action.id,displayedChoice:{number,label:action.label,menuRef}};
+}
+
+test('JH2 T05-03 Station unknown outcome permits original read only in card-free mode',async t=>{
+  const station=stationFixture('unknown');
+  t.mock.method(Date,'now',()=>station.now);
+  const f=await fixture(t,{service:station.service}),request=structuredClone(station.request);
+  const displayed=await f.call(request);
+  const p=displayed.structuredContent;
+  assert.equal(p.model.safety.requiresResultInspection,true);
+  assert.equal(p.model.safety.currentExternalResultVerified,false);
+  assert.deepEqual(p.model.actions.map(a=>a.id),['inspect-record']);
+  const selection=jh2HandoffNumber(displayed);
+  const before=station.calls.length;
+  const resolved=await f.resolve(structuredClone(request),selection);
+  assert.notEqual(resolved.isError,true,JSON.stringify(resolved));
+  assert.equal(resolved.structuredContent.status,'selection_checked_against_current_source');
+  assert.equal(resolved.structuredContent.authorizesExecution,false);
+  assert.equal(resolved.structuredContent.dispatchesTools,false);
+  const out=resolved.structuredContent.resolution;
+  assert.equal(out.resolution.kind,'station_status');
+  assert.equal(out.externalExecutionAllowed,false);
+  assert.equal(out.automaticReplayAllowed,false);
+  assert.equal(out.requiresResultInspection,true);
+  const reread=station.calls.slice(before);
+  assert.ok(reread.some(c=>c.method==='status'&&c.args.jobId===request.jobId));
+  assert.ok(reread.every(c=>['status','health'].includes(c.method)));
+  assert.deepEqual(request,station.request);
+});
+
+test('JH2 T05-02 handoff text selection cannot be reused after original Station conditions or chat change',async t=>{
+  let station=stationFixture();
+  t.mock.method(Date,'now',()=>station.now);
+  const f=await fixture(t,{service:()=>station.service});
+  const first=await f.call(station.request),old=jh2HandoffNumber(first);
+  const same=await f.resolve(station.request,old);
+  assert.notEqual(same.isError,true,JSON.stringify(same));
+  assert.equal(same.structuredContent.authorizesExecution,false);
+  const crossed=await f.resolve(station.request,old,{...syntheticMetadata,'openai/session':'other-synthetic-chat'});
+  assert.equal(crossed.isError,true);
+  assert.equal(crossed.structuredContent.resolution,undefined);
+  station=stationFixture('changed');
+  const stale=await f.resolve(station.request,old);
+  assert.equal(stale.isError,true);
+  assert.equal(stale.structuredContent.resolution,undefined);
+  assert.equal(stale.structuredContent.dispatchesTools,false);
+  const fresh=await f.call(station.request),next=jh2HandoffNumber(fresh);
+  assert.notEqual(fresh.structuredContent.model.sourceRevision,first.structuredContent.model.sourceRevision);
+  assert.notEqual(next.displayedChoice.menuRef,old.displayedChoice.menuRef);
+  assert.ok(station.calls.every(c=>['status','health'].includes(c.method)));
+  // No new selection is inferred or resolved from the old number.
 });
