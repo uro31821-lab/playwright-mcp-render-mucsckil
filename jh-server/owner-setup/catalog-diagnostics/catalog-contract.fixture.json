@@ -19,6 +19,7 @@
     "jh_station_checkout_sites",
     "jh_station_checkout_status",
     "jh_station_checkout_worker_status",
+    "jh_station_original_web_receipt",
     "jh_station_phone",
     "jh_station_submit_web",
     "jh_station_web_phone",
