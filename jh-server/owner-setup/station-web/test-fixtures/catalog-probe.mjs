@@ -201,6 +201,8 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal(result.status, 'completed');
     assert.equal(result.result.execution.hostname, info.hostname);
     assert.equal(result.result.pages[0].text, done.result.pages[0].text);
+    assert.equal(result.originalReadEvidence,undefined,
+      'a search result cannot become a completed single-URL READ receipt');
     assert.equal((await call(owner, 'jh_station_original_web_receipt',
       {jobId:queued.jobId,expectedUrl:url})).status,'original_task_mismatch',
       'a completed SEARCH cannot be misreported as an exact public READ');
