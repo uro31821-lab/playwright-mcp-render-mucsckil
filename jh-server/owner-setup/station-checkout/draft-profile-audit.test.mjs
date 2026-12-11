@@ -167,4 +167,10 @@ test('the two identical opt-outs require individual owner choices and are never 
   check('owner_option_choices_required',p=>p.pages[0].controls.push(care,split),true);
   check('optional_controls_unverified',p=>p.pages[0].controls.push(care),true);
   check('optional_controls_unverified',p=>p.pages[0].controls.push(care,decline('other','#other')),true);
+  // Public product layouts can add separate buyback or subscription choices.
+  // Three identically labelled opt-outs are not the previously reviewed pair.
+  check('optional_controls_unverified',p=>p.pages[0].controls.push(care,split,
+    decline('tradein','#option-tradein-no')),true);
+  check('optional_controls_unverified',p=>p.pages[0].controls.push(care,split,
+    decline('subscription','#option-subscription-no')),true);
 });
