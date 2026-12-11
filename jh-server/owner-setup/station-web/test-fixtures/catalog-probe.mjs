@@ -32,6 +32,8 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert.equal((await call(catalogClient, 'jh_station_checkout_sites', {operation: 'resolve'})).status, 'owner_authorization_required');
   const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
+  assert(peerDefinition.description.includes('operation=notebook_health'));
+  assert.equal((await compat(catalogClient,{operation:'notebook_health'})).status,'owner_authorization_required');
   assert(peerDefinition.description.includes('recentPublicReadReceipts.selection.mobileText.lines'),
     'the existing peer tool must teach mobile numbered read choices');
   assert(peerDefinition.description.includes('selectionNumber=선택번호(1~3)'));
@@ -190,6 +192,64 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal((await call(owner, 'jh_station_worker_status', {})).status, 'worker_not_connected');
     assert.equal((await compat(owner, {operation: 'health'})).status, 'worker_not_connected');
     assert.equal((await compat(owner, {operation: 'health'}, {})).status, 'chat_session_required');
+    const notebookRequest={operation:'notebook_health'};
+    assert.equal((await compat(owner,notebookRequest,{})).status,'chat_session_required');
+    assert.equal((await compat(owner,{...notebookRequest,jobId:randomUUID()})).status,'invalid_station_compat_request');
+    assert.equal((await call(owner,'jh_ask_peer',{...compatArguments(notebookRequest),
+      question:'Read-only health.\nJH_STATION_CHECKOUT_V1='+JSON.stringify(notebookRequest)})).status,
+      'invalid_station_compat_request');
+    const notebookHealth=await compat(owner,notebookRequest);
+    const notebookDefinition=listed.find(tool=>tool.name==='jh_notebooklm_status');
+    // Release #325 only after #324: exercise the real combined owner host.
+    // A distinct synthetic NotebookLM worker proves that the compatibility
+    // action returns the same observations without borrowing Station liveness.
+    assert(notebookDefinition?.inputSchema?.properties?.operation,
+      'NotebookLM preflight from #324 must be present in the combined candidate');
+    const directHealth=client=>call(client,'jh_notebooklm_status',{operation:'health'});
+    assert.deepEqual(notebookHealth,await directHealth(owner));
+    const notebookToken=randomBytes(36).toString('base64url');
+    const previousNotebookHash=process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+    try{
+      delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+      const unconfigured=await compat(owner,notebookRequest);
+      assert.equal(unconfigured.status,'worker_not_configured');
+      assert.deepEqual(unconfigured,await directHealth(owner));
+      process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(notebookToken);
+      const disconnected=await compat(owner,notebookRequest);
+      assert.equal(disconnected.status,'worker_not_connected');
+      assert.deepEqual(disconnected,await directHealth(owner));
+      const poll=async credential=>{
+        const response=await fetch(base+'/station/notebooklm/worker',{method:'POST',
+          headers:{'content-type':'application/json',authorization:'Bearer '+credential},
+          body:JSON.stringify({operation:'claim'})});
+        return {http:response.status,...await response.json()};
+      };
+      assert.equal((await poll(randomBytes(36).toString('base64url'))).http,401);
+      assert.equal((await compat(owner,notebookRequest)).status,'worker_not_connected');
+      assert.deepEqual(await poll(notebookToken),{http:200,status:'idle'});
+      const ready=await compat(owner,notebookRequest);
+      assert.equal(ready.status,'ready');
+      assert.deepEqual(ready,await directHealth(owner));
+      assert.equal(ready.providerAccountVerified,false);
+      assert.equal(ready.notebookVerified,false);
+      assert.equal(ready.readOnly,true);
+      assert.equal(ready.startsNewWork,false);
+      assert.equal(ready.jobId,undefined);
+      assert.equal(ready.answer,undefined);
+      assert.equal(ready.citations,undefined);
+      assert(!JSON.stringify(ready).includes(notebookToken));
+      assert(!JSON.stringify(ready).includes(checksum(notebookToken)));
+      assert.deepEqual(await poll(notebookToken),{http:200,status:'idle'},
+        'preflight must not enqueue work');
+      // Changing the configured credential invalidates the old readiness.
+      process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(randomBytes(36));
+      assert.equal((await compat(owner,notebookRequest)).status,'worker_not_connected');
+    }finally{
+      if(previousNotebookHash===undefined)delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+      else process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=previousNotebookHash;
+    }
+    assert.equal(notebookHealth.readOnly,true);assert.equal(notebookHealth.startsNewWork,false);
+    assert.equal(notebookHealth.jobId,undefined);
     await enrollThroughOwnerPage();
     const enrolledHealth = await compat(owner, {operation: 'health'});
     assert.equal(enrolledHealth.status, 'ready');
