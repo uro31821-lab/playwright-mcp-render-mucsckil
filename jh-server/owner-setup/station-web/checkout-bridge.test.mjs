@@ -384,7 +384,7 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const fourth=await finish('https://www.booking.com/');
   const capped=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
   assert.deepEqual(capped.items.map(x=>x.number),[1,2,3]);
-  assert.deepEqual(capped.selection.mobileText.lines.map(x=>x.match(/^\\d번/u)?.[0]),['1번','2번','3번']);
+  assert.deepEqual(capped.selection.mobileText.lines.map(x=>x.match(/^\d번/u)?.[0]),['1번','2번','3번']);
   assert(capped.selection.mobileText.lines.every((line,i)=>line.includes(capped.items[i].siteHost)));
   assert(capped.selection.mobileText.lines.every(line=>!line.includes('PRIVATE_SOURCE_BODY')));
   assert.equal(capped.selection.mobileText.historicalReadOnly,true);
