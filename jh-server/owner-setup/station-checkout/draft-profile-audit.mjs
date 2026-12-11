@@ -93,8 +93,19 @@ function planIssue(p,entry,draft,review) {
     const destination=documentPage(p,step.destination);
     if (destination===review) return null;
     if (destination?.phase!=='authentication') return 'order_review_route_unverified';
-    if (!p.network.some(r=>r.mode==='authentication' && r.method==='POST' && r.resourceTypes.includes('document')))
+    // A POST rule elsewhere in the catalog is not evidence that the observed
+    // login landing can submit it. Every authentication POST must originate on
+    // an explicitly reviewed authentication-page origin; one must be on this
+    // exact login page's origin. Never infer or follow a return redirect here.
+    const authOrigins=new Set(p.pages.filter(page=>page.phase==='authentication').map(page=>page.origin));
+    const authPosts=p.network.filter(r=>r.mode==='authentication' && r.method==='POST' &&
+      r.resourceTypes.includes('document'));
+    if(!authPosts.length || !authPosts.some(r=>r.origin===destination.origin))
       return 'authentication_route_missing';
+    if(authPosts.some(r=>!authOrigins.has(r.origin)))return 'authentication_origin_unreviewed';
+    if(authPosts.some(r=>p.network.some(other=>other!==r && other.origin===r.origin &&
+        other.path===r.path && other.method===r.method && other.mode!=='authentication')))
+      return 'authentication_endpoint_conflict';
     // An authentication redirect cannot be proved offline. Require at least
     // one unambiguous, readable fixed review page before live verification.
     if (documentPage(p,review.origin+review.path)!==review) return 'return_review_route_unverified';
