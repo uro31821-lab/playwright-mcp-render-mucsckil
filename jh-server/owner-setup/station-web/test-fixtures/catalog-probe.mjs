@@ -32,6 +32,8 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert.equal((await call(catalogClient, 'jh_station_checkout_sites', {operation: 'resolve'})).status, 'owner_authorization_required');
   const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
+  assert(peerDefinition.description.includes('operation=notebook_health'));
+  assert.equal((await compat(catalogClient,{operation:'notebook_health'})).status,'owner_authorization_required');
   assert(peerDefinition.description.includes('recentPublicReadReceipts.selection.mobileText.lines'),
     'the existing peer tool must teach mobile numbered read choices');
   assert(peerDefinition.description.includes('selectionNumber=선택번호(1~3)'));
@@ -190,6 +192,21 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal((await call(owner, 'jh_station_worker_status', {})).status, 'worker_not_connected');
     assert.equal((await compat(owner, {operation: 'health'})).status, 'worker_not_connected');
     assert.equal((await compat(owner, {operation: 'health'}, {})).status, 'chat_session_required');
+    const notebookRequest={operation:'notebook_health'};
+    assert.equal((await compat(owner,notebookRequest,{})).status,'chat_session_required');
+    assert.equal((await compat(owner,{...notebookRequest,jobId:randomUUID()})).status,'invalid_station_compat_request');
+    assert.equal((await call(owner,'jh_ask_peer',{...compatArguments(notebookRequest),
+      question:'Read-only health.\nJH_STATION_CHECKOUT_V1='+JSON.stringify(notebookRequest)})).status,
+      'invalid_station_compat_request');
+    const notebookHealth=await compat(owner,notebookRequest);
+    const notebookDefinition=listed.find(tool=>tool.name==='jh_notebooklm_status');
+    if(notebookDefinition?.inputSchema?.properties?.operation){
+      assert.deepEqual(notebookHealth,await call(owner,'jh_notebooklm_status',{operation:'health'}));
+    }else{
+      assert.equal(notebookHealth.status,'notebook_health_unavailable');
+    }
+    assert.equal(notebookHealth.readOnly,true);assert.equal(notebookHealth.startsNewWork,false);
+    assert.equal(notebookHealth.jobId,undefined);
     await enrollThroughOwnerPage();
     const enrolledHealth = await compat(owner, {operation: 'health'});
     assert.equal(enrolledHealth.status, 'ready');
