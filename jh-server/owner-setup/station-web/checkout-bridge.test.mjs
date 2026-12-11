@@ -249,6 +249,10 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const before=await f.call('jh_station_worker_status',{});
   assert.equal(before.recentPublicReadReceipts.status,'none_retained');
   assert.equal(before.recentPublicReadReceipts.selection,undefined);
+  assert.deepEqual(await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:'0'.repeat(64)}),{
+    status:'selection_stale',next:'refresh_recent_public_reads'
+  });
 
   const finish=async target=>{
     const queued=await f.call('jh_station_submit_web',{
@@ -273,6 +277,17 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(originalList.items[0].number,1);
   assert.equal(originalList.items[0].jobId,first.jobId);
   assert.match(originalList.selection.revision,/^[a-f0-9]{64}$/);
+  const firstChoice=await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:originalList.selection.revision});
+  assert.equal(firstChoice.status,'completed');
+  assert.equal(firstChoice.selectedReceiptNumber,1);
+  assert.equal(firstChoice.jobId,first.jobId);
+  assert.equal(firstChoice.originalReadEvidence.status,'original_receipt_matched');
+  assert.equal(firstChoice.originalReadEvidence.checkoutAuthorized,false);
+  assert.equal(JSON.stringify(firstChoice.originalReadEvidence).includes('PRIVATE_SOURCE_BODY'),false);
+  assert.equal((await f.call('jh_station_web_status',{jobId:first.jobId,
+    selectionNumber:1,selectionRevision:originalList.selection.revision})).status,
+    'job_unavailable','mixed ID and numbered choice never resolves ambiguously');
 
   const second=await finish('https://www.naver.com/');
   const changedList=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
@@ -281,16 +296,26 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.notEqual(changedList.selection.revision,originalList.selection.revision);
   assert.notEqual(changedList.items[0].jobId,originalList.items[0].jobId,
     'a stale 1번 must never silently select the new first job');
-  // In the real chat the assistant re-reads worker status and compares both
-  // revision and job ID before using the known original status tool.
+  const stale=await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:originalList.selection.revision});
+  assert.deepEqual(stale,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.equal(JSON.stringify(stale).includes(first.jobId),false);
+  const absent=await f.call('jh_station_web_status',{
+    selectionNumber:3,selectionRevision:changedList.selection.revision});
+  assert.equal(absent.status,'selection_stale');
   const refreshed=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
   assert.equal(refreshed.selection.revision,changedList.selection.revision);
-  const choice2=refreshed.items.find(item=>item.number===2);
-  assert.equal(choice2.jobId,first.jobId);
-  const original=await f.call('jh_station_web_status',{jobId:choice2.jobId});
+  const original=await f.call('jh_station_web_status',{
+    selectionNumber:2,selectionRevision:changedList.selection.revision});
   assert.equal(original.status,'completed');
+  assert.equal(original.selectedReceiptNumber,2);
+  assert.equal(original.jobId,first.jobId);
   assert.equal(original.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(original.originalReadEvidence.observedAt,first.observedAt);
+  const latest=await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:changedList.selection.revision});
+  assert.equal(latest.jobId,second.jobId);
+  assert.equal(latest.selectedReceiptNumber,1);
   assert.equal(JSON.stringify(refreshed).includes('PRIVATE_SOURCE_BODY'),false);
 
   const third=await finish('https://www.koreanair.com/');
@@ -303,9 +328,19 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(capped.selection.mustRecheckSameChat,true);
   assert.equal(capped.selection.startsNewWork,false);
   assert.notEqual(capped.selection.revision,changedList.selection.revision);
-  assert.equal((await f.call('jh_station_worker_status',{},{
-    ...f.metadata,'openai/session':'foreign-chat'
-  })).recentPublicReadReceipts.items.length,0);
+  assert.equal((await f.call('jh_station_web_status',{
+    selectionNumber:2,selectionRevision:changedList.selection.revision})).status,
+    'selection_stale');
+  const thirdChoice=await f.call('jh_station_web_status',{
+    selectionNumber:3,selectionRevision:capped.selection.revision});
+  assert.equal(thirdChoice.jobId,second.jobId);
+  assert.equal(thirdChoice.selectedReceiptNumber,3);
+  const foreign={...f.metadata,'openai/session':'foreign-chat'};
+  assert.equal((await f.call('jh_station_worker_status',{},foreign))
+    .recentPublicReadReceipts.items.length,0);
+  const foreignSelection=await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:capped.selection.revision},foreign);
+  assert.deepEqual(foreignSelection,{status:'selection_stale',next:'refresh_recent_public_reads'});
 });
 
 test('real MCP and compatibility phone entry preserve owner scope and cannot carry private input',async t=>{
