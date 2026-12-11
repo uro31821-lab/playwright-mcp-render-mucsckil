@@ -200,10 +200,53 @@ export async function checkStationCatalog({base, config, catalogClient}) {
       'invalid_station_compat_request');
     const notebookHealth=await compat(owner,notebookRequest);
     const notebookDefinition=listed.find(tool=>tool.name==='jh_notebooklm_status');
-    if(notebookDefinition?.inputSchema?.properties?.operation){
-      assert.deepEqual(notebookHealth,await call(owner,'jh_notebooklm_status',{operation:'health'}));
-    }else{
-      assert.equal(notebookHealth.status,'notebook_health_unavailable');
+    // Release #325 only after #324: exercise the real combined owner host.
+    // A distinct synthetic NotebookLM worker proves that the compatibility
+    // action returns the same observations without borrowing Station liveness.
+    assert(notebookDefinition?.inputSchema?.properties?.operation,
+      'NotebookLM preflight from #324 must be present in the combined candidate');
+    const directHealth=client=>call(client,'jh_notebooklm_status',{operation:'health'});
+    assert.deepEqual(notebookHealth,await directHealth(owner));
+    const notebookToken=randomBytes(36).toString('base64url');
+    const previousNotebookHash=process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+    try{
+      delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+      const unconfigured=await compat(owner,notebookRequest);
+      assert.equal(unconfigured.status,'worker_not_configured');
+      assert.deepEqual(unconfigured,await directHealth(owner));
+      process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(notebookToken);
+      const disconnected=await compat(owner,notebookRequest);
+      assert.equal(disconnected.status,'worker_not_connected');
+      assert.deepEqual(disconnected,await directHealth(owner));
+      const poll=async credential=>{
+        const response=await fetch(base+'/station/notebooklm/worker',{method:'POST',
+          headers:{'content-type':'application/json',authorization:'Bearer '+credential},
+          body:JSON.stringify({operation:'claim'})});
+        return {http:response.status,...await response.json()};
+      };
+      assert.equal((await poll(randomBytes(36).toString('base64url'))).http,401);
+      assert.equal((await compat(owner,notebookRequest)).status,'worker_not_connected');
+      assert.deepEqual(await poll(notebookToken),{http:200,status:'idle'});
+      const ready=await compat(owner,notebookRequest);
+      assert.equal(ready.status,'ready');
+      assert.deepEqual(ready,await directHealth(owner));
+      assert.equal(ready.providerAccountVerified,false);
+      assert.equal(ready.notebookVerified,false);
+      assert.equal(ready.readOnly,true);
+      assert.equal(ready.startsNewWork,false);
+      assert.equal(ready.jobId,undefined);
+      assert.equal(ready.answer,undefined);
+      assert.equal(ready.citations,undefined);
+      assert(!JSON.stringify(ready).includes(notebookToken));
+      assert(!JSON.stringify(ready).includes(checksum(notebookToken)));
+      assert.deepEqual(await poll(notebookToken),{http:200,status:'idle'},
+        'preflight must not enqueue work');
+      // Changing the configured credential invalidates the old readiness.
+      process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(randomBytes(36));
+      assert.equal((await compat(owner,notebookRequest)).status,'worker_not_connected');
+    }finally{
+      if(previousNotebookHash===undefined)delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;
+      else process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=previousNotebookHash;
     }
     assert.equal(notebookHealth.readOnly,true);assert.equal(notebookHealth.startsNewWork,false);
     assert.equal(notebookHealth.jobId,undefined);
