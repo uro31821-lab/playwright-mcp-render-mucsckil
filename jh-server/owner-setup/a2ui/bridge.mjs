@@ -8,6 +8,7 @@ import {createRevenueRequestSchema} from './request-schema.mjs';
 import {buildRevenueRequestFromCalendar} from './request-builder.mjs';
 import {createRevenueOutputContract} from './output-schema.mjs';
 import {RENDERER_VERSION} from './renderer.js';
+import {reviewFixedRevenue} from './jh2-revenue-review.mjs';
 
 // New renderer delivery, with previous URI aliases retained for older descriptors.
 export const RESOURCE_URI = 'ui://jh-a2ui/revenue-v0.1.2-native-1.html';
@@ -83,7 +84,7 @@ const failure = (code, message) => ({isError: true,
   content: [{type: 'text', text: '🏴‍☠️ 매출비서: ' + message}],
   structuredContent: {status: code, readOnly: true, writesState: false, dispatchesTools: false}});
 
-export function createRevenueToolHandler({session, validateReady}) {
+export function createRevenueToolHandler({session, validateReady, env = process.env}) {
   return (args, extra = {}) => {
     const owner = ownerSessionBinding(session(), extra._meta);
     if (owner.error) return failure(owner.error, owner.error === 'chat_session_required' ?
@@ -96,6 +97,7 @@ export function createRevenueToolHandler({session, validateReady}) {
         ? buildRevenueRequestFromCalendar(args.request.calendar, {bindingKey: owner.digest})
         : args.request;
       const model = buildRevenueModel(request);
+      const jh2Review = reviewFixedRevenue({original: args.request, request, model, bindingKey: owner.digest, env});
       // No raw identity, credential or conversation identifier is returned to the iframe.
       const contextBinding = hash(owner.digest + '\n' + model.taskId + '\n' + model.sourceRevision);
       const structuredContent = {model, a2ui: [buildRevenueSurface(model)], contextBinding,
@@ -107,11 +109,12 @@ export function createRevenueToolHandler({session, validateReady}) {
       // validates structured error results, so successful payload completeness
       // is enforced here while the advertised object covers both outcomes.
       if (validateReady) validateReady(structuredContent);
-      return {content: [{type: 'text', text: revenueText(model)}], structuredContent,
+      return {content: [{type: 'text', text: revenueText(model) + (jh2Review === null ? '' : '\n' + jh2Review)}], structuredContent,
         _meta: {'openai/widgetAccessible': false}};
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]{3,80}$/.test(error.code) ?
         error.code : 'invalid_revenue_request';
+      if (code.startsWith('JH2_REVENUE_')) return failure(code, 'JH2 가상 검토를 보류했습니다. 고정 시험 원자료와 독립 결과를 확인해 주세요. 실제 매출 또는 실행 완료를 판단하지 않았습니다.');
       return failure(code, '매출 자료의 날짜·집계 기준·진료일 또는 선택 기간을 확인해 주세요. 확인되지 않은 값을 채우지 않았습니다.');
     }
   };
@@ -146,6 +149,6 @@ export function registerA2uiTools({z, register, server, session, env = process.e
     annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
     _meta: {ui: {resourceUri: RESOURCE_URI, visibility: ['model']},
       'openai/outputTemplate': RESOURCE_URI, 'openai/widgetAccessible': false}
-  }, createRevenueToolHandler({session, validateReady: output.validateReady}));
+  }, createRevenueToolHandler({session, validateReady: output.validateReady, env}));
   return true;
 }
