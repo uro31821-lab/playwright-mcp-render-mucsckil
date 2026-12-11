@@ -444,6 +444,21 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       return tombstone ? {status: 'result_expired', jobId, taskDigest: tombstone.task_digest, outcome: tombstone.outcome,...followup} : unavailable();
     });
   }
+  // List only already-completed, retained PUBLIC worker receipts in the
+  // exact owner/chat scope. Never queue, replay or renew a job here. A bounded
+  // candidate scan avoids leaking source bodies, and callers MUST project to
+  // a redacted summary instead of exposing these encrypted result snapshots.
+  function recentCompleted(binding) {
+    if (queueKind !== 'public' || !bindingValid(binding)) return [];
+    return transaction(() => {
+      expire(now());
+      const scope = mac(['scope', binding]);
+      return db.prepare(`SELECT * FROM station_web_jobs
+        WHERE scope=? AND state='completed' AND result IS NOT NULL
+        ORDER BY terminal_at DESC,created DESC,rowid DESC LIMIT 32`).all(scope)
+        .map(row => snapshot(row,true));
+    });
+  }
   // Read-only attestation of one still-claimed Google search. A phone handoff
   // never renews the lease, enqueues a task or changes the immutable receipt.
   // Its private receiver and owner-facing entry both use this same check.
@@ -552,7 +567,7 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
   const cleanup = setInterval(() => { try { transaction(() => expire(now())); } catch { fault = true; } }, 60000);
   cleanup.unref();
   return {ready, health, heartbeat, claim, enqueue, complete, status,
-    ...(queueKind === 'public' ? {publicPhoneContext} : {}),
+    ...(queueKind === 'public' ? {publicPhoneContext,recentCompleted} : {}),
     ...(queueKind === 'checkout' ? {phoneAcquire,phoneRead,phoneRelease,phoneEffect} : {}), close() {
     if (closed) return;
     closed = true; clearInterval(cleanup); observations.clear();
