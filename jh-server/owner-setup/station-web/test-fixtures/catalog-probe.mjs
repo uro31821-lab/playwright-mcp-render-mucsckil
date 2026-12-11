@@ -39,6 +39,9 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert(peerDefinition.description.includes('selection_stale'));
   assert(peerDefinition.description.includes('currentMobileChoices.lines'),
     'same-chat stale receipt choices must be described in existing mobile peer tool');
+  assert(peerDefinition.description.includes('mobileRecovery.lines'),
+    'empty receipt recovery must be visible to existing mobile peer clients');
+  assert(peerDefinition.description.includes('만료 여부를 단정하거나 새 조회를 자동 시작하지 않습니다'));
   assert(peerDefinition.description.includes('이전 번호를 자동 재선택하지 않습니다'));
   assert(peerDefinition.description.includes('새 selection.revision을 확인해야 합니다'));
   assert(peerDefinition.description.includes('mobileReadback.lines'));
@@ -197,9 +200,26 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal((await compat(owner, {operation: 'health'})).status, 'ready', 'the same legacy hash preserves approved enrollment');
     // The original peer action's old tool schema can securely carry the
     // numbered public READ selection, with no additional RPC tool or job.
-    assert.deepEqual(await compat(owner,{operation:'status',selectionNumber:1,
-      selectionRevision:'0'.repeat(64)}),{
-      status:'selection_stale',next:'refresh_recent_public_reads'});
+    const emptySelection={operation:'status',selectionNumber:1,
+      selectionRevision:'0'.repeat(64)};
+    const emptyRecovery={
+      status:'selection_stale',next:'refresh_recent_public_reads',
+      mobileRecovery:{version:1,format:'numbered_plain_text_ko',
+        lines:[
+          '현재 이 대화에서 다시 선택할 수 있는 원본 조회 기록이 없습니다.',
+          '보관 기한이 지났거나 현재 선택 가능한 기록이 없을 수 있습니다.',
+          '새 웹 조회는 별도로 요청할 때만 시작합니다.'
+        ],
+        requiresFreshRevision:true,autoSelectAllowed:false,startsNewWork:false,
+        historicalReadOnly:true}};
+    assert.deepEqual(await compat(owner,emptySelection),emptyRecovery);
+    assert.deepEqual(await call(owner,'jh_station_web_status',{
+      selectionNumber:emptySelection.selectionNumber,
+      selectionRevision:emptySelection.selectionRevision}),emptyRecovery);
+    assert.deepEqual(await compat(other,emptySelection),emptyRecovery,
+      'an empty response must not disclose another conversation');
+    assert.equal((await post({operation:'claim',worker:info})).status,'idle',
+      'recovery must not dispatch replacement web work');
     assert.equal((await compat(owner,{operation:'status',selectionNumber:1,
       selectionRevision:'0'.repeat(64)},{})).status,'chat_session_required');
     assert.equal((await compat(owner,{operation:'status',selectionNumber:'1',

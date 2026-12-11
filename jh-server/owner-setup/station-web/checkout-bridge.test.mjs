@@ -266,15 +266,27 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(before.recentPublicReadReceipts.status,'none_retained');
   assert.equal(before.recentPublicReadReceipts.selection,undefined);
   assert.equal(JSON.stringify(before.recentPublicReadReceipts).includes('mobileText'),false);
-  assert.deepEqual(await f.call('jh_station_web_status',{
-    selectionNumber:1,selectionRevision:'0'.repeat(64)}),{
-    status:'selection_stale',next:'refresh_recent_public_reads'
-  });
+  const emptyRecovery={status:'selection_stale',next:'refresh_recent_public_reads',
+    mobileRecovery:{version:1,format:'numbered_plain_text_ko',
+      lines:[
+        '현재 이 대화에서 다시 선택할 수 있는 원본 조회 기록이 없습니다.',
+        '보관 기한이 지났거나 현재 선택 가능한 기록이 없을 수 있습니다.',
+        '새 웹 조회는 별도로 요청할 때만 시작합니다.'
+      ],
+      requiresFreshRevision:true,autoSelectAllowed:false,startsNewWork:false,historicalReadOnly:true}};
+  const empty=await f.call('jh_station_web_status',{
+    selectionNumber:1,selectionRevision:'0'.repeat(64)});
+  assert.deepEqual(empty,emptyRecovery);
+  assert.equal(empty.currentMobileChoices,undefined);
+  assert.equal(empty.jobId,undefined);
+  assert.equal(empty.result,undefined);
+  assert.equal((await f.http(WORKER_PATH,{operation:'claim',worker:f.publicWorker})).status,'idle',
+    'empty recovery must not enqueue a replacement read');
   // Existing jh_ask_peer has no changed parameter schema. The server accepts
   // only this exact public-web marker, preserving the same owner/chat gate.
   const initialViaCompat=await f.compat({operation:'status',selectionNumber:1,
     selectionRevision:'0'.repeat(64)},STATION_PEER_MARKER);
-  assert.deepEqual(initialViaCompat,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.deepEqual(initialViaCompat,emptyRecovery);
   assert.equal((await f.compat({operation:'status',selectionNumber:1,
     selectionRevision:'0'.repeat(64)},STATION_PEER_MARKER,null)).status,'chat_session_required');
   f.setGrant({...f.initialGrant,resource:f.config.serverOrigin+'/station/mcp'});
@@ -377,6 +389,7 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const stale=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:originalList.selection.revision});
   assert.equal(stale.status,'selection_stale');
+  assert.equal(stale.mobileRecovery,undefined,'nonempty stale results retain the existing choices shape');
   assert.equal(stale.next,'refresh_recent_public_reads');
   assert.deepEqual(stale.currentMobileChoices.lines,changedList.selection.mobileText.lines,
     'the same owner/chat can safely see the updated mobile list without a new web job');
@@ -463,10 +476,12 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
     .recentPublicReadReceipts.items.length,0);
   const foreignSelection=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:capped.selection.revision},foreign);
-  assert.deepEqual(foreignSelection,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.deepEqual(foreignSelection,emptyRecovery,'foreign records cannot be distinguished from no retained receipts');
+  assert.equal(JSON.stringify(foreignSelection).includes(capped.selection.revision),false);
+  assert.equal(JSON.stringify(foreignSelection).includes(fourth.jobId),false);
   const foreignViaCompat=await f.compat({operation:'status',selectionNumber:1,
     selectionRevision:capped.selection.revision},STATION_PEER_MARKER,foreign);
-  assert.deepEqual(foreignViaCompat,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.deepEqual(foreignViaCompat,emptyRecovery);
   assert.equal((await f.http(WORKER_PATH,{operation:'claim',worker:f.publicWorker})).status,'idle',
     'compatibility numbered status must never enqueue browser work');
 });
