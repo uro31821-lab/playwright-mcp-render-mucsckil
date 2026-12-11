@@ -160,10 +160,13 @@ function decodeRequestEnvelope(envelope) {
     bytes = Buffer.from(encoded,'base64');
     if (bytes.length > MAX_OPS_REQUEST_BYTES) fail('DATA_LIMIT');
     if (bytes.toString('base64') !== encoded) fail('ENVELOPE_INVALID');
+  }
+  // Check original-byte integrity before interpreting any decoded text.
+  if (hash(bytes) !== envelope.sha256) fail('ENVELOPE_DIGEST_MISMATCH');
+  if (json === undefined) {
     json = bytes.toString('utf8');
     if (!Buffer.from(json,'utf8').equals(bytes)) fail('ENVELOPE_INVALID');
   }
-  if (hash(bytes) !== envelope.sha256) fail('ENVELOPE_DIGEST_MISMATCH');
   let value;
   try { value = JSON.parse(json); }
   catch { fail('ENVELOPE_INVALID'); }
