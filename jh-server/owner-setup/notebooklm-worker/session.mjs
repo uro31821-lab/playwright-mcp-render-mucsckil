@@ -100,6 +100,33 @@ export async function activeAccount(page, expected) {
   if(!ownerLabelMatches(evidence,expected))fail('owner_account_unverified');
 }
 
+// Account chrome can be ready before NotebookLM mounts its editable title.
+// Wait for the actual visible, exact value on the observed canonical URL,
+// not a fixed sleep, a document title, body text or a relaxed title match.
+async function waitForNotebookTitle(notebook, settings) {
+  const url=notebook.url();
+  if(providerPage(url,'notebook',settings.notebookUrl)!=='target_notebook')
+    fail('other_provider_page');
+  try {
+    const observed=await notebook.waitForFunction(({url,title})=>{
+      if(location.href!==url)return false;
+      return Array.from(document.querySelectorAll('input')).some(el=>{
+        const bounds=el.getBoundingClientRect();
+        return el.value===title&&bounds.width>0&&bounds.height>0&&
+          getComputedStyle(el).visibility==='visible';
+      });
+    },{url,title:settings.notebookTitle},{timeout:12000,polling:200});
+    await observed.dispose();
+  } catch(error) {
+    if(providerPage(notebook.url(),'notebook',settings.notebookUrl)!=='target_notebook')
+      fail('other_provider_page');
+    if(error?.name==='TimeoutError')fail('notebook_title_unverified');
+    throw error;
+  }
+  if(providerPage(notebook.url(),'notebook',settings.notebookUrl)!=='target_notebook')
+    fail('other_provider_page');
+}
+
 export async function verifyOwnerPages(notebook, gemini, settings) {
   const notebookLocation = () => providerPage(notebook.url(),'notebook',settings.notebookUrl);
   const location=notebookLocation();
@@ -137,9 +164,20 @@ export async function verifyOwnerPages(notebook, gemini, settings) {
     await activeAccount(notebook, settings.ownerEmail);
   }
   if (notebookLocation() !== 'target_notebook') fail('other_provider_page');
+  await waitForNotebookTitle(notebook,settings);
+  const share=notebook.getByRole('button',{name:UI.share});
+  // The share button may mount after the title. Do not interact until
+  // both services, the canonical notebook and the exact title are rechecked.
+  await share.waitFor({state:'visible',timeout:12000});
+  if (notebookLocation() !== 'target_notebook' ||
+      providerPage(gemini.url(),'gemini') !== 'gemini') fail('other_provider_page');
+  await activeAccount(gemini,settings.ownerEmail);
+  await activeAccount(notebook,settings.ownerEmail);
+  if (notebookLocation() !== 'target_notebook' ||
+      providerPage(gemini.url(),'gemini') !== 'gemini') fail('other_provider_page');
   const title = await notebook.locator('input:visible').evaluateAll(inputs => inputs.map(el=>el.value));
   if (!title.includes(settings.notebookTitle)) fail('notebook_title_unverified');
-  await notebook.getByRole('button', {name:UI.share}).click();
+  await share.click();
   const dialog = notebook.locator('mat-dialog-container:visible, [role="dialog"]:visible').filter({has:notebook.locator('.recipient-email')}).last();
   try {
     const row = dialog.locator('.recipient-email');
