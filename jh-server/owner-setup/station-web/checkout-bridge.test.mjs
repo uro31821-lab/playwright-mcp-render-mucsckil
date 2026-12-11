@@ -179,8 +179,14 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   assert.equal(recent.recentPublicReadReceipts.mode,'read_only_same_chat');
   assert.equal(recent.recentPublicReadReceipts.items.length,1);
   assert.deepEqual(recent.recentPublicReadReceipts.items[0],{
-    jobId:queued.jobId,observedAt:startedAt+1,siteHost:'www.google.com',
+    number:1,jobId:queued.jobId,observedAt:startedAt+1,siteHost:'www.google.com',
     verification:'original_receipt_matched',workerHost:f.publicWorker.hostname});
+  assert.equal(recent.recentPublicReadReceipts.selection.mode,'chat_number');
+  assert.equal(recent.recentPublicReadReceipts.selection.mustRecheckSameChat,true);
+  assert.equal(recent.recentPublicReadReceipts.selection.onRevisionChange,'redisplay_list');
+  assert.equal(recent.recentPublicReadReceipts.selection.originalLookupTool,'jh_station_web_status');
+  assert.equal(recent.recentPublicReadReceipts.selection.startsNewWork,false);
+  assert.match(recent.recentPublicReadReceipts.selection.revision,/^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes('DO_NOT_LEAK'),false);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes(f.publicWorker.workerId),false);
   assert.equal((await f.call('jh_station_checkout_worker_status',{})).recentPublicReadReceipts,undefined);
