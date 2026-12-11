@@ -64,7 +64,11 @@ const action = (snapshot, label, value) => {
   return task(snapshot.sessionId, 'action', {revision: snapshot.revision, ref: control.ref, action: control.action,
     ...(['fill', 'select'].includes(control.action) ? {value} : {})});
 };
-const directory = t => {const path = realpathSync(mkdtempSync(join(tmpdir(), 'jh-checkout-'))); t.after(() => rmSync(path, {recursive: true, force: true})); return path;};
+const directory = (t, automaticCleanup = true) => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), 'jh-checkout-')));
+  if (automaticCleanup) t.after(() => rmSync(path,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
+  return path;
+};
 
 test('checkout profiles require exact reviewed pages, safe fields and disjoint final request rules', () => {
   assert.ok(validateCheckoutProfile(profile()));
@@ -383,9 +387,16 @@ async function liveBrowser(t, profiles = [profile()], fixtureOptions = {}, engin
     }
     const context = await realChromium.launchPersistentContext(path, actual); contexts.push(context); return context;
   }};
-  const engine = createCheckoutBrowser({chromium, userDataRoot: directory(t), profiles, request: f.request,
+  // The real Chromium profile may still be writing while close() is pending.
+  // Close the engine before removing its private synthetic test directory.
+  // Keep this paired cleanup in one hook to avoid hook-registration ordering.
+  const userDataRoot=directory(t,false);
+  const engine = createCheckoutBrowser({chromium, userDataRoot, profiles, request: f.request,
     lookup: async () => [{address: '142.250.1.10', family: 4}], ...engineOptions});
-  t.after(() => engine.close());
+  t.after(async () => {
+    try {await engine.close();}
+    finally {rmSync(userDataRoot,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
+  });
   return {engine, contexts, launched, ...f};
 }
 
