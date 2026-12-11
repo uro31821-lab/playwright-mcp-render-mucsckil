@@ -22,10 +22,13 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   const compat = (client, payload, metadata = meta) => call(client, 'jh_ask_peer', compatArguments(payload), metadata);
   const listed = (await catalogClient.listTools()).tools;
   assert.deepEqual(listed.filter(tool => tool.name.startsWith('jh_station_')).map(tool => tool.name).sort(),
-    ['jh_station_checkout_prepare', 'jh_station_checkout_sites', 'jh_station_checkout_status', 'jh_station_checkout_worker_status', 'jh_station_phone',
+    ['jh_station_checkout_prepare', 'jh_station_checkout_sites', 'jh_station_checkout_status', 'jh_station_checkout_worker_status', 'jh_station_original_web_receipt', 'jh_station_phone',
       'jh_station_submit_web', 'jh_station_web_phone', 'jh_station_web_status', 'jh_station_worker_status']);
   assert.equal((await call(catalogClient, 'jh_station_submit_web', request)).status, 'owner_authorization_required');
   assert.equal((await call(catalogClient, 'jh_station_web_phone', {operation: 'open', jobId: randomUUID()})).status, 'owner_authorization_required');
+  assert.equal((await call(catalogClient, 'jh_station_original_web_receipt',
+    {jobId: randomUUID(),expectedUrl:'https://www.google.com/'})).status,
+    'owner_authorization_required');
   assert.equal((await call(catalogClient, 'jh_station_checkout_sites', {operation: 'resolve'})).status, 'owner_authorization_required');
   const peerDefinition = listed.find(tool => tool.name === 'jh_ask_peer');
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
@@ -198,6 +201,14 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     assert.equal(result.status, 'completed');
     assert.equal(result.result.execution.hostname, info.hostname);
     assert.equal(result.result.pages[0].text, done.result.pages[0].text);
+    assert.equal((await call(owner, 'jh_station_original_web_receipt',
+      {jobId:queued.jobId,expectedUrl:url})).status,'original_task_mismatch',
+      'a completed SEARCH cannot be misreported as an exact public READ');
+    assert.equal((await call(other, 'jh_station_original_web_receipt',
+      {jobId:queued.jobId,expectedUrl:'https://www.google.com/'})).status,'job_unavailable');
+    assert.equal((await call(owner, 'jh_station_original_web_receipt',
+      {jobId:queued.jobId,expectedUrl:'https://www.samsung.com/sec/buds/galaxy-buds4/buy/?modelCode=SM-R640NZKAKOO'}))
+      .status,'target_not_allowed');
     assert.equal((await call(owner, 'jh_station_web_status', {jobId: queued.jobId},
       {...meta, 'openai/session': 'other-chat'})).status, 'job_unavailable');
     assert.equal((await compat(owner, {operation: 'status', jobId: queued.jobId})).status, 'completed');
