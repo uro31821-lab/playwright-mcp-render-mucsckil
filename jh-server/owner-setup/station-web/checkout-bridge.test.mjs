@@ -190,11 +190,14 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   const mobile=recent.recentPublicReadReceipts.selection.mobileText;
   assert.equal(mobile.version,1);
   assert.equal(mobile.format,'numbered_plain_text_ko');
-  assert.deepEqual(mobile.lines,[
-    '1번 · www.google.com · '+
+  assert.equal(mobile.lines.length,1);
+  assert(mobile.lines[0].startsWith('1번 · www.google.com · '+
     new Date(startedAt+1+9*60*60*1000).toISOString().slice(0,16).replace('T',' ')+
-    ' KST (이전 조회)'
-  ]);
+    ' KST (이전 조회)'));
+  assert.match(mobile.lines[0],
+    / · 보관 종료 예정 \d{4}-\d{2}-\d{2} \d{2}:\d{2} KST$/u);
+  assert(mobile.instruction.includes('서버의 완료 시각 기준'));
+  assert(mobile.instruction.includes('만료 전에'));
   assert.equal(mobile.requiresFreshRevision,true);
   assert.equal(mobile.startsNewWork,false);
   assert.equal(mobile.historicalReadOnly,true);
@@ -431,6 +434,8 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.deepEqual(capped.selection.mobileText.lines.map(x=>x.match(/^\d번/u)?.[0]),['1번','2번','3번']);
   assert(capped.selection.mobileText.lines.every((line,i)=>line.includes(capped.items[i].siteHost)));
   assert(capped.selection.mobileText.lines.every(line=>!line.includes('PRIVATE_SOURCE_BODY')));
+  assert(capped.selection.mobileText.lines.every(line=>line.includes('보관 종료 예정')));
+  assert(capped.selection.mobileText.lines.every(line=>!line.includes('PRIVATE_QUERY')));
   assert.equal(capped.selection.mobileText.historicalReadOnly,true);
   assert.deepEqual(capped.items.map(x=>x.jobId),[fourth.jobId,third.jobId,second.jobId]);
   assert.equal(capped.maxItems,3);

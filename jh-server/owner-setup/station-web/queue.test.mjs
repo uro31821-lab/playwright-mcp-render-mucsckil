@@ -190,6 +190,36 @@ test('queued jobs expire after five minutes without being dispatched', t => {
   assert.equal(f.enqueue().jobId, queued.jobId);
 });
 
+test('recent verified public reads expose only internal terminal-time retention and expire at the exact hour', t => {
+  const f=fixture(t),source={kind:'read',urls:['https://www.google.com/']};
+  const queued=f.enqueue('retention-hint-original-read',source);
+  assert.equal(queued.status,'queued');
+  const claim=f.claim();
+  assert.equal(claim.jobId,queued.jobId);
+  f.advance(2);
+  assert.equal(f.queue.complete({jobId:claim.jobId,lease:claim.lease,
+    taskDigest:claim.taskDigest,outcome:'completed',
+    result:{pages:[{requestedUrl:source.urls[0],url:source.urls[0],
+      title:'Synthetic Google home',text:'PRIVATE_INTERNAL_RESULT',
+      capturedAt:claim.claimedAt+1,links:[]}],
+      execution:{...info,startedAt:claim.claimedAt,finishedAt:claim.claimedAt+2}}},workerHash)
+    .status,'completed');
+  const completedAt=f.at;
+  const found=f.queue.recentCompleted(binding);
+  assert.equal(found.length,1);
+  assert.equal(found[0].jobId,queued.jobId);
+  assert.equal(found[0].retainedUntil,completedAt+RETENTION_MS,
+    'retention is determined by the queue terminal timestamp, not the worker capturedAt');
+  assert.equal(f.queue.recentCompleted('another-owner-and-chat').length,0);
+  assert.equal(f.queue.status(binding,queued.jobId).retainedUntil,undefined,
+    'the old job ID source API must not gain retention metadata');
+  f.advance(RETENTION_MS-1);
+  assert.equal(f.queue.recentCompleted(binding).length,1);
+  f.advance(1);
+  assert.deepEqual(f.queue.recentCompleted(binding),[]);
+  assert.equal(f.queue.status(binding,queued.jobId).status,'result_expired');
+});
+
 test('terminal results expire after an hour and a durable tombstone prevents replay', t => {
   const f = fixture(t); f.enqueue(); const claim = f.claim(); f.advance(2);
   assert.equal(f.queue.complete(completed(claim), workerHash).status, 'completed');
