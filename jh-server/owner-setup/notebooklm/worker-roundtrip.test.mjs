@@ -174,3 +174,48 @@ test('authenticated probe is exact and never creates the private job queue',asyn
     assert.equal(queueCalls,0);assert.equal(downloads,0);
   }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+test('probe cannot refresh readiness or consume a queued PDF',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'jh-notebooklm-probe-expiry-')),key=randomBytes(32);
+  const config={accountDigest:'synthetic-expiry-owner',serverOrigin:'https://station.invalid',stateDir:dir};
+  const token=randomBytes(32).toString('hex'),worker=hash(token);
+  let now=1000,queueCalls=0,downloads=0;
+  const queue=openNotebookQueue(config,key,{clock:()=>now});
+  key.fill(0);
+  const bridge=createNotebookBridge({config,workerHash:()=>worker,
+    queueFor:()=>{queueCalls++;return queue;},
+    fetchOriginal:async()=>{downloads++;throw Error('unexpected PDF fetch');}});
+  const listener=createServer(async(req,res)=>{
+    if(!await bridge.worker(req,res))res.writeHead(404).end();
+  });
+  try{
+    await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+    const post=transport({stationOrigin:'http://127.0.0.1:'+listener.address().port},token);
+    assert.deepEqual(await post({operation:'claim'}),{status:'idle'});
+    assert.equal(queue.ready(worker),true);
+    const bytes=fixturePdf('Synthetic queued source.');
+    const job=queue.enqueue('synthetic-chat',{fileName:'fixture.pdf'},
+      {title:'Synthetic notebook'},'Read only when assigned.',bytes,'synthetic-file',worker);
+    assert.equal(job.status,'queued');
+    const before=queueCalls;
+    now+=59999;
+    assert.equal(queue.ready(worker),true);
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    assert.equal(queueCalls,before);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    now+=1;
+    assert.equal(queue.ready(worker),false,'a probe is not a fresh ready poll');
+    assert.deepEqual(await probeServer(post),{status:'server_reachable',readOnly:true,startsNewWork:false});
+    assert.equal(queue.ready(worker),false);
+    assert.equal(queueCalls,before);
+    assert.equal(downloads,0);
+    assert.deepEqual(queue.status('synthetic-chat',job.jobId),{status:'queued',jobId:job.jobId});
+    const assigned=await post({operation:'claim'});
+    assert.equal(assigned.status,'claimed');
+    assert.equal(assigned.jobId,job.jobId);
+    assert.equal(queue.ready(worker),true);
+  }finally{
+    await new Promise(resolve=>listener.close(resolve));
+    queue.close();rmSync(dir,{recursive:true,force:true});
+  }
+});
