@@ -8,7 +8,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 // No new credentials, remote commands, downloads or generic task runner.
 export const TASK_NAME='JHStation-NotebookLM';
 export const REVIEWED_WORKER=Object.freeze({
-  "worker.mjs": "7cdf8e4e9cca16cb1a73dceea61d0c3b08a1e2ea959c612f439fb2a335636506",
+  "worker.mjs": "8907abc7b71e737ad82c17cacd48cf84f6801ba895436302080198b188b7c6b9",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
   "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
   "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac"
