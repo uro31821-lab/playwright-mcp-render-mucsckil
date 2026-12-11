@@ -211,9 +211,9 @@ export function createStationBridge({config, queueFor,
         .digest('hex');
       const recentPublicReadReceipts={
         status:items.length?'available':'none_retained',items,
-        selection:{version:1,mode:'chat_number',revision:selectionRevision,
+        ...(items.length?{selection:{version:1,mode:'chat_number',revision:selectionRevision,
           mustRecheckSameChat:true,onRevisionChange:'redisplay_list',
-          originalLookupTool:'jh_station_web_status',startsNewWork:false},
+          originalLookupTool:'jh_station_web_status',startsNewWork:false}}:{}),
         maxItems:3,maxRetainedMs:3600000,mode:'read_only_same_chat'
       };
       const service=phoneService();
