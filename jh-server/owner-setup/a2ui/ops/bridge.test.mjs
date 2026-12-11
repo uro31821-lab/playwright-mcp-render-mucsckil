@@ -322,3 +322,106 @@ test('원본 JSON 전달에도 동일한 인증과 대화 확인이 필요하다
   assert.deepEqual(noChat.structuredContent,failure('chat_session_required'));
   assert.equal(noChat.isError,true);
 });
+
+const chunkedEnvelope = bytes => {
+  const encoded = bytes.toString('base64'), chunks = [];
+  for(let i=0;i<encoded.length;i+=8192)chunks.push(encoded.slice(i,i+8192));
+  return {encoding:'utf8-base64-chunks',chunks,
+    sha256:createHash('sha256').update(bytes).digest('hex')};
+};
+
+function largeSyntheticRequest() {
+  const request=opsFixture(), original=request.view.capabilities[0];
+  for(let i=1;i<=42;i++) {
+    const row=structuredClone(original);
+    row.id='synthetic-capability-'+i;
+    row.skill='synthetic-skill-'+i;
+    row.label='가상 기능 '+i+' · '+'한글 원문 검증 '.repeat(28) + ' · 합성 확인';
+    request.view.capabilities.push(row);
+  }
+  const row=request.view.tasks.find(t=>t.status==='completed');
+  row.currentStep=row.card.currentStep=('가상 현재 단계 · 한글 / "인용" / \\ / 줄바꿈\n'+'조합형 가 · 완성형 가 · 🐠 ').repeat(25);
+  request.selectedTaskId=row.id;
+  return request;
+}
+
+test('ASCII 분할 전달은 42KB 이상 한글 합성 원자료를 동일 모델로 복원한다',async t=>{
+  const {client,call,tools}=await fixture(t);
+  const request=largeSyntheticRequest(), before=structuredClone(request);
+  const bytes=Buffer.from(JSON.stringify(request),'utf8'), envelope=chunkedEnvelope(bytes);
+  assert.ok(bytes.length>42322);
+  assert.ok(envelope.chunks.length>1);
+  assert.ok(envelope.chunks.slice(0,-1).every(c=>c.length===8192));
+  const direct=await call(request);
+  const plain=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:compactEnvelope(request)},_meta:syntheticMetadata});
+  const packed=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:envelope},_meta:syntheticMetadata});
+  for(const r of [direct,plain,packed]){
+    assert.equal(r.structuredContent.status,'ready');
+    for(const [key,val] of Object.entries(failure('ready')))assert.equal(r.structuredContent[key],val);
+  }
+  assert.deepEqual(packed.structuredContent.model,direct.structuredContent.model);
+  assert.deepEqual(plain.structuredContent.model,direct.structuredContent.model);
+  assert.equal(packed.structuredContent.contextBinding,direct.structuredContent.contextBinding);
+  assert.equal(packed.structuredContent.model.capabilities.length,43);
+  assert.deepEqual(request,before);
+  assert.match(JSON.stringify(tools[1].inputSchema),/utf8-base64-chunks/);
+});
+
+test('ASCII 분할 전달의 변경·순서·누락은 해시 또는 형식 검사에서 차단한다',async t=>{
+  const {client}=await fixture(t);
+  const original=chunkedEnvelope(Buffer.from(JSON.stringify(largeSyntheticRequest()),'utf8'));
+  const changed=structuredClone(original);
+  changed.chunks[0]=(changed.chunks[0][0]==='A'?'B':'A')+changed.chunks[0].slice(1);
+  const swapped=structuredClone(original);
+  [swapped.chunks[0],swapped.chunks[1]]=[swapped.chunks[1],swapped.chunks[0]];
+  const missing=structuredClone(original);missing.chunks.splice(1,1);
+  for(const envelope of [changed,swapped,missing]){
+    const r=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:envelope},_meta:syntheticMetadata});
+    assert.equal(r.isError,true);
+    assert.deepEqual(r.structuredContent,failure('A2UI_OPS_ENVELOPE_DIGEST_MISMATCH'));
+    assert.doesNotMatch(r.content[0].text,/가상 기능|[A-Za-z0-9+/]{80}/);
+  }
+});
+
+test('분할 입력의 비정규 Base64·잘못된 UTF-8·중복 키·초과 크기를 거부한다',()=>{
+  const handler=createOpsToolHandler({session:syntheticSession});
+  const good=chunkedEnvelope(Buffer.from(JSON.stringify(opsFixture()),'utf8'));
+  const malformed=[
+    {...good,chunks:['AB==']}, // noncanonical pad bits
+    {...good,chunks:['Y Q==']}, // whitespace
+    {...good,chunks:['YQ==','YQ==']}, // interior padding / short nonfinal chunk
+    {...good,chunks:['YQ']}, // missing padding
+    {...good,chunks:['YQ-_']}, // base64url, not standard Base64
+    chunkedEnvelope(Buffer.from([0xff,0xfe])),
+    chunkedEnvelope(Buffer.from('{"view":null,"view":null}','utf8')),
+    {...good,json:'{}'} // conflicting envelope variants
+  ];
+  for(const envelope of malformed){
+    const r=handler({requestEnvelope:envelope},{_meta:syntheticMetadata});
+    assert.equal(r.isError,true);
+    assert.deepEqual(r.structuredContent,failure('A2UI_OPS_ENVELOPE_INVALID'));
+    assert.match(r.content[0].text,/확인 단계: 요청 형식 확인/);
+  }
+  const oversized=chunkedEnvelope(Buffer.alloc(2*1024*1024+1,0x61));
+  const r=handler({requestEnvelope:oversized},{_meta:syntheticMetadata});
+  assert.equal(r.isError,true);
+  assert.deepEqual(r.structuredContent,failure('A2UI_OPS_DATA_LIMIT'));
+});
+
+test('정상 분할 해시도 기존 원자료 불일치·원장 입력·접근 경계를 통과시키지 않는다',async t=>{
+  const {client}=await fixture(t);
+  const request=opsFixture();request.view.tasks[0].card.currentStep='synthetic-private-mismatch';
+  for(const [input,code] of [[request,'A2UI_OPS_CARD_MISMATCH'],
+    [{schema:'jh.assistant-tasks.v1',tasks:{}},'A2UI_OPS_REQUEST_INVALID']]){
+    const envelope=chunkedEnvelope(Buffer.from(JSON.stringify(input),'utf8'));
+    const r=await client.callTool({name:TOOL_NAME,arguments:{requestEnvelope:envelope},_meta:syntheticMetadata});
+    assert.deepEqual(r.structuredContent,failure(code));
+    assert.equal(r.isError,true);
+    assert.doesNotMatch(r.content[0].text,/synthetic-private-mismatch/);
+  }
+  const envelope=chunkedEnvelope(Buffer.from(JSON.stringify(opsFixture()),'utf8'));
+  const denied=createOpsToolHandler({session:()=>null})({requestEnvelope:envelope},{_meta:syntheticMetadata});
+  assert.deepEqual(denied.structuredContent,failure('owner_authorization_required'));
+  const noChat=createOpsToolHandler({session:syntheticSession})({requestEnvelope:envelope},{_meta:{}});
+  assert.deepEqual(noChat.structuredContent,failure('chat_session_required'));
+});
