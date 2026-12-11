@@ -69,8 +69,16 @@ jobs:
         run: node --test --test-concurrency=1 jh-server/owner-setup/gemini-media/*.test.mjs jh-server/owner-setup/station-readonly/*.test.mjs
       - name: Install the PDF text reader used by the worker tests
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends poppler-utils
+          # Hosted Ubuntu may already have pdftotext. Avoid unrelated apt
+          # repositories (for example third-party feeds returning 403) in an
+          # otherwise isolated and read-only test workflow.
+          if ! command -v pdftotext >/dev/null 2>&1; then
+            sudo apt-get update -qq \
+              -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+              -o Dir::Etc::sourceparts=-
+            sudo apt-get install -y --no-install-recommends poppler-utils
+          fi
+          pdftotext -v
       - name: Verify Station queues, checkout preparation, authenticated return and PC receiver
         env:
           CI: 'true'

@@ -54,6 +54,20 @@ function decode(args, checkout = false) {
   }
   if (input?.operation === 'status' && exact(input, ['operation', 'jobId']) &&
       typeof input.jobId === 'string' && jobId.test(input.jobId)) return {operation: 'status', args: {jobId: input.jobId}};
+  // Existing connected jh_ask_peer already accepts a bounded versioned JSON
+  // marker even when its cached dedicated Station status schema lacks the
+  // newer numbered-choice arguments. Keep this bridge strictly READ-ONLY:
+  // no jobId, new work, checkout operations or malformed revision claims.
+  // The real Station bridge independently enforces owner/chat binding,
+  // revision equality and the exact original selected job before returning.
+  if (!checkout && input?.operation === 'status' &&
+      exact(input,['operation','selectionNumber','selectionRevision']) &&
+      Number.isInteger(input.selectionNumber) &&
+      input.selectionNumber>=1 && input.selectionNumber<=3 &&
+      typeof input.selectionRevision==='string' &&
+      /^[a-f0-9]{64}$/u.test(input.selectionRevision))
+    return {operation:'status',args:{selectionNumber:input.selectionNumber,
+      selectionRevision:input.selectionRevision}};
   if (input?.operation === 'submit' && exact(input, ['operation', 'requestId', 'task']) &&
       typeof input.requestId === 'string' && requestId.test(input.requestId)) {
     const task = (checkout ? normalizeCheckoutTask : normalizeTask)(input.task);

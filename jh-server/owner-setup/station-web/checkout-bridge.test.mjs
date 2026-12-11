@@ -253,6 +253,31 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
     selectionNumber:1,selectionRevision:'0'.repeat(64)}),{
     status:'selection_stale',next:'refresh_recent_public_reads'
   });
+  // Existing jh_ask_peer has no changed parameter schema. The server accepts
+  // only this exact public-web marker, preserving the same owner/chat gate.
+  const initialViaCompat=await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:'0'.repeat(64)},STATION_PEER_MARKER);
+  assert.deepEqual(initialViaCompat,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.equal((await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:'0'.repeat(64)},STATION_PEER_MARKER,null)).status,'chat_session_required');
+  f.setGrant({...f.initialGrant,resource:f.config.serverOrigin+'/station/mcp'});
+  assert.equal((await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:'0'.repeat(64)},STATION_PEER_MARKER)).status,'owner_authorization_required');
+  f.setGrant(f.initialGrant);
+  assert.equal((await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:'0'.repeat(64)},STATION_CHECKOUT_MARKER)).status,
+    'invalid_station_compat_request');
+  for(const invalid of [
+    {operation:'status',selectionNumber:'1',selectionRevision:'0'.repeat(64)},
+    {operation:'status',selectionNumber:0,selectionRevision:'0'.repeat(64)},
+    {operation:'status',selectionNumber:4,selectionRevision:'0'.repeat(64)},
+    {operation:'status',selectionNumber:1.2,selectionRevision:'0'.repeat(64)},
+    {operation:'status',selectionNumber:1,selectionRevision:'A'.repeat(64)},
+    {operation:'status',selectionNumber:1,selectionRevision:'0'.repeat(63)},
+    {operation:'status',selectionNumber:1,selectionRevision:'0'.repeat(64),jobId:randomUUID()},
+    {operation:'status',selectionNumber:1,selectionRevision:'0'.repeat(64),approved:true}
+  ])assert.equal((await f.compat(invalid,STATION_PEER_MARKER)).status,
+    'invalid_station_compat_request');
 
   const finish=async target=>{
     const queued=await f.call('jh_station_submit_web',{
@@ -284,6 +309,19 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(firstChoice.jobId,first.jobId);
   assert.equal(firstChoice.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(firstChoice.originalReadEvidence.checkoutAuthorized,false);
+  const firstCompat=await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:originalList.selection.revision},STATION_PEER_MARKER);
+  assert.equal(firstCompat.status,'completed');
+  assert.equal(firstCompat.selectedReceiptNumber,1);
+  assert.equal(firstCompat.jobId,first.jobId);
+  assert.equal(firstCompat.originalReadEvidence.status,'original_receipt_matched');
+  assert.equal(firstCompat.originalReadEvidence.paymentSubmissionAllowed,undefined);
+  assert.equal(firstCompat.originalReadEvidence.checkoutAuthorized,false);
+  const legacyCompat=await f.compat({operation:'status',jobId:first.jobId},
+    STATION_PEER_MARKER);
+  assert.equal(legacyCompat.status,'completed');
+  assert.equal(legacyCompat.jobId,first.jobId);
+  assert.equal(legacyCompat.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(JSON.stringify(firstChoice.originalReadEvidence).includes('PRIVATE_SOURCE_BODY'),false);
   assert.equal((await f.call('jh_station_web_status',{jobId:first.jobId,
     selectionNumber:1,selectionRevision:originalList.selection.revision})).status,
@@ -300,6 +338,10 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
     selectionNumber:1,selectionRevision:originalList.selection.revision});
   assert.deepEqual(stale,{status:'selection_stale',next:'refresh_recent_public_reads'});
   assert.equal(JSON.stringify(stale).includes(first.jobId),false);
+  const staleCompat=await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:originalList.selection.revision},STATION_PEER_MARKER);
+  assert.deepEqual(staleCompat,stale);
+  assert.equal(JSON.stringify(staleCompat).includes(first.jobId),false);
   const absent=await f.call('jh_station_web_status',{
     selectionNumber:3,selectionRevision:changedList.selection.revision});
   assert.equal(absent.status,'selection_stale');
@@ -312,6 +354,12 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(original.jobId,first.jobId);
   assert.equal(original.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(original.originalReadEvidence.observedAt,first.observedAt);
+  const selectedViaPeer=await f.compat({operation:'status',selectionNumber:2,
+    selectionRevision:changedList.selection.revision},STATION_PEER_MARKER);
+  assert.equal(selectedViaPeer.status,'completed');
+  assert.equal(selectedViaPeer.selectedReceiptNumber,2);
+  assert.equal(selectedViaPeer.jobId,first.jobId);
+  assert.equal(selectedViaPeer.originalReadEvidence.observedAt,first.observedAt);
   const latest=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:changedList.selection.revision});
   assert.equal(latest.jobId,second.jobId);
@@ -341,6 +389,11 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const foreignSelection=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:capped.selection.revision},foreign);
   assert.deepEqual(foreignSelection,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  const foreignViaCompat=await f.compat({operation:'status',selectionNumber:1,
+    selectionRevision:capped.selection.revision},STATION_PEER_MARKER,foreign);
+  assert.deepEqual(foreignViaCompat,{status:'selection_stale',next:'refresh_recent_public_reads'});
+  assert.equal((await f.http(WORKER_PATH,{operation:'claim',worker:f.publicWorker})).status,'idle',
+    'compatibility numbered status must never enqueue browser work');
 });
 
 test('real MCP and compatibility phone entry preserve owner scope and cannot carry private input',async t=>{

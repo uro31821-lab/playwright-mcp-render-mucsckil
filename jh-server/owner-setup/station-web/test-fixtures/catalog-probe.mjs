@@ -34,6 +34,8 @@ export async function checkStationCatalog({base, config, catalogClient}) {
   assert(peerDefinition?.description.includes('JH_STATION_WEB_V1='));
   assert.equal(peerDefinition.annotations.openWorldHint, true);
   assert.equal((await compat(catalogClient, {operation: 'health'})).status, 'owner_authorization_required');
+  assert.equal((await compat(catalogClient,{operation:'status',selectionNumber:1,
+    selectionRevision:'0'.repeat(64)})).status,'owner_authorization_required');
   assert.equal((await compat(catalogClient, {operation: 'submit', ...request})).status, 'owner_authorization_required');
   for (const tool of listed.filter(tool => tool.name.startsWith('jh_station_')))
     assert(tool._meta.securitySchemes.some(scheme => scheme.type === 'oauth2'));
@@ -181,6 +183,15 @@ export async function checkStationCatalog({base, config, catalogClient}) {
     process.env.JH_STATION_WORKER_HOSTNAME = info.hostname;
     assert.equal((await post({operation: 'heartbeat', worker: info})).status, 'ready');
     assert.equal((await compat(owner, {operation: 'health'})).status, 'ready', 'the same legacy hash preserves approved enrollment');
+    // The original peer action's old tool schema can securely carry the
+    // numbered public READ selection, with no additional RPC tool or job.
+    assert.deepEqual(await compat(owner,{operation:'status',selectionNumber:1,
+      selectionRevision:'0'.repeat(64)}),{
+      status:'selection_stale',next:'refresh_recent_public_reads'});
+    assert.equal((await compat(owner,{operation:'status',selectionNumber:1,
+      selectionRevision:'0'.repeat(64)},{})).status,'chat_session_required');
+    assert.equal((await compat(owner,{operation:'status',selectionNumber:'1',
+      selectionRevision:'0'.repeat(64)})).status,'invalid_station_compat_request');
     assert.equal((await call(owner, 'jh_station_submit_web', request, {})).status, 'chat_session_required');
     const queued = await call(owner, 'jh_station_submit_web', request);
     assert.equal(queued.status, 'queued');
