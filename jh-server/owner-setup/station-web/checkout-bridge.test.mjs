@@ -323,6 +323,23 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(firstChoice.jobId,first.jobId);
   assert.equal(firstChoice.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(firstChoice.originalReadEvidence.checkoutAuthorized,false);
+  assert.equal(firstChoice.result,undefined,'numbered mobile lookup must not return original page text');
+  assert.equal(firstChoice.mobileReadback.version,1);
+  assert.equal(firstChoice.mobileReadback.format,'numbered_plain_text_ko');
+  assert.deepEqual(firstChoice.mobileReadback.lines,[
+    '1번 · 원본 조회 기록 확인',
+    '사이트: www.google.com',
+    '확인 시각: '+new Date(first.observedAt+9*60*60*1000)
+      .toISOString().slice(0,16).replace('T',' ')+' KST (과거 조회)',
+    '등록 PC의 조회 영수증을 대조했습니다.',
+    '새 웹 조회·주문·결제는 실행하지 않았습니다.'
+  ]);
+  assert.equal(firstChoice.mobileReadback.verifiedOriginalReceipt,true);
+  assert.equal(firstChoice.mobileReadback.includesPageText,false);
+  assert.equal(firstChoice.mobileReadback.historicalReadOnly,true);
+  assert.equal(firstChoice.mobileReadback.startsNewWork,false);
+  assert.equal(JSON.stringify(firstChoice).includes('PRIVATE_SOURCE_BODY'),false);
+  assert.equal(JSON.stringify(firstChoice).includes('Synthetic historical read'),false);
   const firstCompat=await f.compat({operation:'status',selectionNumber:1,
     selectionRevision:originalList.selection.revision},STATION_PEER_MARKER);
   assert.equal(firstCompat.status,'completed');
@@ -331,17 +348,23 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(firstCompat.originalReadEvidence.status,'original_receipt_matched');
   assert.equal(firstCompat.originalReadEvidence.paymentSubmissionAllowed,undefined);
   assert.equal(firstCompat.originalReadEvidence.checkoutAuthorized,false);
+  assert.equal(firstCompat.result,undefined,'peer compatibility must also redact source text');
+  assert.deepEqual(firstCompat.mobileReadback,firstChoice.mobileReadback);
+  assert.equal(JSON.stringify(firstCompat).includes('PRIVATE_SOURCE_BODY'),false);
   const legacyCompat=await f.compat({operation:'status',jobId:first.jobId},
     STATION_PEER_MARKER);
   assert.equal(legacyCompat.status,'completed');
   assert.equal(legacyCompat.jobId,first.jobId);
   assert.equal(legacyCompat.originalReadEvidence.status,'original_receipt_matched');
+  assert.equal(legacyCompat.result.pages[0].text,'PRIVATE_SOURCE_BODY_SHOULD_NOT_BE_IN_CHOICES',
+    'explicit original job ID lookup keeps its previous full source behavior');
+  assert.equal(legacyCompat.mobileReadback,undefined);
   assert.equal(JSON.stringify(firstChoice.originalReadEvidence).includes('PRIVATE_SOURCE_BODY'),false);
   assert.equal((await f.call('jh_station_web_status',{jobId:first.jobId,
     selectionNumber:1,selectionRevision:originalList.selection.revision})).status,
     'job_unavailable','mixed ID and numbered choice never resolves ambiguously');
 
-  const second=await finish('https://www.naver.com/');
+  const second=await finish('https://www.naver.com/?q=PRIVATE_QUERY');
   const changedList=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
   assert.deepEqual(changedList.items.map(x=>x.number),[1,2]);
   assert.deepEqual(changedList.items.map(x=>x.jobId),[second.jobId,first.jobId]);
@@ -374,10 +397,16 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   assert.equal(selectedViaPeer.selectedReceiptNumber,2);
   assert.equal(selectedViaPeer.jobId,first.jobId);
   assert.equal(selectedViaPeer.originalReadEvidence.observedAt,first.observedAt);
+  assert.deepEqual(selectedViaPeer.mobileReadback,original.mobileReadback);
+  assert.equal(selectedViaPeer.result,undefined);
   const latest=await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:changedList.selection.revision});
   assert.equal(latest.jobId,second.jobId);
   assert.equal(latest.selectedReceiptNumber,1);
+  assert.equal(latest.result,undefined);
+  assert(latest.mobileReadback.lines.some(line=>line==='사이트: www.naver.com'));
+  assert.equal(JSON.stringify(latest).includes('PRIVATE_QUERY'),false);
+  assert.equal(JSON.stringify(latest).includes('PRIVATE_SOURCE_BODY'),false);
   assert.equal(JSON.stringify(refreshed).includes('PRIVATE_SOURCE_BODY'),false);
 
   const third=await finish('https://www.koreanair.com/');
@@ -401,6 +430,9 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
     selectionNumber:3,selectionRevision:capped.selection.revision});
   assert.equal(thirdChoice.jobId,second.jobId);
   assert.equal(thirdChoice.selectedReceiptNumber,3);
+  assert.equal(thirdChoice.result,undefined);
+  assert.equal(thirdChoice.mobileReadback.historicalReadOnly,true);
+  assert.equal(JSON.stringify(thirdChoice).includes('PRIVATE_QUERY'),false);
   const foreign={...f.metadata,'openai/session':'foreign-chat'};
   assert.equal((await f.call('jh_station_worker_status',{},foreign))
     .recentPublicReadReceipts.items.length,0);
