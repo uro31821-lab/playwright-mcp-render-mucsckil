@@ -104,7 +104,8 @@ export function createTropicalToolHandler({session, validateReady, env = process
       const code = typeof error?.code === 'string' && /^A2UI_TROPICAL_[A-Z0-9_]{1,64}$/.test(error.code)
         ? error.code : 'invalid_tropical_request';
       if (typeof error?.code === 'string' && /^JH2_TROPICAL_(?:FIXTURE_OUT_OF_SCOPE|REVIEW_MISMATCH)$/.test(error.code))
-        return failure(error.code, 'JH2 가상 검토 보류: 고정 원자료와 독립 계산을 확인해 주세요. 실제 시장·주문 검증을 수행하지 않았습니다.');
+        // Preserve the existing SDK error-status namespace without widening its schema.
+        return failure('A2UI_TROPICAL_JH2_' + error.code.slice('JH2_TROPICAL_'.length), 'JH2 가상 검토 보류: 고정 원자료와 독립 계산을 확인해 주세요. 실제 시장·주문 검증을 수행하지 않았습니다.');
       return failure(code, '종목 자료의 기준일·정확한 수치·규칙과 체결 근거를 확인해 주세요. 미확인 상태를 체결이나 주문으로 바꾸지 않았습니다.');
     }
   };
