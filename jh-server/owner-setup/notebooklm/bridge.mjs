@@ -82,7 +82,23 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
   function status(args,session,metadata){
     const current=scope(session());if(!current)return {status:'owner_authorization_required'};
     const binding=chatBinding(current,metadata);if(!binding)return {status:'chat_session_required'};
-    if(!registered()||!isId(args.jobId))return {status:'job_unavailable'};
+    // A readiness check must never initialize storage, read a job, download
+    // a PDF, poll the provider, claim work or change an existing assignment.
+    if(args?.operation!==undefined){
+      if(args.operation!=='health'||Object.keys(args).length!==1)return {status:'invalid_notebook_request'};
+      const configured=registered();
+      const ready=configured&&queueFor({create:false})?.ready(workerHash())===true;
+      const state=!configured?'worker_not_configured':ready?'ready':'worker_not_connected';
+      const message=!configured?'NotebookLM 전용 수신기 등록이 확인되지 않았습니다.':
+        ready?'NotebookLM 전용 수신기의 최근 응답을 확인했습니다.':
+        'NotebookLM 전용 수신기의 최근 응답이 확인되지 않습니다.';
+      return {status:state,mode:'notebook_worker_readiness',workerConfigured:configured,
+        recentPollObserved:ready,providerAccountVerified:false,notebookVerified:false,
+        readOnly:true,startsNewWork:false,mobileText:{version:1,format:'plain_text_ko',
+          lines:[message,'Google 계정·노트북 및 개별 작업 결과는 별도 확인이 필요합니다.',
+            'PDF 제출이나 새 작업은 시작하지 않았습니다.']}};
+    }
+    if(!registered()||!isId(args?.jobId))return {status:'job_unavailable'};
     return queueFor({create:false})?.status(binding,args.jobId)??{status:'job_unavailable'};
   }
   async function worker(req,res){
@@ -134,7 +150,7 @@ export function registerNotebookTools({z,register,session,service}){
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},_meta:{'openai/fileParams':['file']}},
     (args,extra)=>invoke('submit',args,extra));
   register('jh_notebooklm_status',{title:'개인 NotebookLM 답과 인용 확인',
-    description:'같은 소유자·대화에서 접수한 작업의 저장된 상태와 확인된 답·PDF 인용을 조회합니다. 저장 내용을 변경하거나 새 작업을 실행하지 않으며, 만료된 작업은 반환하지 않습니다.',
-    inputSchema:{jobId:z.string().uuid()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true}},
+    description:'같은 소유자·대화에서 접수한 작업의 저장된 상태와 확인된 답·PDF 인용을 jobId로 조회합니다. operation=health만 보내면 PDF 제출 전에 NotebookLM 전용 수신기의 등록·최근 응답을 읽기 전용으로 확인합니다. mobileText.lines를 휴대폰에 표시하며 준비 상태와 Google 계정·노트북·실제 처리 성공을 구분합니다. jobId와 health를 함께 보내지 마세요. 저장 내용을 변경하거나 새 작업을 실행하지 않으며, 만료된 작업은 반환하지 않습니다.',
+    inputSchema:{jobId:z.string().uuid().optional(),operation:z.enum(['health']).optional()},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true}},
     (args,extra)=>invoke('status',args,extra));
 }
