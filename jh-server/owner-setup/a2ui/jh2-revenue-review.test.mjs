@@ -36,6 +36,23 @@ const run=(request,env=on,session=syntheticSession,extra=metadata)=>
   createRevenueToolHandler({session,env})({request},extra);
 const values=result=>Object.fromEntries(result.structuredContent.model.periods[0].metrics.map(m=>[m.id,m.value]));
 
+// Only the per-render UUID is intentionally nondeterministic. Preserve and
+// compare every other field, including the source, data model and action binding.
+function assertFreshEquivalentPayload(a,b) {
+  const normalize=payload=>{
+    const copy=structuredClone(payload);
+    assert.equal(copy.a2ui.length,1);
+    const surface=copy.a2ui[0].createSurface;
+    assert.match(surface.surfaceId,/^revenue_[0-9a-f]{8}_[0-9a-f]{4}_4[0-9a-f]{3}_[89ab][0-9a-f]{3}_[0-9a-f]{12}$/);
+    const id=surface.surfaceId;
+    surface.surfaceId='fresh-surface-id';
+    return {id,copy};
+  };
+  const x=normalize(a),y=normalize(b);
+  assert.notEqual(x.id,y.id,'Each render must have a fresh surface ID');
+  assert.deepEqual(x.copy,y.copy);
+}
+
 async function sdkFixture(t,env,session=syntheticSession) {
   const server=new McpServer({name:'jh2-synthetic-revenue-ci',version:'0.1.0'},{capabilities:{tools:{}}});
   const register=(name,options,handler)=>server.registerTool(name,{...options,
@@ -59,7 +76,7 @@ test('JH2 actual SDK catalog and structured response stay unchanged; both fixed 
     const x=await a.call(original),y=await b.call(original);
     assert.equal(x.structuredContent.status,'ready');
     assert.equal(y.structuredContent.status,'ready');
-    assert.deepEqual(y.structuredContent,x.structuredContent);
+    assertFreshEquivalentPayload(y.structuredContent,x.structuredContent);
     assert.ok(!x.content[0].text.includes(marker));
     assert.match(y.content[0].text,prior?/JH2 가상 매출 검토 T01-01/:/JH2 가상 매출 검토 T01-02/);
     assert.ok(y.content[0].text.startsWith(x.content[0].text+'\n'));
@@ -104,9 +121,29 @@ test('JH2 existing canonical and ordinary calendar requests are unchanged with f
   for(const request of [revenueFixture(),ordinary]){
     const x=run(request,off),y=run(request,on);
     assert.equal(x.structuredContent.status,'ready');
-    assert.deepEqual(x,y);
+    assertFreshEquivalentPayload(x.structuredContent,y.structuredContent);
+    const {structuredContent: xPayload,...xEnvelope}=x;
+    const {structuredContent: yPayload,...yEnvelope}=y;
+    assert.deepEqual(xEnvelope,yEnvelope);
   }
 });
+test('JH2 comparison rejects malformed or reused surface IDs and changed source/action data',()=>{
+  const x=run(fixture(),off).structuredContent;
+  const y=run(fixture(),off).structuredContent;
+  assertFreshEquivalentPayload(x,y);
+  const mutate=(change)=>{
+    const z=structuredClone(y);
+    change(z);
+    assert.throws(()=>assertFreshEquivalentPayload(x,z),{code:'ERR_ASSERTION'});
+  };
+  mutate(z=>{z.a2ui[0].createSurface.surfaceId='invalid';});
+  mutate(z=>{z.a2ui[0].createSurface.surfaceId=x.a2ui[0].createSurface.surfaceId;});
+  mutate(z=>{z.model.sourceRevision='sha256:'+'0'.repeat(64);});
+  mutate(z=>{z.model.periods[0].metrics[0].value++;});
+  mutate(z=>{z.contextBinding='foreign';});
+  mutate(z=>{z.a2ui[0].createSurface.components.find(c=>c.component==='Button').action.event.context.taskId='foreign';});
+});
+
 test('JH2 activation requires exact server flag; missing chat metadata is rejected',()=>{
   for(const env of [off,{...off,[flag]:'0'},{...off,[flag]:'true'}]){
     const r=run(fixture(),env);
