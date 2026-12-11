@@ -188,7 +188,12 @@ test('one HTTP owner enrollment and encrypted installer session precede a separa
       assert.deepEqual(JSON.parse(response.content[0].text), response.structuredContent);
       return response.structuredContent;
     };
-    assert.deepEqual(await call({operation: 'health'}), {status: 'worker_not_connected'});
+    const initialHealth=await call({operation: 'health'});
+    assert.equal(initialHealth.status,'worker_not_connected');
+    assert.deepEqual(initialHealth.recentPublicReadReceipts,{
+      status:'none_retained',items:[],maxItems:3,maxRetainedMs:3600000,
+      mode:'read_only_same_chat'
+    },'the original owner/chat has no retained public reads at first installation');
 
     const first = await setup();
     assert.equal(first.status, 'setup_complete');
