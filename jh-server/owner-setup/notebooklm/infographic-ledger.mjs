@@ -44,7 +44,7 @@ export function openInfographicLedger(directory,key,{create=false,clock=Date.now
     const mac=value=>createHmac('sha256',secret).update(JSON.stringify(value)).digest('hex');
     const keyCheck=mac(['ledger-key-check']);
     db=new DatabaseSync(file);
-    db.exec('PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF;');
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF;');
     if(create){
       db.exec("BEGIN IMMEDIATE; CREATE TABLE ledger_meta(version INTEGER NOT NULL, key_check TEXT NOT NULL, capacity INTEGER NOT NULL); CREATE TABLE infographic_replay(operation_key TEXT PRIMARY KEY, chat_key TEXT NOT NULL, intent_key TEXT NOT NULL, request_key TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('prepared','generation_started','generation_uncertain','artifact_received','cancelled')), receipt_key TEXT);");
       db.prepare('INSERT INTO ledger_meta VALUES(1,?,?)').run(keyCheck,capacity);
