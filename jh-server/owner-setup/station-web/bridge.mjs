@@ -341,6 +341,7 @@ export function registerStationTools({z, register, session, service}) {
     description: '쇼핑·예약·여행 후보를 읽거나 목적과 선택 링크에 맞는 사이트를 정합니다. 기본은 삼성닷컴입니다. ' +
       '선택한 링크는 홈페이지로 바꾸지 않습니다. draft는 상품과 수량 선택만 뜻합니다. 주문서나 결제창이 아닙니다. execution.status=configured는 연결된 PC에 정확한 진입 규칙이 있다는 뜻이며 실제 주문·예약 성공이 아닙니다. ' +
       '버즈4 프로 블랙의 exact URL에 대한 readiness는 미검증 경로와 차단 이유를 읽기 전용으로 보여주는 진단이며 실행 허가나 실제 주문서 증거가 아닙니다. ' +
+      'reviewPlan의 번호는 추가로 확인할 근거 순서이며 자동 이동·재시도·실제 주문 권한이 아닙니다. ' +
       'draft가 있으면 검토된 open 후 같은 작업에 jh_station_phone을 연결합니다. 주문서 준비는 휴대폰 소유자가 시작하고 인증 후 같은 창에서 계속합니다. ' +
       '새 open에는 execution.profileBinding을 그대로 넣고 같은 요청의 재조회에는 원래 task와 requestId를 유지합니다. 사이트 목록이나 같은 도메인이라는 이유만으로 실행 권한을 부여하지 않습니다.',
     inputSchema: {operation: z.enum(['list', 'resolve']), category: z.enum(['shopping', 'reservation', 'travel']).optional(),

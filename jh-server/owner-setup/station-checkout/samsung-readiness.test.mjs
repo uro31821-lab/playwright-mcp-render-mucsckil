@@ -96,6 +96,53 @@ test('no private input is echoed, even if caller invents an order',()=>{
   assert.equal(JSON.stringify(report).includes('PRIVATE_'),false);
   assert.equal(JSON.stringify(report).includes('SECRET_'),false);
 });
+
+test('numbered review plan shows the first missing fact without enabling a real checkout',()=>{
+  const x=samsungCheckoutReadiness({productUrl:item.productUrl,profileStatus:'not_configured'});
+  assert.deepEqual(x.reviewPlan.stages.map(s=>s.number),[1,2,3,4,5,6,7,8]);
+  assert.equal(x.reviewPlan.next.id,'product_public');
+  assert.equal(x.reviewPlan.next.number,1);
+  assert.equal(x.reviewPlan.stages[0].status,'unverified');
+  assert.equal(x.reviewPlan.stages[6].status,'not_configured');
+  assert.equal(x.reviewPlan.stages[7].status,'owner_only');
+  assert.equal(x.reviewPlan.automaticRetryAllowed,false);
+  assert.equal(x.reviewPlan.canActivateMerchantProfile,false);
+  assert.equal(x.checkoutCanStart,false);
+});
+test('two public page observations still cannot establish linked purchase or authentication',()=>{
+  const x=samsungCheckoutReadiness(synthetic());
+  assert.equal(x.reviewPlan.stages[0].status,'public_only');
+  assert.equal(x.reviewPlan.stages[1].status,'public_only');
+  assert.equal(x.reviewPlan.next.id,'product_to_choice');
+  assert.equal(x.reviewPlan.stages[2].status,'unverified');
+  assert.equal(x.reviewPlan.stages[3].status,'unverified');
+  assert.equal(x.reviewPlan.stages[4].status,'unverified');
+  assert.equal(x.reviewPlan.stages[5].status,'unverified');
+  assert.equal(x.reviewPlan.stages[7].status,'owner_only');
+});
+test('site policy blocks require human review, not retries or fallback navigation',()=>{
+  const x=samsungCheckoutReadiness({...synthetic(),productObservation:{
+    url:item.productUrl,state:'policy_blocked',modelCode:item.modelCode}});
+  assert.equal(x.reviewPlan.next.id,'policy_review');
+  assert.equal(x.reviewPlan.next.number,1);
+  assert.match(x.reviewPlan.next.action,/우회하거나 자동 재시도하지 않고/);
+  assert.equal(x.reviewPlan.automaticRetryAllowed,false);
+  assert.equal(x.checkoutSubmissionAllowed,false);
+  assert.equal(x.paymentSubmissionAllowed,false);
+});
+test('untrusted success flags and secrets cannot promote or leak into review plan',()=>{
+  const raw={...synthetic(),profileStatus:'configured',authenticated:true,verified:true,
+    orderReview:true,shippingAndDiscount:true,checkoutCanStart:true,
+    password:'SECRET_PASSWORD',address:'SECRET_ADDRESS',card:'SECRET_CARD'};
+  const x=samsungCheckoutReadiness(raw);
+  assert.equal(x.reviewPlan.next.id,'product_to_choice');
+  assert.equal(x.reviewPlan.stages[3].status,'unverified');
+  assert.equal(x.reviewPlan.stages[4].status,'unverified');
+  assert.equal(x.reviewPlan.stages[5].status,'unverified');
+  assert.equal(x.reviewPlan.stages[6].status,'configured_unverified');
+  assert.equal(x.reviewPlan.canActivateMerchantProfile,false);
+  assert.equal(JSON.stringify(x.reviewPlan).includes('SECRET'),false);
+});
 test('all invalid inputs fail closed',()=>{
   for(const x of [null,42,'str',[],new Date(),{profileStatus:'configured'}]){
     const o=samsungCheckoutReadiness(x);
