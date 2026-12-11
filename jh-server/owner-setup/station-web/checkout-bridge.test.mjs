@@ -187,6 +187,19 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
   assert.equal(recent.recentPublicReadReceipts.selection.originalLookupTool,'jh_station_web_status');
   assert.equal(recent.recentPublicReadReceipts.selection.startsNewWork,false);
   assert.match(recent.recentPublicReadReceipts.selection.revision,/^[a-f0-9]{64}$/);
+  const mobile=recent.recentPublicReadReceipts.selection.mobileText;
+  assert.equal(mobile.version,1);
+  assert.equal(mobile.format,'numbered_plain_text_ko');
+  assert.deepEqual(mobile.lines,[
+    '1번 · www.google.com · '+
+    new Date(startedAt+1+9*60*60*1000).toISOString().slice(0,16).replace('T',' ')+
+    ' KST (이전 조회)'
+  ]);
+  assert.equal(mobile.requiresFreshRevision,true);
+  assert.equal(mobile.startsNewWork,false);
+  assert.equal(mobile.historicalReadOnly,true);
+  assert.equal(JSON.stringify(mobile).includes('DO_NOT_LEAK'),false);
+  assert.equal(JSON.stringify(mobile).includes(queued.jobId),false);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes('DO_NOT_LEAK'),false);
   assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes(f.publicWorker.workerId),false);
   assert.equal((await f.call('jh_station_checkout_worker_status',{})).recentPublicReadReceipts,undefined);
@@ -249,6 +262,7 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const before=await f.call('jh_station_worker_status',{});
   assert.equal(before.recentPublicReadReceipts.status,'none_retained');
   assert.equal(before.recentPublicReadReceipts.selection,undefined);
+  assert.equal(JSON.stringify(before.recentPublicReadReceipts).includes('mobileText'),false);
   assert.deepEqual(await f.call('jh_station_web_status',{
     selectionNumber:1,selectionRevision:'0'.repeat(64)}),{
     status:'selection_stale',next:'refresh_recent_public_reads'
@@ -370,6 +384,10 @@ test('numbered recent reads recheck revision before mapping a chat choice to the
   const fourth=await finish('https://www.booking.com/');
   const capped=(await f.call('jh_station_worker_status',{})).recentPublicReadReceipts;
   assert.deepEqual(capped.items.map(x=>x.number),[1,2,3]);
+  assert.deepEqual(capped.selection.mobileText.lines.map(x=>x.match(/^\d번/u)?.[0]),['1번','2번','3번']);
+  assert(capped.selection.mobileText.lines.every((line,i)=>line.includes(capped.items[i].siteHost)));
+  assert(capped.selection.mobileText.lines.every(line=>!line.includes('PRIVATE_SOURCE_BODY')));
+  assert.equal(capped.selection.mobileText.historicalReadOnly,true);
   assert.deepEqual(capped.items.map(x=>x.jobId),[fourth.jobId,third.jobId,second.jobId]);
   assert.equal(capped.maxItems,3);
   assert.equal(capped.items.some(x=>x.jobId===first.jobId),false);
