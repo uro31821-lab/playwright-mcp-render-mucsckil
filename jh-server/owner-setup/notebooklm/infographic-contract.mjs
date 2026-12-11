@@ -6,6 +6,8 @@ import {inspectInfographicPng} from './infographic-png.mjs';
 // queue MUST supply its own owner/chat binding and durable atomic ledger.
 const hex=/^[a-f0-9]{64}$/u;
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const digestValid=v=>typeof v==='string'&&hex.test(v);
+const idValid=v=>typeof v==='string'&&uuid.test(v);
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const validObject=(v,keys)=>!!v&&Object.getPrototypeOf(v)===Object.prototype&&
   Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -20,8 +22,8 @@ const states=new Set(['prepared','generation_started','generation_uncertain','ar
 // Preference vocabulary is provisional and deliberately narrower than the
 // public provider UI. It does not prove the signed-in provider supports it.
 export function bindInfographicIntent(input){
-  if(!validObject(input,intentKeys)||!uuid.test(input.operationId)||!hex.test(input.chatBindingSha256)||
-     !uuid.test(input.notebookId)||!hex.test(input.sourceSha256)||!validTime(input.expiresAt)||
+  if(!validObject(input,intentKeys)||!idValid(input.operationId)||!digestValid(input.chatBindingSha256)||
+     !idValid(input.notebookId)||!digestValid(input.sourceSha256)||!validTime(input.expiresAt)||
      !validObject(input.preferences,prefKeys))return null;
   const p=input.preferences;
   if(typeof p.language!=='string'||!(/^[a-z]{2,3}(?:-[A-Z]{2})?$/u.test(p.language))||
@@ -69,7 +71,7 @@ export function inspectBoundInfographic(record,currentBinding,receipt,bytes,now)
   const i=bound.intent;
   if(!validObject(receipt,receiptKeys)||receipt.operationId!==i.operationId||
      receipt.requestDigest!==bound.requestDigest||receipt.notebookId!==i.notebookId||
-     receipt.sourceSha256!==i.sourceSha256||!hex.test(receipt.artifactSha256)||
+     receipt.sourceSha256!==i.sourceSha256||!digestValid(receipt.artifactSha256)||
      !Number.isSafeInteger(receipt.byteLength)||receipt.byteLength<1)
     return status('receipt_unverified');
   const png=inspectInfographicPng(bytes);
