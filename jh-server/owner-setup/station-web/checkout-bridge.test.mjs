@@ -172,6 +172,18 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
       text:'DO_NOT_LEAK_PRIVATE_RECEIPT_CONTENT',capturedAt:startedAt+1,links:[]}],
       execution:{...f.publicWorker,startedAt,finishedAt}}};
   assert.equal((await f.http(WORKER_PATH,receipt)).status,'completed');
+  // The existing no-argument worker status is the host-compatible way to
+  // discover an old same-chat completed READ without creating a fresh task.
+  const recent=await f.call('jh_station_worker_status',{});
+  assert.equal(recent.recentPublicReadReceipts.status,'available');
+  assert.equal(recent.recentPublicReadReceipts.mode,'read_only_same_chat');
+  assert.equal(recent.recentPublicReadReceipts.items.length,1);
+  assert.deepEqual(recent.recentPublicReadReceipts.items[0],{
+    jobId:queued.jobId,observedAt:startedAt+1,siteHost:'www.google.com',
+    verification:'original_receipt_matched',workerHost:f.publicWorker.hostname});
+  assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes('DO_NOT_LEAK'),false);
+  assert.equal(JSON.stringify(recent.recentPublicReadReceipts).includes(f.publicWorker.workerId),false);
+  assert.equal((await f.call('jh_station_checkout_worker_status',{})).recentPublicReadReceipts,undefined);
   const original=await f.call('jh_station_web_status',{jobId:queued.jobId});
   assert.equal(original.status,'completed');
   // This is the same existing tool ChatGPT already knows; it does not need
@@ -208,6 +220,9 @@ test('original public web receipt is an immutable same-chat, same-PC read only e
     const foreignStatus=await f.call('jh_station_web_status',{jobId:queued.jobId},foreign);
     assert.equal(foreignStatus.status,'job_unavailable');
     assert.equal(foreignStatus.originalReadEvidence,undefined);
+    const recentForeign=await f.call('jh_station_worker_status',{},foreign);
+    assert.equal(recentForeign.recentPublicReadReceipts.status,'none_retained');
+    assert.deepEqual(recentForeign.recentPublicReadReceipts.items,[]);
   }
   const fakeRedirect=structuredClone(original);
   fakeRedirect.result.pages[0].url='https://www.google.com/about/';
