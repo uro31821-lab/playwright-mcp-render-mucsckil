@@ -99,7 +99,16 @@ test('NotebookLM health observes only the registered worker without queue writes
   f.tick(59999);safe(check(),'ready',true,true);
   f.tick(1);safe(check(),'worker_not_connected',true,false);
   assert.deepEqual(readFileSync(dbFile),saved);
-  f.queue.claim(worker);active=replacement;safe(check(),'worker_not_connected',true,false);
+  f.queue.claim(worker);safe(check(),'ready',true,true);
+  // A server restart must not reuse the previous process's readiness proof.
+  // Health cannot restore a claim, start a job or initialize a new worker.
+  f.restart();
+  const restartedBytes=readFileSync(dbFile);
+  safe(check(),'worker_not_connected',true,false);
+  assert.deepEqual(readFileSync(dbFile),restartedBytes);
+  assert.equal(f.queue.claim(worker).status,'idle');
+  safe(check(),'ready',true,true);
+  active=replacement;safe(check(),'worker_not_connected',true,false);
   assert.equal(reads,0);
   assert.equal(f.queue.claim(active).status,'idle');
 });
