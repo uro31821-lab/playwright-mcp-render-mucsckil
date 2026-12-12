@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync, realpathSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {dirname} from 'node:path';
 import {setupReader} from './setup-reader.mjs';
@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {credential,digest,localSettings,pdfText,validJob} from './local.mjs';
 import {notebookId,originalQuote,providerPage} from './session.mjs';
-import {probeServer,runOne,transport,watchPoll} from './worker.mjs';
+import {probeServer,observeWorkerReady,runOne,transport,watchPoll,readWatchObservation,writeWatchObservation} from './worker.mjs';
 
 const targetId='00000000-0000-4000-8000-000000000001';
 const notebookUrl='https://notebooklm.google.com/notebook/'+targetId;
@@ -187,7 +187,7 @@ test('watch releases its owner profile before every idle wait and retries a busy
   const poll=watchPoll(owner,async payload=>{
     assert.equal(open,false);
     if(payload.operation==='probe')return {status:'server_reachable',readOnly:true,startsNewWork:false};
-    assert.equal(payload.operation,'claim');posts++;return {status:'idle'};
+    assert.equal(payload.operation,'ready_poll');posts++;return {status:'idle',claimPerformed:false,startsNewWork:false};
   },visit,{now:()=>clock});
   assert.equal((await poll()).status,'profile_busy');assert.equal(posts,0);
   busy=false;
@@ -221,9 +221,10 @@ test('probe recognizes only the exact no-work receipt and rejects credentials or
   }
 });
 
-test('watch waits for a transient pre-claim probe outage but never retries an uncertain claim',async()=>{
+test('watch retries only pre-claim failures and never sends a claim during an idle or uncertain readiness poll',async()=>{
   const safe={status:'server_reachable',readOnly:true,startsNewWork:false};
-  let calls=[],visits=0,phase='normal',clock=1000;
+  const observation=status=>({status,claimPerformed:false,startsNewWork:false});
+  let calls=[],visits=0,phase='normal',clock=1000,visitedPhase=[];
   const post=async payload=>{
     calls.push(payload.operation);
     if(payload.operation==='probe'){
@@ -231,28 +232,94 @@ test('watch waits for a transient pre-claim probe outage but never retries an un
       if(phase==='unauthorized')throw Error('server_unauthorized');
       return safe;
     }
+    if(payload.operation==='ready_poll'){
+      if(phase==='lost_poll')throw Error('Synthetic lost readiness reply');
+      if(phase==='unknown_poll')return {status:'idle'};
+      if(phase==='unresolved')return observation('reconciliation_required');
+      return observation(phase==='lost_claim'?'work_available':'idle');
+    }
     assert.equal(payload.operation,'claim');
-    if(phase==='lost_claim')throw Error('Synthetic unknown claim outcome');
-    return {status:'idle'};
+    assert.equal(phase,'lost_claim');
+    throw Error('Synthetic unknown claim outcome');
   };
-  const poll=watchPoll(owner,post,async()=>{visits++;},{now:()=>clock});
+  const poll=watchPoll(owner,post,async()=>{
+    visits++;
+    if(phase==='timeout')throw Object.assign(Error('synthetic timeout'),{name:'TimeoutError'});
+    if(phase==='identity')throw Error('owner_account_unverified');
+  },{now:()=>clock,onPhase:value=>visitedPhase.push(value)});
   phase='offline';
   assert.deepEqual(await poll(),{status:'server_waiting',reason:'worker_response_unavailable'});
   assert.deepEqual(await poll(),{status:'server_waiting',reason:'worker_response_unavailable'});
   assert.deepEqual(calls,['probe','probe']);assert.equal(visits,0);
   phase='normal';
   assert.equal((await poll()).status,'idle');
-  assert.deepEqual(calls,['probe','probe','probe','claim']);assert.equal(visits,1);
-  phase='offline';clock+=20000;
+  assert.deepEqual(calls,['probe','probe','probe','ready_poll']);assert.equal(visits,1);
+  phase='lost_poll';clock+=20000;
   assert.equal((await poll()).status,'server_waiting');
+  assert.deepEqual(calls.slice(-2),['probe','ready_poll']);
   phase='normal';
-  assert.equal((await poll()).status,'idle');assert.equal(visits,2,'lost connectivity invalidates cached owner observation');
+  assert.equal((await poll()).status,'idle');assert.equal(visits,2);
+  phase='timeout';clock+=40000;
+  assert.deepEqual(await poll(),{status:'provider_waiting',reason:'provider_timeout'});
+  assert.equal(calls.at(-1),'probe');
+  phase='normal';
+  assert.equal((await poll()).status,'idle');assert.equal(visits,4);
+  phase='identity';clock+=40000;
+  await assert.rejects(poll(),/owner_account_unverified/);
+  assert.equal(calls.at(-1),'probe');
+  phase='unknown_poll';
+  await assert.rejects(poll(),/worker_poll_unverified/);
+  assert.deepEqual(calls.slice(-2),['probe','ready_poll']);
+  phase='unresolved';
+  await assert.rejects(poll(),/worker_claim_reconciliation_required/);
+  assert.deepEqual(calls.slice(-2),['probe','ready_poll']);
   phase='lost_claim';const before=calls.length;
   await assert.rejects(poll(),/Synthetic unknown claim outcome/);
-  assert.deepEqual(calls.slice(before),['probe','claim']);
+  assert.deepEqual(calls.slice(before),['probe','ready_poll','claim']);
+  assert.equal(visitedPhase.at(-1),'claim');
   phase='unauthorized';const denied=calls.length;
   await assert.rejects(poll(),/server_unauthorized/);
   assert.deepEqual(calls.slice(denied),['probe']);
+  assert.equal(calls.filter(op=>op==='claim').length,1);
+});
+
+test('ready poll replies cannot include a lease or payload, and unsupported/auth failures stop',async()=>{
+  for(const status of ['idle','work_available']){
+    assert.equal(await observeWorkerReady(async payload=>{
+      assert.deepEqual(payload,{operation:'ready_poll'});
+      return {status,claimPerformed:false,startsNewWork:false};
+    }),status);
+  }
+  for(const value of [null,{status:'idle'}, {status:'idle',claimPerformed:true,startsNewWork:false},
+    {status:'idle',claimPerformed:false,startsNewWork:true},
+    {status:'idle',claimPerformed:false,startsNewWork:false,jobId:randomUUID()}])
+    await assert.rejects(observeWorkerReady(async()=>value),/worker_poll_unverified/);
+  await assert.rejects(observeWorkerReady(async()=>({status:'reconciliation_required',claimPerformed:false,startsNewWork:false})),
+    /worker_claim_reconciliation_required/);
+  for(const [status,reason] of [[401,'server_unauthorized'],[400,'worker_poll_rejected'],
+    [404,'worker_poll_rejected'],[429,'worker_response_unavailable'],[503,'worker_response_unavailable']]){
+    const post=transport(owner,'synthetic-token',async()=>Response.json({}, {status}));
+    await assert.rejects(observeWorkerReady(post),new RegExp(reason));
+  }
+});
+
+test('local watch observation is bounded, fixed-code only and never certifies a running process',t=>{
+  const dir=realpathSync(folder(t)),file=join(dir,'watch-observation.json');
+  assert.deepEqual(readWatchObservation(dir),{status:'watch_observation_unavailable',readOnly:true,processVerified:false,startsNewWork:false});
+  assert.equal(existsSync(file),false);
+  writeWatchObservation(dir,'ready_poll','server_waiting','worker_response_unavailable',1000);
+  assert.deepEqual(readWatchObservation(dir),{status:'watch_observation',readOnly:true,processVerified:false,startsNewWork:false,
+    observation:{version:1,phase:'ready_poll',status:'server_waiting',reason:'worker_response_unavailable',observedAt:1000}});
+  writeWatchObservation(dir,'claim','worker_unavailable','verification_incomplete',2000);
+  const before=readFileSync(file);
+  assert.throws(()=>writeWatchObservation(dir,'claim','worker_unavailable','SECRET_PROVIDER_URL',3000),/unsafe_worker_state/);
+  assert.deepEqual(readFileSync(file),before);
+  const report=readWatchObservation(dir);
+  assert.equal(report.observation.phase,'claim');assert.equal(report.processVerified,false);
+  assert.deepEqual(readFileSync(file),before);
+  writeFileSync(file,JSON.stringify({...report.observation,extra:'SECRET_PROVIDER_URL'}));
+  assert.equal(readWatchObservation(dir).status,'watch_observation_unavailable');
+  assert(!JSON.stringify(readWatchObservation(dir)).includes('SECRET_PROVIDER_URL'));
 });
 
 test('page diagnostics expose a category without disclosing any Google URL or its parameters',()=>{

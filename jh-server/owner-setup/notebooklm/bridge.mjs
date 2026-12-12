@@ -178,6 +178,10 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
       // browser readiness, claim a job or refresh a previous poll timestamp.
       if(msg?.operation==='probe'&&Object.keys(msg).length===1)
         return send(200,{status:'server_reachable',readOnly:true,startsNewWork:false});
+      // Worker readiness may initialize the queue on first use (as legacy
+      // claim did), but does not change any job or return a private payload.
+      if(msg?.operation==='ready_poll'&&Object.keys(msg).length===1)
+        return send(200,queueFor().observeReady(workerHash()));
       if(msg?.operation==='claim'&&Object.keys(msg).length===1)return send(200,queueFor().claim(workerHash()));
       if(msg?.operation==='complete'&&isId(msg.jobId)&&typeof msg.lease==='string'&&/^[a-f0-9]{64}$/.test(msg.lease)&&
           ['completed','unverified'].includes(msg.outcome))return send(200,queueFor().complete(msg,workerHash()));

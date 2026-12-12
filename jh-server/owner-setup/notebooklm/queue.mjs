@@ -98,6 +98,17 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     try{const cut=data.indexOf(10);return {...JSON.parse(data.subarray(0,cut).toString()),...(includeBytes?{pdfBase64:data.subarray(cut+1).toString('base64')}:{})};}
     finally{data.fill(0);}
   }
+  // An authenticated, owner-checked worker can advertise readiness without
+  // receiving any PDF, lease or job ID. Idle observation is safe to repeat
+  // across a lost HTTP response or server restart. It never prunes or claims.
+  function observeReady(worker){
+    const now=clock();
+    const row=db.prepare("SELECT state FROM private_pdf_jobs WHERE worker=? AND expires>? AND state IN ('claimed','queued') ORDER BY CASE state WHEN 'claimed' THEN 0 ELSE 1 END LIMIT 1").get(mac(worker),now);
+    lastWorker=worker;
+    lastReady=row?.state==='claimed'?null:now;
+    return {status:row?.state==='claimed'?'reconciliation_required':row?.state==='queued'?'work_available':'idle',
+      claimPerformed:false,startsNewWork:false};
+  }
   function claim(worker){
     lastWorker=worker;lastReady=clock();
     return transaction(()=>{
@@ -127,5 +138,5 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     if(!row)return {status:'job_unavailable'};
     return {status:row.state,jobId:id,...(row.result?JSON.parse(open(id+'/reply',row.result).toString()):{})};
   }
-  return {ready,locate,enqueue,claim,complete,status,close(){clearInterval(cleanup);secret.fill(0);db.close();}};
+  return {ready,locate,enqueue,observeReady,claim,complete,status,close(){clearInterval(cleanup);secret.fill(0);db.close();}};
 }
