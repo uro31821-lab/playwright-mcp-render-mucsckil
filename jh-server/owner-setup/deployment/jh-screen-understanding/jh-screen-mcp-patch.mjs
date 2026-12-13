@@ -21,33 +21,18 @@ export function patchScreenUnderstandMcp56(source){
     const commandId=jhRequireCommand56(device);
     const trust=active56(device);
     if(!trust||!trust.trustId||!trust.sessionId)return textResult({ok:false,code:'active_trust_binding_required'});
-    const sessionAtStart=trust.sessionId,trustAtStart=trust.trustId;
-    const startedAt=Date.now();
     const job=mk('agent_snapshot',{},device);
     const done=await waitJob(job,30000);
-    const finishedCommand=jhRequireCommand56(device);
-    const currentTrust=active56(device);
-    const elapsed=Date.now()-startedAt;
-    if(finishedCommand!==commandId||chooseDevice()!==device||currentTrust?.sessionId!==sessionAtStart||
-       currentTrust?.trustId!==trustAtStart||
-       (done?.targetDeviceId!==undefined && done.targetDeviceId!==device))
-      return textResult({ok:false,code:'signed_screen_readback_unconfirmed',reason:'binding_changed'});
-    if(!Number.isFinite(elapsed)||elapsed<0||elapsed>30000)
-      return textResult({ok:false,code:'signed_screen_readback_unconfirmed',reason:'snapshot_expired'});
-    if(!done||done.status!=='complete'||done.result?.ok!==true||!done.secureSessionId||done.secureSessionId!==sessionAtStart){
-      // Preserve the refusal. No screen data, device details, job handles or automatic retries.
-      const reason = !done || done.status!=='complete' ? 'completion_unavailable'
-        : !done.secureSessionId || done.secureSessionId!==sessionAtStart ? 'session_unconfirmed'
-        : done.result?.ok===false ? 'device_reported_failure' : 'result_unconfirmed';
-      return textResult({ok:false,code:'signed_screen_readback_unconfirmed',state:done?.status||'unavailable',reason});
-    }
+    jhRequireCommand56(device);
+    if(!done||done.status!=='complete'||done.result?.ok!==true||!done.secureSessionId||done.secureSessionId!==trust.sessionId)
+      return textResult({ok:false,code:'signed_screen_readback_unconfirmed',state:done?.status||'unavailable'});
     let rows;
     try{rows=JSON.parse(done.result.url);if(!Array.isArray(rows))throw Error('invalid');}
     catch{return textResult({ok:false,code:'screen_snapshot_parse_invalid'});}
     // Another page / new site is visible only through the current signed job.
     const before=jhScreenUnderstanding56.snapshot();
     const reply=jhScreenUnderstanding56.analyze({mode:args.mode,query:args.query||'',rows,
-      commandId,deviceKey:sha56(device),trustKey:sha56(trustAtStart+'|'+sessionAtStart),observedAt:Date.now()});
+      commandId,deviceKey:sha56(device),trustKey:sha56(trust.trustId+'|'+trust.sessionId),observedAt:Date.now()});
     if(args.mode==='OCR'&&args.ocr_status_job_id){
       if(!reply.ok)return textResult(reply);
       if(!before||jhConsumedOcrJobs56.has(args.ocr_status_job_id))return textResult({ok:false,code:'OCR_FIRST_READ_REQUIRED_OR_REPLAY_BLOCKED'});

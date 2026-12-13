@@ -1,12 +1,57 @@
-// Run with node --test jh-screen-toolbar.test.mjs. All inputs are synthetic.
+// Run with node --test jh-server/verification/chrome-toolbar/chrome-toolbar.test.mjs. All inputs are synthetic.
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import test, {after} from 'node:test';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {ScreenUnderstandingEngine} from './jh-screen-understanding/engine.mjs';
-import {patchScreenUnderstandMcp56} from './jh-screen-understanding/jh-screen-mcp-patch.mjs';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+
+// Review only. Verify the exact base and diffs before allowing Git to apply either
+// change to a disposable copy. No deployment code imports this test.
+const source=new URL('../../owner-setup/deployment/jh-screen-understanding/',import.meta.url);
+const originals={
+  "engine.mjs": "f18bcc9d67732620f3d8fd75afda647795fa1e9b7ebb7c7376911347d3954bbf",
+  "jh-screen-mcp-patch.mjs": "dc236167de97c743e210dd52b79d49832c0cb7a10ab944abc47b6a9c57a07291",
+  "normalize.mjs": "d42c7324b605634adae846d63f455e104bf27b7742149c3362eb34f954a48c72",
+  "ocr-port.mjs": "02493fb96063d18865a14c4f1d84fa350d80642acfde822c5bdf3fc659c86f97"
+};
+const proposals={
+  "engine.mjs": [
+    "993f2d1d08ac79bf4b573ea1849e3bc1946f3bb2ede855c6635e7b823af361ee",
+    "85c0db4fb9867571cbb17d6bb03b2eb55869e90f606eb95adbc2e67712086f70"
+  ],
+  "jh-screen-mcp-patch.mjs": [
+    "c0bbb9dda11e0a4a96dcfe9794a804a557eda0eb5fa92c3b097e74c8287ac957",
+    "13e333a7900f2a42eebb3324194ea6a261ddf0d763df226698d965a16c198bf8"
+  ]
+};
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+const work=await mkdtemp(join(tmpdir(),'jh-toolbar-review-'));
+after(()=>rm(work,{recursive:true,force:true}));
+const here=pathToFileURL(join(work,'engine.mjs'));
+const temporary=new URL('./',here);
+for(const [name,expected] of Object.entries(originals)){
+  const body=await readFile(new URL(name,source));
+  assert.equal(digest(body),expected,'Base changed. Review the new '+name);
+  await writeFile(join(work,name),body,{flag:'wx',mode:0o600});
+}
+for(const [name,[patchHash,resultHash]] of Object.entries(proposals)){
+  const patch=await readFile(new URL(name+'.patch',import.meta.url));
+  assert.equal(digest(patch),patchHash,'Review diff changed for '+name);
+  const env={...process.env};
+  for(const key of Object.keys(env))if(/^GIT_/i.test(key))delete env[key];
+  const nullFile=process.platform==='win32'?'NUL':'/dev/null';
+  Object.assign(env,{GIT_CONFIG_GLOBAL:nullFile,GIT_CONFIG_NOSYSTEM:'1',
+    GIT_ALLOW_PROTOCOL:'',GIT_CEILING_DIRECTORIES:tmpdir()});
+  const options={cwd:work,env,input:patch,timeout:10000,windowsHide:true};
+  execFileSync('git',['apply','--check','--whitespace=error','-'],options);
+  execFileSync('git',['apply','--whitespace=error','-'],options);
+  assert.equal(digest(await readFile(join(work,name))),resultHash,'Unexpected result for '+name);
+}
+const {ScreenUnderstandingEngine}=await import(here);
+const {patchScreenUnderstandMcp56}=await import(new URL('jh-screen-mcp-patch.mjs',temporary));
 
 const pkg='com.android.chrome';
 const scope={kind:'screen_scope',package:pkg,windowId:'2',placement:'RIGHT',verifiedRightPane:true,
@@ -140,7 +185,7 @@ test('a read is bound to the original device, command, trust and session, withou
   const scratch=await mkdtemp(join(tmpdir(),'jh-screen-test-'));
   t.after(()=>rm(scratch,{recursive:true,force:true}));
   const module=join(scratch,'fixture.mjs');
-  const local=generated.replaceAll('../deployment/jh-screen-understanding/',()=>new URL('./jh-screen-understanding/',import.meta.url).href);
+  const local=generated.replaceAll('../deployment/jh-screen-understanding/',()=>temporary.href);
   await writeFile(module,local,{flag:'wx',mode:0o600});
   const {run}=await import(pathToFileURL(module));
   const changes=[
