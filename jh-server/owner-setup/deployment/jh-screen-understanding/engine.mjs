@@ -10,6 +10,54 @@ const distinct=(xs,max=12)=>[...new Set(xs)].slice(0,max);
 const important=e=>(/(가격|합계|추가|수수료|세금|결제|배송|일정|마감|필수|오류|에러|주의|변경|금액|불가|failed|error|total|amount|fee|tax|date|price|warning)/i.test(e.quote)?8:0)+(isValue(e)?3:0)+(e.clickable?-2:0)+(e.editable?-3:0);
 const errors=e=>/(오류|에러|실패|잘못된 입력|유효하지|다시 입력|누락|필수 입력|진행할 수 없|할 수 없|error|failed|required|invalid|not allowed|try again)/i.test(e.quote);
 
+// Reference an already returned quote only. This cannot authenticate a site.
+const CHROME_URL_BAR='com.android.chrome:id/url_bar';
+const HOST_TEXT=/^(?:https:\/\/)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/?$/i;
+const isYes=value=>value===true||value==='true';
+const isNo=value=>value===false||value==='false';
+
+function chromeToolbarEvidence(rows,snapshot,body){
+  const result=(chromeAddressBarStatus,chromeAddressBarRef=null)=>
+    ({chromeAddressBarStatus,chromeAddressBarRef,chromeOriginVerified:false});
+  const {screen,evidence}=snapshot;
+  const none=()=>result(screen.partial?'INCOMPLETE':'NO_VISIBLE_REFERENCE');
+
+  // Require a unique raw control as well as its normalized, in-pane, returned quote.
+  const controls=rows.filter(row=>row?.package===screen.package &&
+    String(row.windowId)===screen.windowId && row.viewId===CHROME_URL_BAR);
+  if(controls.length!==1)return none();
+  const node=controls[0];
+  if(!isNo(node.focused)||!isNo(node.sensitive))return none();
+  const items=evidence.filter(e=>e.source==='ACCESSIBILITY' && e.viewId===CHROME_URL_BAR &&
+    e.bounds && !e.focused && e.quote===node.text &&
+    body.observed?.some(row=>row.id===e.id && row.quote===e.quote));
+  if(items.length!==1)return none();
+  const item=items[0];
+  if(item.quote.length>255)return none();
+
+  // Native Android controls have no kind. Do not accept generic untyped text.
+  const native=!Object.hasOwn(node,'kind') && isYes(node.editable) &&
+    typeof node.className==='string' && node.className.trim().length>0 &&
+    typeof node.controlRole==='string' && typeof node.displayId==='string' &&
+    /^\d+$/.test(node.displayId);
+  if((!native && node.kind!=='accessibility') || /webview/i.test(node.className??''))return none();
+  const scope=rows.find(row=>row?.kind==='screen_scope');
+  if((scope.workPaneSide!==undefined && scope.workPaneSide!=='RIGHT') ||
+     (scope.displayId!==undefined && String(scope.displayId)!==String(node.displayId)) ||
+     (scope.verifiedWorkPane!==undefined && !isYes(scope.verifiedWorkPane)))return none();
+
+  const statuses=rows.filter(row=>row?.kind==='snapshot_status');
+  if(statuses.length!==1)return result('INCOMPLETE');
+  const {code,restricted}=statuses[0];
+  if(!['complete','bounded_native_snapshot','bounded_browser_snapshot'].includes(code) ||
+     (restricted!==undefined && !isNo(restricted)))return result('INCOMPLETE');
+  // A guided snapshot describes the control. Even domain-shaped labels are not its value.
+  if(code==='bounded_browser_snapshot' || (node.filled!==undefined && !isYes(node.filled)))
+    return result('CONTROL_LABEL_ONLY');
+  if(!HOST_TEXT.test(item.quote))return result('NO_LITERAL_HOST');
+  return result('VISIBLE_HOST_TEXT',item.id);
+}
+
 export class ScreenUnderstandingEngine {
   constructor({maxPages=MAX_PAGES,clock=Date.now}={}){
     this.maxPages=Math.max(1,Math.min(MAX_PAGES,maxPages));this.clock=clock;this.session=null;
@@ -67,6 +115,10 @@ export class ScreenUnderstandingEngine {
     const accepted=this.accept({rows,commandId,deviceKey,trustKey,observedAt});if(!accepted.ok)return accepted;
     const {snapshot:s,previous:p,siteChanged,storedPages}=accepted;
     const body=this.operation(mode,q(query),s,p,storedPages);
+    if(mode==='EVIDENCE' && s.screen.package==='com.android.chrome' &&
+       s.screen.verifiedRightPane===true && s.screen.placement==='RIGHT'){
+      body.data={...body.data,...chromeToolbarEvidence(rows,s,body)};
+    }
     return {ok:true,mode,readOnly:true,existingJHAndroidSnapshotReused:true,automaticClick:false,automaticOcr:false,
       binding:{commandId,deviceDigest:hash(deviceKey),siteChanged,restoredAfterRestart:false},
       screen:s.screen,observed:body.observed??[],interpretation:body.interpretation??null,
