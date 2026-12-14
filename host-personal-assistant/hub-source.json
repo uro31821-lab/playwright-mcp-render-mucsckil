@@ -1,0 +1,13 @@
+{
+  "schema": "jh.personal-assistant.hub-source.v1",
+  "plugin": "jh-secure-live",
+  "observedVersion": "1.34.332",
+  "purpose": "detached pre-merge candidate only",
+  "sourceFiles": {
+    "jh-assistant-hub/scripts/cli.mjs": "dfcde8579c3d858690d14e73bcf25d29cf75ec44177a16322038969e812453ba",
+    "jh-assistant-hub/scripts/tasks.mjs": "a0e58fc7aaf80c1433c66c6e00d8ba2d33dab0c289d6a66f53d8766e5f0845e0",
+    "jh-maechul-biseo/scripts/revenue.mjs": "7970fff6fe121632af648a4a94d835d23b80d59ed7a2ced99bbfc13d63a676b6",
+    "jh-assistant-hub/SKILL.md": "d27df94ee6e4d4cb5bea26e6a10a61bebe60d62177bb467db990efa6ff489ae1",
+    "jh-natural-assistant-routing/SKILL.md": "b476a4cb61bf395795db0aba5fbfd898432a2fc127326dc23302b78ef9cb3b50"
+  }
+}

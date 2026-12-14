@@ -1,0 +1,78 @@
+{
+  "schema": "jh.personal-assistant.hub-verification.v1",
+  "checks": [
+    {
+      "name": "actual ordinary.route CLI reads the original task store and uses the Korean date",
+      "passed": true
+    },
+    {
+      "name": "actual COMPLETE receipt supplies the weekly completion date",
+      "passed": true
+    },
+    {
+      "name": "missing source store is presented as unavailable",
+      "passed": true
+    },
+    {
+      "name": "the actual fd3 route rejects a mismatched conversation",
+      "passed": true
+    },
+    {
+      "name": "current-only input excludes a corrupt previous store before task validation",
+      "passed": true
+    },
+    {
+      "name": "actual revenue route keeps the original cutoff and reuses the installed calculator",
+      "passed": true
+    },
+    {
+      "name": "the original reply checker still requires the planned contributions",
+      "passed": true
+    },
+    {
+      "name": "existing verify and unrelated development requests do not enter the personal reader",
+      "passed": true
+    }
+  ],
+  "passed": 8,
+  "failed": 0,
+  "syntheticRecordsOnly": true,
+  "source": {
+    "schema": "jh.personal-assistant.hub-source.v1",
+    "plugin": "jh-secure-live",
+    "observedVersion": "1.34.332",
+    "purpose": "detached pre-merge candidate only",
+    "sourceFiles": {
+      "jh-assistant-hub/scripts/cli.mjs": "dfcde8579c3d858690d14e73bcf25d29cf75ec44177a16322038969e812453ba",
+      "jh-assistant-hub/scripts/tasks.mjs": "a0e58fc7aaf80c1433c66c6e00d8ba2d33dab0c289d6a66f53d8766e5f0845e0",
+      "jh-maechul-biseo/scripts/revenue.mjs": "7970fff6fe121632af648a4a94d835d23b80d59ed7a2ced99bbfc13d63a676b6",
+      "jh-assistant-hub/SKILL.md": "d27df94ee6e4d4cb5bea26e6a10a61bebe60d62177bb467db990efa6ff489ae1",
+      "jh-natural-assistant-routing/SKILL.md": "b476a4cb61bf395795db0aba5fbfd898432a2fc127326dc23302b78ef9cb3b50"
+    }
+  },
+  "candidateFiles": {
+    "jh-assistant-hub/scripts/personal-assistant/runtime.mjs": "d94bf165548145e80dd1aa1eb390a33b72da71d33b9458e4250371e05a14ef90",
+    "jh-assistant-hub/scripts/personal-assistant/host-adapter.mjs": "b7ca1aa8e82f46ebdf8f0b8803cc962f27244cd1edc4a635445f3b1f4928742d",
+    "jh-assistant-hub/scripts/personal-assistant/context-reader.mjs": "a924944212d70d83076ba43d499e99b02495b098ba551d63b4f491546025ce3c",
+    "jh-assistant-hub/scripts/personal-assistant/response.mjs": "2fc81f2fd300681fe069837d1623c250ba9896296b35dcde407c6c5226daf061",
+    "jh-assistant-hub/scripts/personal-assistant/jh-hub-entry.mjs": "c98649db674da3461e87c90eead8c5c89ba4a0c7161fc1e851564f2ca8b7ba19",
+    "jh-assistant-hub/scripts/personal-assistant/evidence.mjs": "9e376c26bef8896341db666f3a71ce787a13bc5e277bd1b6ccc7da30ae7f1474",
+    "jh-assistant-hub/scripts/personal-assistant/investment.mjs": "4636d1377458e94b2d6c30b3cc9cfbb2af7512be71085527a5ce07b8ca353bf9",
+    "jh-assistant-hub/scripts/personal-assistant/finance.mjs": "1894454051649f24fbfd635b262345c414b525d9c622c38c2bec9ac9d45bbff8",
+    "jh-assistant-hub/scripts/personal-assistant/reviews.mjs": "49427863cc9eb1dc4538ecc6728e8a890ad5119243034e25ecdc14236a6dec3a",
+    "jh-assistant-hub/scripts/personal-assistant/visuals.mjs": "894d13e690dc81a5455044237b9d5dc0c08318204b67d67afd2358c3060d6f44",
+    "jh-assistant-hub/scripts/cli.mjs": "b5c0b5d70c92ff384ff0adde02a543ed6e54cb1496a87c0edf78ede1dc1334ed",
+    "jh-assistant-hub/SKILL.md": "a67b705dc0bcedae5ea3bfefa479dfbcdcb96604eee0ae7b27bfadd71e4676b9",
+    "jh-natural-assistant-routing/SKILL.md": "54c2efe7b052fff624192cbf9fe12dce9584a790a215366b3763a052fa090ea1",
+    "jh-assistant-hub/references/personal-assistant.md": "c6097c73180dcbb5201b3975ad3a033398583b1ec330fa200e1e921b81c75abc"
+  },
+  "effects": {
+    "merged": false,
+    "installed": false,
+    "published": false,
+    "userLedgerWritten": false,
+    "externalMessageSent": false,
+    "imageGenerated": false,
+    "actualDisplayVerified": false
+  }
+}

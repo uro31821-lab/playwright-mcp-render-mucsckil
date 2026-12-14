@@ -6,12 +6,14 @@ on:
     paths:
       - 'host-personal-assistant/**'
       - 'jh-server/owner-setup/a2ui/vendor/revenue-v466.mjs'
+      - 'jh-server/owner-setup/deployment/jh-result-verification/canonical-command.mjs'
       - '.github/workflows/jhai-personal-assistant.yml'
   push:
     branches: ['jh-fix3-secure-server']
     paths:
       - 'host-personal-assistant/**'
       - 'jh-server/owner-setup/a2ui/vendor/revenue-v466.mjs'
+      - 'jh-server/owner-setup/deployment/jh-result-verification/canonical-command.mjs'
       - '.github/workflows/jhai-personal-assistant.yml'
 
 permissions:
@@ -34,7 +36,7 @@ jobs:
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
-      - name: Check pure module behavior and host scope boundaries
+      - name: Check calculations, host scope, responses and bounded ledger effects
         run: node --test host-personal-assistant/*.test.mjs
       - name: Check the independent CLI
         run: node host-personal-assistant/cli.mjs --input host-personal-assistant/examples/today.json --format markdown

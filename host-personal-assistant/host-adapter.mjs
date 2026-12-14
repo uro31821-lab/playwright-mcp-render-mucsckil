@@ -15,7 +15,10 @@ export function createPersonalAssistantHandler({readContext}) {
     const context = await readContext({...scope, mode: request.mode, sourceScope: request.sourceScope ?? null});
     if (context?.ownerScope !== scope.ownerScope) fail('PERSONAL_OWNER_MISMATCH');
     if (context?.threadRef !== scope.threadRef) fail('PERSONAL_THREAD_MISMATCH');
-    return runPersonalAssistant({...request, ...scope}, context);
+    const result = runPersonalAssistant({...request, ...scope}, context);
+    // Retrieval failures are not an empty, successfully read task list. Preserve
+    // the concrete reader's status for the host's user-facing response layer.
+    return {...result, ...(context.sourceStatus ? {sourceStatus: structuredClone(context.sourceStatus)} : {})};
   };
 }
 

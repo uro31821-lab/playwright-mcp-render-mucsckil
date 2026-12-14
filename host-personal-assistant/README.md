@@ -1,6 +1,8 @@
 # JH personal assistant — independent development module
 
-This module implements a supplied personal-assistant operating guide as a **read-only coordinator, deterministic calculations, evidence rules, and chat presentation plan**. It is prepared for later integration with JH. Merely importing or running it does not update a plugin, the production router, an account, a phone, or a ledger.
+This module implements a supplied personal-assistant operating guide as a **read-only coordinator, deterministic calculations, evidence rules, and chat presentation plan**. A detached integration candidate now connects the existing JH `ordinary.route` entry to the original task reader and the existing reply checker. An optional ledger executor separately requires an authenticated existing CAS provider. Importing the module or building the candidate does not update an installed plugin, the production router, an account, a phone, or a ledger.
+
+**Current user boundary: development, verification and preparation only; do not merge, install or deploy.** PR #342 remains a draft on the independent feature branch.
 
 ## What it does
 
@@ -15,6 +17,9 @@ This module implements a supplied personal-assistant operating guide as a **read
 | Clinic and life | Avoids recommending a confirmed existing method as new; preserves responsibility, workload, verification criteria, and unconfirmed delivery conditions. |
 | Health and reading | Keeps measurement conditions and targets separate; does not interpolate missing health data; filters supplied book passages by edition and chapter boundary. |
 | Visual output | Selects all 16 specified layouts, preserves the manga/One Piece design requirement, and renders accurate Markdown. Image creation, existing-template verification, saving, and screen control remain separate evidence states. |
+| Existing hub candidate | Routes today/week/month/revenue reads through the original Tasks validator and fd 3 host snapshot. Keeps existing stop, verification, quoted, development, specialist and provider routes authoritative. |
+| User response | Converts missing-input codes into Korean questions and timezone-aware display values into Korean time. Numbered choices remain bound to the current question, owner, conversation and expiration. |
+| Optional ledger executor | Recomputes from the original ledger, compares ledger and file versions, dispatches once, and requires independent readback. Missing provider or durable event history remains unsupported. |
 
 The module does not contain the owner's identity, diagnoses, staff details, holdings, or private source document. Pass those through the existing private JH owner context. Examples and tests use synthetic records only.
 
@@ -46,7 +51,7 @@ const result = runPersonalAssistant({
 
 Modes are `today`, `week`, `month`, `revenue`, `payroll`, `meal`, `maintenance`, `investment`, `evidence`, `preference`, `completion`, `clinic`, `health`, `reading`, `idea`, `life`, `conversation`, and `visual`.
 
-Every result contains the structured domain result, accurate brief content, visual plan, Markdown, and explicit effect flags. All `effects` flags are false: a proposed ledger state is not a saved ledger; a provider request is not a generated image. The original numeric domain result is preserved alongside formatted display values.
+Every coordinator result contains the structured domain result, accurate brief content, visual plan, Markdown, and explicit effect flags. Its `effects` flags are false: a proposed ledger state is not a saved ledger; a provider request is not a generated image. The original numeric domain result is preserved alongside formatted display values. The separate optional `executePersonalEffects` API can confirm a saved event only from a correctly scoped provider readback; it is not called by the read-only route.
 
 For current-upload-only work, supply:
 
@@ -60,18 +65,42 @@ Evidence and review projections filter by that scope. Financial operations fail 
 
 The optional context has `{ownerScope, threadRef, inputs, sourceLinks}`. `inputs` maps a mode to its already retrieved domain input. It is a projection of existing records, **not a new authoritative database**. When a mode-specific input is supplied, its explicit fields replace the matching context fields.
 
-The future JH host can call:
+The concrete reader used by the detached hub candidate is:
 
 ```js
 import {createPersonalAssistantHandler} from './host-personal-assistant/host-adapter.mjs';
+import {createPersonalAssistantContextReader} from './host-personal-assistant/context-reader.mjs';
 
 const handle = createPersonalAssistantHandler({
-  readContext: existingJHContextReader
+  readContext: createPersonalAssistantContextReader({
+    snapshot: currentHostSnapshot, // existing separately opened host descriptor
+    trustedScope: authenticatedOwnerAndThreadScope,
+    taskApi: {validateTaskStore, feedDayKst} // original hub exports
+  })
 });
 const result = await handle(request, authenticatedOwnerAndThreadScope);
 ```
 
 The adapter requires matching owner and conversation scopes from the already authenticated host and the returned context. It does not authenticate a remote client. Do not expose it directly as an unauthenticated endpoint.
+
+The task reader uses the original `managementState`, filters to the current conversation, and derives completion/defer dates from actual COMPLETE/PAUSE receipts. It never treats a missing source as a successfully read empty store. `sourceStatus` preserves that distinction for `buildPersonalResponse`. Scoped current-only requests bypass old task/domain data. A conversation-derived replacement state cannot override the original ledger.
+
+### Reproduce the detached host candidate
+
+See `HUB_INTEGRATION.md` for the request and trusted snapshot contracts. Build only into a new absolute directory separated from the source and installed skills:
+
+```bash
+node host-personal-assistant/build-hub-candidate.mjs --base-skills ABSOLUTE_SOURCE_SKILLS --output ABSOLUTE_NEW_CANDIDATE_SKILLS
+node host-personal-assistant/verify-hub-candidate.mjs --skills ABSOLUTE_NEW_CANDIDATE_SKILLS
+```
+
+`hub-source.json` pins the five observed JH 1.34.332 source files used at the integration boundary. The builder rejects source changes, symlinks, existing destinations and paths that alias the source before writing. It copies a candidate and modifies only that copy. The original revenue calculator is reused with the same verified hash. No plugin version is bumped or published. `hub-verification.json` records the synthetic end-to-end checks of the actual copied CLI, original Tasks API and original reply checker; it does not claim a live installation.
+
+### Optional save executor
+
+`host-effects.mjs` accepts a trusted owner/thread/task binding and the host's `readLedger`/`writeLedgerCAS` methods. Both the record revision and provider file version are compared. A write acknowledgement is followed by an independent read of the same event and resulting state; only that read can produce a saved receipt. Pending or uncertain event histories block blind replay, including after a lost response. No database or provider is created here.
+
+**The existing owner-ledger provider is not bound in this candidate.** The other repository CAS stores enforce their own unrelated schemas and were not repurposed. Without the original ledger provider and its durable event-disposition reader, the executor returns `needs_existing_ledger_binding`. Its tests use synthetic providers; there have been no real meal, payroll, maintenance or bank writes.
 
 | Existing responsibility | Integration obligation |
 | --- | --- |
@@ -100,9 +129,9 @@ The module source JSDoc documents the complete financial and evidence contracts.
 
 Base: `jh-fix3-secure-server` at `98edbfef842fcccc30c521aea617f1aa5c3b8bce`.
 
-All feature files live under `host-personal-assistant/`; its focused CI has a separate workflow. Production startup, protected bridge code, authentication, Android packages, existing plugin versions, and existing task stores are outside this development change.
+All feature files live under `host-personal-assistant/`; its focused CI has a separate workflow. Production startup, protected bridge code, authentication, Android packages, installed plugin versions, and existing task stores are outside this development change. Changes to the hub and natural-routing instructions are generated only in the detached candidate from the pinned source.
 
-Before applying to the live JH path, use the then-current base and the same owner context. Register the adapter at the existing host route, bind the original ledger/context readers, and confirm the actual response path. This module's tests establish deterministic code behavior; they do not establish live deployment, original-template availability, or device operation. The installed `JH GPT inline visual output v3.4` describes an accepted written style: straw-hat pirate illustration, blue sea/ship, parchment or wood frames, restrained map/treasure accents, and large Korean text. That description is usable without a reference image; only a claim of exact visual reproduction requires the original asset. The current supplied guide governs this development module even where an older stored retirement note differs. No separate JHdp or Android viewer is restored.
+Before any later live application, review the then-current base and source pins, use the existing authenticated source retrieval, bind the original save provider where needed, and observe the actual response path. The current instruction stops before that merge/application. These tests establish candidate behavior; they do not establish live deployment, original-template availability, or device operation. The installed `JH GPT inline visual output v3.4` describes an accepted written style: straw-hat pirate illustration, blue sea/ship, parchment or wood frames, restrained map/treasure accents, and large Korean text. That description is usable without a reference image; only a claim of exact visual reproduction requires the original asset. The current supplied guide governs this development module even where an older stored retirement note differs. No separate JHdp or Android viewer is restored.
 
 ## Verification scope
 
