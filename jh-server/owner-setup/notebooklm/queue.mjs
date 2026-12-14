@@ -8,6 +8,7 @@ export const MAX_PDF=64*1024*1024;
 // server/worker can never claim a drive_queued record as an attachment.
 export const DRIVE_TRANSPORT='private_drive_v1';
 const publicState=state=>state==='drive_queued'?'queued':state;
+const driveFailures=new Set(['drive_owner_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_read_unavailable','drive_claim_unverified']);
 export function driveSource(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||
     Object.keys(value).length!==4||Object.keys(value).some(k=>!['fileId','fileName','byteLength','sha256'].includes(k))||
@@ -185,11 +186,16 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
       if(!row||row.worker!==mac(worker)||row.lease!==mac(input.lease))return {status:'job_unavailable'};
       if(['completed','unverified'].includes(row.state))return {status:row.state};
       if(row.state!=='claimed')return {status:'job_unavailable'};
-      const result=input.outcome==='completed'?validResult(input,unpack(row,false)):null;
+      const job=unpack(row,false);
+      const result=input.outcome==='completed'?validResult(input,job):null;
       if(input.outcome==='completed'&&!result)return {status:'evidence_unverified'};
       const state=result?'completed':'unverified';
+      // Only a bounded local Drive failure code, never upstream error text or
+      // provider identifiers. Other outcomes keep the old evidence semantics.
+      const stored=result??(job.driveSource?{sourceTransport:'private_drive',sourceVerified:false,
+        ...(driveFailures.has(input.driveFailure)?{reason:input.driveFailure}:{})}:null);
       db.prepare('UPDATE private_pdf_jobs SET state=?,payload=NULL,result=? WHERE id=?').run(state,
-        result?seal(row.id+'/reply',Buffer.from(JSON.stringify(result))):null,row.id);
+        stored?seal(row.id+'/reply',Buffer.from(JSON.stringify(stored))):null,row.id);
       return {status:state};
     });
   }
