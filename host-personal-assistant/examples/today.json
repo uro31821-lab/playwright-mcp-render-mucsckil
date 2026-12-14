@@ -1,0 +1,20 @@
+{
+  "mode": "today",
+  "date": "2030-05-08",
+  "input": {
+    "tasks": [
+      {
+        "id": "synthetic-task-1",
+        "title": "확인된 안내 문구 검토",
+        "nextAction": "안내 문구의 다음 행동이 분명한지 확인",
+        "state": "open",
+        "current": true,
+        "status": "confirmed",
+        "sourceKind": "user",
+        "sourceRef": "synthetic:example-only",
+        "dueDate": "2030-05-08"
+      }
+    ]
+  },
+  "visual": {"purpose": "checklist"}
+}
