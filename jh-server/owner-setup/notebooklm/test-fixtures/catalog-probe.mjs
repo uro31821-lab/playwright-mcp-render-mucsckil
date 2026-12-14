@@ -26,7 +26,8 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   assert(definition._meta.securitySchemes.some(s=>s.type==='oauth2'));
   assert.deepEqual(definition.inputSchema.properties.file.required.sort(),['download_url','file_id']);
   assert.equal((await submit(catalogClient)).status,'owner_authorization_required');
-  assert.deepEqual(definition.inputSchema.properties.operation.enum,['inspect_origin']);
+  const reviewOperation=definition.inputSchema.properties.operation;
+  assert.deepEqual(reviewOperation.enum??[reviewOperation.const],['inspect_origin']);
   assert(!definition.inputSchema.required.includes('operation'));
   const health=client=>call(client,'jh_notebooklm_status',{operation:'health'});
   const statusDefinition=listed.find(x=>x.name==='jh_notebooklm_status');
