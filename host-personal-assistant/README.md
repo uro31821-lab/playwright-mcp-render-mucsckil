@@ -18,8 +18,10 @@ This module implements a supplied personal-assistant operating guide as a **read
 | Health and reading | Keeps measurement conditions and targets separate; does not interpolate missing health data; filters supplied book passages by edition and chapter boundary. |
 | Visual output | Selects all 16 specified layouts, preserves the manga/One Piece design requirement, and renders accurate Markdown. Image creation, existing-template verification, saving, and screen control remain separate evidence states. |
 | Existing hub candidate | Routes today/week/month/revenue reads through the original Tasks validator and fd 3 host snapshot. Keeps existing stop, verification, quoted, development, specialist and provider routes authoritative. |
-| User response | Converts missing-input codes into Korean questions and timezone-aware display values into Korean time. Numbered choices remain bound to the current question, owner, conversation and expiration. |
+| User response | Converts missing-input codes into Korean questions and timezone-aware display values into Korean time. Numbered choices remain bound to the current question, owner, conversation, source scope and expiration. |
+| Existing numbered followup | Proposes original Tasks MENU/SELECT events on an already existing task. A confirmed value updates one allowed revenue field only after the original input/source fingerprint still matches. Further missing fields receive a sequential next MENU proposal; replay never recalculates. |
 | Optional ledger executor | Recomputes from the original ledger, compares ledger and file versions, dispatches once, and requires independent readback. Missing provider or durable event history remains unsupported. |
+| Library connector adapter | Calls the actual read, pinned materialize and conditional replace tools using host-bound existing ledger IDs. Reuses the initialized durable JH guard and authenticated readback evidence; creates no ledger or guard database. |
 
 The module does not contain the owner's identity, diagnoses, staff details, holdings, or private source document. Pass those through the existing private JH owner context. Examples and tests use synthetic records only.
 
@@ -100,7 +102,19 @@ node host-personal-assistant/verify-hub-candidate.mjs --skills ABSOLUTE_NEW_CAND
 
 `host-effects.mjs` accepts a trusted owner/thread/task binding and the host's `readLedger`/`writeLedgerCAS` methods. Both the record revision and provider file version are compared. A write acknowledgement is followed by an independent read of the same event and resulting state; only that read can produce a saved receipt. Pending or uncertain event histories block blind replay, including after a lost response. No database or provider is created here.
 
-**The existing owner-ledger provider is not bound in this candidate.** The other repository CAS stores enforce their own unrelated schemas and were not repurposed. Without the original ledger provider and its durable event-disposition reader, the executor returns `needs_existing_ledger_binding`. Its tests use synthetic providers; there have been no real meal, payroll, maintenance or bank writes.
+`library-ledger-provider.mjs` implements the concrete connector side of this contract. Its `createLibraryLedgerProvider` receives the authenticated tool object, an already initialized durable JH guard, current owner/thread/task scope, existing ledger bindings, temporary workspace, and an authenticated `attestProviderReadback` callback. It uses the existing finance reducer and result-verification modules. Native file version `0` is preserved as a valid CAS token. Complete JSON reads need no transfer helper; a truncated read requires the official host-resolved helper and the same returned file version. Temporary upload files are removed.
+
+The provider exposes a write method only when the original guard requires authenticated evidence, the host authorizes writing, and all existing bindings are supplied. It never asserts its own signature verification. A prior attempt is read/reconciled without another replace request, including after a lost acknowledgement or restart. Independent readback must prove the exact event, resulting state and advanced file version.
+
+**The actual owner-ledger IDs and readback attestation are still not bound in this candidate.** The other repository CAS stores enforce unrelated schemas and were not repurposed. Existing HTML settlement screens and incompatible exported tables are rejected, not interpreted as current ledgers or silently migrated. Without a compatible authoritative JSON ledger and authenticated host evidence, the executor returns `needs_existing_ledger_binding`. Tests use synthetic connector transports and the real existing guard in isolated test directories; there have been no real meal, payroll, maintenance or bank writes. The read-only hub does not automatically install or call this provider.
+
+### Bound numbered continuation
+
+The trusted fd 3 snapshot may identify `personalAssistantTaskId` only when an existing active task owns the question. The route returns a MENU proposal plus a private `personalAssistantHost` handoff. The original host must persist and independently read back that MENU before presenting it. No task or question database is created when there is no such binding.
+
+For a new answer, `ordinary.personal_followup` receives the current answer's source reference and the retained question in `personalAssistantPending`. Original routing, scope and task checks still apply. The handler compares the original calculation inputs and source fingerprints with one fresh read, then reuses that exact snapshot. Changed source data returns `source_changed` with no SELECT or recalculation. Only the selected supported field changes.
+
+A further missing field produces `followupHost.nextQuestion` and a new private handoff. Its `afterVerifiedEventId` requires the preceding SELECT to be saved and read back first; the new MENU has its own expected revision and must then be saved and checked. Both remain proposals with `persisted:false` and `consumedPersisted:false`. A missing source or action choice returns the original host's next inspection action, without inventing a value or execution permission.
 
 | Existing responsibility | Integration obligation |
 | --- | --- |

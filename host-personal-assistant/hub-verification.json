@@ -32,9 +32,33 @@
     {
       "name": "existing verify and unrelated development requests do not enter the personal reader",
       "passed": true
+    },
+    {
+      "name": "actual hub number selection updates only the verified missing value and recomputes",
+      "passed": true
+    },
+    {
+      "name": "an inspection option returns the source action without inventing or executing data",
+      "passed": true
+    },
+    {
+      "name": "a numbered followup still honors the existing verification decision",
+      "passed": true
+    },
+    {
+      "name": "current-only revenue questions exclude prior confirmed choices from the actual CLI response",
+      "passed": true
+    },
+    {
+      "name": "changed original revenue context requires a new question without SELECT or recalculation",
+      "passed": true
+    },
+    {
+      "name": "successive missing fields remain bound to sequential original SELECT and MENU events",
+      "passed": true
     }
   ],
-  "passed": 8,
+  "passed": 14,
   "failed": 0,
   "syntheticRecordsOnly": true,
   "source": {
@@ -51,20 +75,21 @@
     }
   },
   "candidateFiles": {
-    "jh-assistant-hub/scripts/personal-assistant/runtime.mjs": "d94bf165548145e80dd1aa1eb390a33b72da71d33b9458e4250371e05a14ef90",
+    "jh-assistant-hub/scripts/personal-assistant/runtime.mjs": "b5adc75d916adf6f30858b00a2e69fb5d70b8d16526c5dd1c9d825f9649318d5",
     "jh-assistant-hub/scripts/personal-assistant/host-adapter.mjs": "b7ca1aa8e82f46ebdf8f0b8803cc962f27244cd1edc4a635445f3b1f4928742d",
     "jh-assistant-hub/scripts/personal-assistant/context-reader.mjs": "a924944212d70d83076ba43d499e99b02495b098ba551d63b4f491546025ce3c",
-    "jh-assistant-hub/scripts/personal-assistant/response.mjs": "2fc81f2fd300681fe069837d1623c250ba9896296b35dcde407c6c5226daf061",
-    "jh-assistant-hub/scripts/personal-assistant/jh-hub-entry.mjs": "c98649db674da3461e87c90eead8c5c89ba4a0c7161fc1e851564f2ca8b7ba19",
+    "jh-assistant-hub/scripts/personal-assistant/response.mjs": "c3e70c67071afa57114dec047673f66005a3ea0cb533ea987d3fade010612f65",
+    "jh-assistant-hub/scripts/personal-assistant/followup-host.mjs": "5f3702049dd3b2504beea509ebb18a625378c5e2c05f999321aa813d894f626f",
+    "jh-assistant-hub/scripts/personal-assistant/jh-hub-entry.mjs": "dbfcb649d1a22ff9226b43afc3da8f12d6831857a30a9b706b37c9450765cefb",
     "jh-assistant-hub/scripts/personal-assistant/evidence.mjs": "9e376c26bef8896341db666f3a71ce787a13bc5e277bd1b6ccc7da30ae7f1474",
     "jh-assistant-hub/scripts/personal-assistant/investment.mjs": "4636d1377458e94b2d6c30b3cc9cfbb2af7512be71085527a5ce07b8ca353bf9",
     "jh-assistant-hub/scripts/personal-assistant/finance.mjs": "1894454051649f24fbfd635b262345c414b525d9c622c38c2bec9ac9d45bbff8",
     "jh-assistant-hub/scripts/personal-assistant/reviews.mjs": "49427863cc9eb1dc4538ecc6728e8a890ad5119243034e25ecdc14236a6dec3a",
     "jh-assistant-hub/scripts/personal-assistant/visuals.mjs": "894d13e690dc81a5455044237b9d5dc0c08318204b67d67afd2358c3060d6f44",
-    "jh-assistant-hub/scripts/cli.mjs": "b5c0b5d70c92ff384ff0adde02a543ed6e54cb1496a87c0edf78ede1dc1334ed",
+    "jh-assistant-hub/scripts/cli.mjs": "1102a2d39877635f13aaf941139ad24d0ab673c02fde02617c6bdb81511dd04e",
     "jh-assistant-hub/SKILL.md": "a67b705dc0bcedae5ea3bfefa479dfbcdcb96604eee0ae7b27bfadd71e4676b9",
     "jh-natural-assistant-routing/SKILL.md": "54c2efe7b052fff624192cbf9fe12dce9584a790a215366b3763a052fa090ea1",
-    "jh-assistant-hub/references/personal-assistant.md": "c6097c73180dcbb5201b3975ad3a033398583b1ec330fa200e1e921b81c75abc"
+    "jh-assistant-hub/references/personal-assistant.md": "753d072233b8446b4de86791a556cae5cb135c65812743fd3bb0266ade52822a"
   },
   "effects": {
     "merged": false,

@@ -10,7 +10,7 @@ const root = new URL('./', import.meta.url);
 const pin = JSON.parse(await readFile(new URL('hub-source.json', root), 'utf8'));
 const digest = value => createHash('sha256').update(value).digest('hex');
 const fail = code => { throw Object.assign(new Error(code), {code}); };
-const modules = ['runtime.mjs', 'host-adapter.mjs', 'context-reader.mjs', 'response.mjs', 'jh-hub-entry.mjs',
+const modules = ['runtime.mjs', 'host-adapter.mjs', 'context-reader.mjs', 'response.mjs', 'followup-host.mjs', 'jh-hub-entry.mjs',
   'evidence.mjs', 'investment.mjs', 'finance.mjs', 'reviews.mjs', 'visuals.mjs'];
 const inside = (parent, child) => { const path = relative(parent, child); return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path)); };
 async function rejectSymlinks(directory) {
@@ -37,19 +37,23 @@ function replaceOnce(source, before, after) {
 
 export function patchHubCli(source) {
   if (digest(source) !== pin.sourceFiles['jh-assistant-hub/scripts/cli.mjs']) fail('PERSONAL_HUB_SOURCE_CHANGED');
-  let text = "import {attachPersonalAssistant,bindPersonalAssistantSnapshot} from './personal-assistant/jh-hub-entry.mjs';\n" + source;
+  let text = "import {attachPersonalAssistant,bindPersonalAssistantSnapshot,continuePersonalAssistant} from './personal-assistant/jh-hub-entry.mjs';\n" + source;
   text = replaceOnce(text,
     'createTaskStore, validateTaskStore, applyTaskEvent, listTasks, getTask, resolveMenuSelection }',
     'createTaskStore, validateTaskStore, applyTaskEvent, listTasks, getTask, resolveMenuSelection, feedDayKst }');
   text = replaceOnce(text, 'function assignmentPlan(input,host) {',
-    "function personalRead(plan,input,host) {\n  return attachPersonalAssistant(plan,input,host,{taskApi:{validateTaskStore,feedDayKst}});\n}\n\nfunction assignmentPlan(input,host) {");
+    "const personalTaskApi={validateTaskStore,feedDayKst,applyTaskEvent,getTask,resolveMenuSelection};\nfunction personalRead(plan,input,host) {\n  return attachPersonalAssistant(plan,input,host,{taskApi:personalTaskApi});\n}\n\nfunction assignmentPlan(input,host) {");
+  text = replaceOnce(text, "  'ordinary.route': ['input'],",
+    "  'ordinary.route': ['input'],\n  'ordinary.personal_followup': ['input'],");
+  text = replaceOnce(text, "    case 'ordinary.route': {",
+    "    case 'ordinary.personal_followup': {\n      ordinaryBinding(request.input);\n      host?.checkManagedTask?.(request.input);\n      return continuePersonalAssistant(request.input,host,{taskApi:personalTaskApi,planRoute:input=>assignmentPlan(input,host)});\n    }\n    case 'ordinary.route': {");
   text = replaceOnce(text,
     'return observedStep(request,observeOrdinaryDispatch(request,host,()=>assignmentPlan(request.input,host)),host);',
     'return personalRead(observedStep(request,observeOrdinaryDispatch(request,host,()=>assignmentPlan(request.input,host)),host),request.input,host);');
   // The existing single-task trial branch remains unchanged and is not a route
   // to this reader. There is no new mutation or trial API.
   text = replaceOnce(text, "  } else if (mode==='management') {",
-    "  } else if (mode==='personal-assistant') {\n    if (request?.op!=='ordinary.route') fail('PERSONAL_HUB_READ_OPERATION_REQUIRED');\n    const snapshot=await readJson(createReadStream(null,{fd:3,autoClose:false}));\n    host=bindPersonalAssistantSnapshot(snapshot);\n  } else if (mode==='management') {");
+    "  } else if (mode==='personal-assistant') {\n    if (!['ordinary.route','ordinary.personal_followup'].includes(request?.op)) fail('PERSONAL_HUB_READ_OPERATION_REQUIRED');\n    const snapshot=await readJson(createReadStream(null,{fd:3,autoClose:false}));\n    host=bindPersonalAssistantSnapshot(snapshot);\n  } else if (mode==='management') {");
   text = replaceOnce(text, "    case '--management-host': run=main('management'); break;",
     "    case '--personal-assistant-host': run=main('personal-assistant'); break;\n    case '--management-host': run=main('management'); break;");
   return text;

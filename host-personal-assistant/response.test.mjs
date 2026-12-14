@@ -120,6 +120,24 @@ test('an explicitly confirmed zero stays zero and never becomes unknown or an in
   assert.equal(resolveFollowupChoice(response.followup, 1, scopeFor(response.followup)).value, 0);
 });
 
+test('current-only followup options cannot restore excluded past labels, values or source IDs', () => {
+  const sourceScope = {mode: 'current_only', sourceRefs: ['synthetic-current']};
+  const output = runPersonalAssistant({mode: 'revenue', sourceScope,
+    input: {asOf: '2030-02-14', month: '2030-02', sourceRef: 'synthetic-current'}});
+  const choices = [
+    {field: 'cutoffDate', id: 'old-date', label: '제외한 과거 날짜', value: '2029-12-31',
+      confirmed: true, sourceRef: 'synthetic-excluded'},
+    {field: 'cutoffDate', id: 'current-date', label: '현재 자료의 확인 날짜', value: '2030-02-10',
+      confirmed: true, sourceRef: 'synthetic-current'},
+  ];
+  const response = buildPersonalResponse(output, {...HOST, confirmedChoices: choices});
+  assert.deepEqual(response.followup.options.map(option => option.id), ['current-date']);
+  assert.doesNotMatch(JSON.stringify(response), /제외한 과거|2029-12-31|synthetic-excluded/);
+  const fallback = buildPersonalResponse(output, {...HOST, confirmedChoices: [choices[0]]});
+  assert.ok(fallback.followup.options.every(option => option.kind === 'action'));
+  assert.doesNotMatch(JSON.stringify(fallback), /제외한 과거|2029-12-31|synthetic-excluded/);
+});
+
 test('number replies cannot select a stale question or a different owner, thread, or request', () => {
   const {followup} = buildPersonalResponse(cutoffMissing(), HOST);
   for (const key of ['ownerScope', 'threadRef', 'requestRef']) {

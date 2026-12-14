@@ -250,7 +250,8 @@ export function runPersonalAssistant(request, context = {}) {
   const selection = selectVisualLayout({...request.visual, purpose: request.visual?.purpose ?? purposes[request.mode] ?? 'report'});
   const visualPlan = buildVisualPlan(content, selection, request.capabilities ?? {});
   const rendered = renderBriefMarkdown(visualPlan);
-  return {schema: SCHEMA, version: VERSION, mode: request.mode, result, content, visualPlan, ...rendered,
+  return {schema: SCHEMA, version: VERSION, mode: request.mode,
+    sourceScope: structuredClone(request.sourceScope ?? null), result, content, visualPlan, ...rendered,
     effects: {persisted: false, appliedToJH: false, externalAction: false, automationConfigured: false,
       imageGenerated: false, screenControlled: false}};
 }

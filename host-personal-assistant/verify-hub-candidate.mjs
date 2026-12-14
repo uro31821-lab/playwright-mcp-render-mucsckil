@@ -156,6 +156,139 @@ await check('existing verify and unrelated development requests do not enter the
   assert.equal(developmentPlan.personalAssistant, undefined);
 });
 
+async function pendingRevenueQuestion({withConfirmedDate = true, missingHolidays = false} = {}) {
+  const at = '2030-01-14T00:00:00.000Z';
+  let taskState = createTaskStore({ownerScope: scope.ownerScope, at});
+  taskState = applyTaskEvent(taskState, {...event, taskId: 'synthetic-revenue-task', at,
+    sourceRef: scope.requestRef, payload: {...event.payload, label: '매출 원자료 확인', lead: 'revenue', mode: 'assist',
+      scope: {topic: 'personal-revenue'}, conditions: {}}}).state;
+  const trusted = snapshot();
+  trusted.managementState = taskState;
+  trusted.personalAssistantScope.now = at;
+  trusted.personalAssistantTaskId = 'synthetic-revenue-task';
+  trusted.personalAssistantContext.inputs.revenue = {asOf: '2030-01-14', month: '2030-01',
+    cumulativeRevenue: 800, sourceRef: 'synthetic-revenue', clinicRef: 'synthetic-clinic', basisRef: 'synthetic-basis', closures: [],
+    holidays: {month: '2030-01', complete: true, checkedOn: '2030-01-14', sourceUrl: 'https://www.kasi.re.kr/', dates: []}};
+  trusted.personalAssistantChoices = withConfirmedDate ? [{field: 'cutoffDate', id: 'verified-cutoff',
+    label: '자료에서 확인한 1월 10일', value: '2030-01-10', confirmed: true, sourceRef: 'synthetic-cutoff-source'}] : [];
+  if (missingHolidays) {
+    const holidays = trusted.personalAssistantContext.inputs.revenue.holidays;
+    delete trusted.personalAssistantContext.inputs.revenue.holidays;
+    trusted.personalAssistantChoices.push({field: 'holidays', id: 'verified-holidays',
+      label: '확인된 공식 공휴일 자료', value: holidays, confirmed: true, sourceRef: 'synthetic-calendar-source'});
+  }
+  const first = await callCli(request('revenue'), trusted);
+  assert.equal(first.code, 0, JSON.stringify(first.output));
+  const result = first.output.result;
+  assert.equal(result.personalAssistant.followupHost.status, 'menu_proposed');
+  assert.equal(result.personalAssistant.followupHost.persisted, false);
+  assert.ok(result.personalAssistantHost?.binding);
+  // These are pure transitions on synthetic state. They do not stand in for a
+  // live Library write; production must use its original Tasks CAS/readback.
+  const menuState = applyTaskEvent(taskState, result.personalAssistant.followupHost.event).state;
+  trusted.managementState = menuState;
+  trusted.personalAssistantPending = result.personalAssistantHost;
+  trusted.personalAssistantScope = {...trusted.personalAssistantScope, requestRef: 'synthetic-answer', now: '2030-01-14T00:01:00.000Z'};
+  const follow = request('revenue'); follow.op = 'ordinary.personal_followup';
+  delete follow.input.personalAssistant;
+  follow.input.sourceRef = trusted.personalAssistantScope.requestRef;
+  follow.input.intent = {kind: 'select', menuId: result.personalAssistantHost.binding.menuId};
+  follow.input.material.resumeTaskRef = 'synthetic-revenue-task';
+  follow.input.answer = '1번';
+  return {trusted, follow};
+}
+
+await check('actual hub number selection updates only the verified missing value and recomputes', async () => {
+  const {trusted, follow} = await pendingRevenueQuestion();
+  const selected = await callCli(follow, trusted);
+  assert.equal(selected.code, 0, JSON.stringify(selected.output));
+  const result = selected.output.result;
+  assert.equal(result.personalAssistant.result.cutoffDate, '2030-01-10');
+  assert.equal(result.personalAssistant.result.monthForecast, 2300);
+  assert.equal(result.followupHost.status, 'continued');
+  assert.equal(result.followupHost.consumedPersisted, false);
+  assert.equal(result.personalAssistant.effects.persisted, false);
+  assert.equal(Object.hasOwn(result.followupHost, 'transition'), false);
+  trusted.managementState = applyTaskEvent(trusted.managementState, result.followupHost.event).state;
+  const replay = await callCli(follow, trusted);
+  assert.equal(replay.code, 0, JSON.stringify(replay.output));
+  assert.equal(replay.output.result.personalAssistant, null);
+  assert.equal(replay.output.result.followupHost.persisted, false);
+});
+
+await check('an inspection option returns the source action without inventing or executing data', async () => {
+  const {trusted, follow} = await pendingRevenueQuestion({withConfirmedDate: false});
+  const result = await callCli(follow, trusted);
+  assert.equal(result.code, 0, JSON.stringify(result.output));
+  assert.equal(result.output.result.personalAssistant, null);
+  assert.equal(result.output.result.followupHost.status, 'next_action');
+  assert.equal(result.output.result.followupHost.persisted, false);
+  assert.equal(result.output.result.followupHost.authorizesExecution, false);
+});
+
+await check('a numbered followup still honors the existing verification decision', async () => {
+  const {trusted, follow} = await pendingRevenueQuestion();
+  follow.input.selfCheck = {threadId: scope.threadRef, sourceRef: follow.input.sourceRef,
+    taskId: 'synthetic-revenue-task', targetRef: follow.input.material.targetRef,
+    revision: follow.input.material.revision,
+    conditionRevision: trusted.managementState.tasks['synthetic-revenue-task'].conditionRevision,
+    access: 'unknown', canVerify: true, sourceState: 'sufficient', evidenceRefs: ['synthetic-source'], requiredPeers: []};
+  const result = await callCli(follow, trusted);
+  assert.equal(result.code, 0, JSON.stringify(result.output));
+  assert.equal(result.output.result.metacognition.action, 'verify');
+  assert.equal(result.output.result.personalAssistant, null);
+  assert.equal(result.output.result.followupHost.event, undefined);
+});
+
+await check('current-only revenue questions exclude prior confirmed choices from the actual CLI response', async () => {
+  const input = request('revenue');
+  input.input.personalAssistant.sourceScope = {mode: 'current_only', sourceRefs: ['synthetic-current']};
+  input.input.personalAssistant.input = {asOf: '2030-01-14', month: '2030-01', sourceRef: 'synthetic-current'};
+  const trusted = snapshot();
+  trusted.personalAssistantChoices = [{field: 'cutoffDate', id: 'excluded-old-date',
+    label: '제외된 이전자료 날짜', value: '2029-12-31', confirmed: true, sourceRef: 'synthetic-excluded'}];
+  const result = await callCli(input, trusted);
+  assert.equal(result.code, 0, JSON.stringify(result.output));
+  assert.ok(result.output.result.personalAssistant.followup.options.every(option => option.kind === 'action'));
+  assert.doesNotMatch(JSON.stringify(result.output), /제외된 이전자료|2029-12-31|synthetic-excluded/);
+});
+
+await check('changed original revenue context requires a new question without SELECT or recalculation', async () => {
+  const {trusted, follow} = await pendingRevenueQuestion();
+  trusted.personalAssistantContext.inputs.revenue.cumulativeRevenue = 9000;
+  trusted.personalAssistantContext.inputs.revenue.sourceRef = 'synthetic-revised-source';
+  const result = await callCli(follow, trusted);
+  assert.equal(result.code, 0, JSON.stringify(result.output));
+  assert.equal(result.output.result.followupHost.status, 'source_changed');
+  assert.equal(result.output.result.followupHost.event, null);
+  assert.equal(result.output.result.personalAssistant, null);
+});
+
+await check('successive missing fields remain bound to sequential original SELECT and MENU events', async () => {
+  const {trusted, follow} = await pendingRevenueQuestion({missingHolidays: true});
+  const first = await callCli(follow, trusted);
+  assert.equal(first.code, 0, JSON.stringify(first.output));
+  const result = first.output.result;
+  assert.equal(result.personalAssistant.followup.field, 'holidays');
+  assert.equal(result.followupHost.nextQuestion.status, 'menu_proposed');
+  assert.equal(result.followupHost.nextQuestion.afterVerifiedEventId, result.followupHost.event.eventId);
+  assert.equal(result.followupHost.nextQuestion.persisted, false);
+  assert.ok(result.personalAssistantHost?.binding);
+  trusted.managementState = applyTaskEvent(trusted.managementState, result.followupHost.event).state;
+  trusted.managementState = applyTaskEvent(trusted.managementState, result.followupHost.nextQuestion.event).state;
+  trusted.personalAssistantPending = result.personalAssistantHost;
+  trusted.personalAssistantScope = {...trusted.personalAssistantScope, requestRef: 'synthetic-second-answer', now: '2030-01-14T00:02:00.000Z'};
+  follow.input.sourceRef = trusted.personalAssistantScope.requestRef;
+  follow.input.intent.menuId = result.personalAssistantHost.binding.menuId;
+  const second = await callCli(follow, trusted);
+  assert.equal(second.code, 0, JSON.stringify(second.output));
+  assert.equal(second.output.result.personalAssistant.result.monthForecast, 2300);
+  assert.equal(second.output.result.personalAssistant.followup, null);
+  assert.equal(second.output.result.personalAssistantHost, null);
+  assert.equal(second.output.result.followupHost.consumedPersisted, false);
+  assert.equal(second.output.result.followupHost.nextQuestion, null);
+});
+
 process.stdout.write(JSON.stringify({schema: 'jh.personal-assistant.hub-verification.v1',
   checks, passed: checks.length, failed: 0, syntheticRecordsOnly: true,
   source: manifest.basedOn, candidateFiles: manifest.producedFiles,

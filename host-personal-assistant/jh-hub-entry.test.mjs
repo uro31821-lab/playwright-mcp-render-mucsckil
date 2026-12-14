@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {attachPersonalAssistant, bindPersonalAssistantSnapshot, reportingDayKst} from './jh-hub-entry.mjs';
+import {attachPersonalAssistant, bindPersonalAssistantSnapshot, continuePersonalAssistant, reportingDayKst} from './jh-hub-entry.mjs';
 
 const scope = {ownerScope: 'synthetic-owner', threadRef: 'synthetic-thread', requestRef: 'synthetic-request',
   now: '2030-01-07T16:00:00Z'};
@@ -89,4 +89,44 @@ test('host descriptor rejects command/path/receipt injection and invalid unzoned
   const bound = bindPersonalAssistantSnapshot(host());
   bound.personalAssistantScope.threadRef = 'changed';
   assert.equal(scope.threadRef, 'synthetic-thread');
+});
+
+test('a current-only missing-data question does not inspect an old task to create a menu', async () => {
+  const input = request();
+  input.personalAssistant.sourceScope = {mode: 'current_only', sourceRefs: ['synthetic-current']};
+  const trusted = {...host(), personalAssistantTaskId: 'old-task'};
+  Object.defineProperty(trusted, 'managementState', {get() { throw new Error('OLD_TASK_READ'); }});
+  const result = await attachPersonalAssistant(plan, input, trusted, {taskApi});
+  assert.equal(result.personalAssistant.followupHost.status, 'needs_existing_question_binding');
+  assert.equal(result.personalAssistantHost, null);
+});
+
+test('numbered continuation requires the current user reply and an existing host question', async () => {
+  const input = request(); input.intent.kind = 'select'; input.answer = '1';
+  const missing = await continuePersonalAssistant(input, host());
+  assert.equal(missing.status, 'needs_existing_question_binding');
+  for (const kind of ['develop', 'stop', 'task']) {
+    await assert.rejects(continuePersonalAssistant({...input, intent: {kind}}, host()),
+      {code: 'PERSONAL_FOLLOWUP_CURRENT_SELECTION_REQUIRED'});
+  }
+  await assert.rejects(continuePersonalAssistant({...input, sourceRef: 'stale-answer'}, host()),
+    {code: 'PERSONAL_REQUEST_MISMATCH'});
+  await assert.rejects(continuePersonalAssistant({...input, material: {...input.material, basis: 'quoted'}}, host()),
+    {code: 'PERSONAL_FOLLOWUP_CURRENT_SELECTION_REQUIRED'});
+});
+
+test('continuation honors a verification decision without resolving or reading new private values', async () => {
+  const input = request(); input.intent = {kind: 'select', menuId: 'synthetic-menu'}; input.answer = '1';
+  const task = {id: 'synthetic-task', threadId: scope.threadRef, lead: 'assistant_management'};
+  const trusted = {...host(), managementState: {tasks: {[task.id]: task}}, personalAssistantPending: {
+    binding: {taskId: task.id, menuId: 'synthetic-menu', followup: {requestRef: 'original-question'}},
+    routeBinding: {ownerScope: scope.ownerScope, threadRef: scope.threadRef, requestRef: 'original-question',
+      targetRef: input.material.targetRef, revision: input.material.revision, lead: task.lead}}};
+  Object.defineProperty(trusted, 'personalAssistantContext', {get() { throw new Error('UNEXPECTED_CONTEXT_READ'); }});
+  const verifyPlan = {...plan, action: 'select', metacognition: {action: 'verify'}};
+  const actual = await continuePersonalAssistant(input, trusted,
+    {taskApi: {validateTaskStore: value => value}, planRoute: () => verifyPlan});
+  assert.equal(actual.metacognition.action, 'verify');
+  assert.equal(actual.personalAssistant, null);
+  assert.equal(actual.followupHost.status, 'existing_route_required');
 });

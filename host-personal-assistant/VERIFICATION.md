@@ -1,6 +1,6 @@
 # Independent development verification
 
-- Scope: personal-assistant coordinator, domain modules, existing revenue calculator, host context reader, bound responses, optional ledger executor, and detached hub candidate.
+- Scope: personal-assistant coordinator, domain modules, existing revenue calculator, host context reader, bound responses and numbered continuation, guarded Library connector, optional ledger executor, and detached hub candidate.
 - Base branch: `jh-fix3-secure-server`.
 - Base commit: `98edbfef842fcccc30c521aea617f1aa5c3b8bce`.
 - Development branch: `feat/personal-assistant-guide-20261214`.
@@ -12,13 +12,15 @@
 
 | Check | Result |
 | --- | --- |
-| `node --test host-personal-assistant/*.test.mjs` | 112 passed; 0 failed, skipped, cancelled, or todo |
-| Actual copied JH `ordinary.route` CLI, original Tasks API and original reply checker | 8 synthetic integration checks passed; no user data or live effects |
-| Three independently reproduced integration defects | Existing verify paths retained; copied symlinks and output-parent aliases rejected before source writes |
+| `node --test host-personal-assistant/*.test.mjs` | 144 passed; 0 failed, skipped, cancelled, or todo |
+| Actual copied JH route/followup CLI, original Tasks API and original reply checker | 14 synthetic integration checks passed; no user data or live effects |
+| Independent review findings | Existing verify paths and detached source retained; excluded choices, changed question source data and subsequent-question binding corrected |
 | Original installed source | All five pinned source hashes unchanged |
 | Original task/source reader | Owner/thread/request binding, original COMPLETE/PAUSE dates, unavailable vs empty source, and current-only exclusion verified |
-| Numbered questions and display | Korean missing-field messages, KST display, source URLs, scope/expiry/choice integrity verified |
+| Numbered questions and display | Korean missing-field messages, KST display, allowed-source choices, original input/source fingerprints, scope/expiry/replay and sequential MENU/SELECT verified |
 | Optional CAS executor | 16 tests within the total; original calculation, two version checks, independent readback, duplicate/uncertain handling verified with synthetic providers |
+| Concrete Library provider | 16 tests within the total; actual connector method/argument shapes, version 0 CAS, temporary upload, original durable guard, authenticated evidence, response loss and restart replay verified using synthetic transports |
+| Native source compatibility | An observed native text/html settlement-screen response was rejected as `existing_ledger_required`; no write was attempted and no actual JSON ledger was bound |
 | Independent CLI with the committed synthetic today request | Passed; Markdown returned, no file or external effects |
 | Current-upload-only scope regression | Old context values cannot receive a new source label or leak into the reply |
 | Credential-bearing source URLs | Removed from outgoing links before JSON and provider-plan construction |
@@ -31,7 +33,7 @@ The structured `verification.json` records hashes of the tested inputs. All fixt
 
 Production merge, server deployment, plugin publication, owner-ledger persistence, image generation, and device operation were not performed by this development change. None of the tests is evidence of those outcomes. The user explicitly asked to stop before merge.
 
-The candidate's actual existing hub entry uses `createPersonalAssistantContextReader` and `createPersonalAssistantHandler` with a separate fd 3 host snapshot. It was exercised from the copied CLI through the original reply checker. The final display remains unverified. The existing owner-ledger provider is still **not bound**; without its authenticated read/CAS/readback and durable event history, `executePersonalEffects` returns `needs_existing_ledger_binding`. The confirmed written visual style can prepare image generation without an exact template asset; actual image generation remains separate.
+The candidate's actual existing hub entry uses `createPersonalAssistantContextReader` and `createPersonalAssistantHandler` with a separate fd 3 host snapshot. It was exercised from the copied CLI through the original reply checker. Final user display and live task persistence remain unverified. The concrete Library adapter is implemented, but actual owner-ledger IDs and authenticated readback evidence are still **not bound**. Without those existing bindings, `executePersonalEffects` returns `needs_existing_ledger_binding`. HTML apps are not current financial ledgers. The confirmed written visual style can prepare image generation without an exact template asset; actual image generation remains separate.
 
 ## Resolved integration findings
 
@@ -42,5 +44,8 @@ The candidate's actual existing hub entry uses `createPersonalAssistantContextRe
 5. The candidate could enter personal reading while the original router required verification. Only an original `answer` decision now enters the new read path.
 6. A copied symbolic link could write through to a source file. Source links are rejected before copying and candidate writes do not follow a final symlink.
 7. An output-parent alias could create a directory inside the source before rejection. The nearest existing ancestor is resolved and checked before any mkdir.
+8. Current-only responses could display an excluded prior value as a numbered choice. The runtime carries the verified scope into presentation, which filters options before reading their labels or values.
+9. A date selected for an earlier aggregate could be applied after the source amount changed. MENU now binds the actual decision input/source fingerprint; changed data returns a refresh action before SELECT or recalculation.
+10. A second missing field could display an unbound next question. The hub now proposes a sequential SELECT then MENU and returns the new private question binding; an actual copied-CLI check applies both synthetic events and answers the second question.
 
-No production startup, authentication, bridge, Android, installed plugin file or real owner ledger was changed. Candidate generation updates only its fresh detached copy. `hub-verification.json` records that candidate's changed-file hashes and the eight integration checks. CI runs the 112 portable tests; the detached source-dependent hub verification was performed locally against the pinned source, not claimed as a live or remote CI test.
+No production startup, authentication, bridge, Android, installed plugin file or real owner ledger was changed. Candidate generation updates only its fresh detached copy. `hub-verification.json` records that candidate's changed-file hashes and the fourteen integration checks. CI runs the 144 portable tests; the detached source-dependent hub verification was performed locally against the pinned source, not claimed as a live or remote CI test.

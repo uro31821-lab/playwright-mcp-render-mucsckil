@@ -174,9 +174,12 @@ function safeReference(ref) {
   } catch { return false; }
 }
 
-function optionList(item, confirmedChoices, scope) {
+function optionList(item, confirmedChoices, scope, sourceScope, contextExcluded) {
   const candidates = list(confirmedChoices).filter(choice => choice?.field === item.field && choice.confirmed === true &&
-    (choice.targetRef ?? null) === item.targetRef);
+    (choice.targetRef ?? null) === item.targetRef &&
+    // Filtering happens before reading the old option label/value. A question
+    // cannot restore context explicitly excluded by the user's source scope.
+    (sourceScope?.mode === 'current_only' ? list(sourceScope.sourceRefs).includes(choice.sourceRef) : !contextExcluded));
   const ids = new Set();
   const options = candidates.map(choice => {
     if (!token(choice.id) || !text(choice.label) || choice.label.length > 512 || !safeReference(choice.sourceRef) ||
@@ -207,10 +210,10 @@ function questionId(question) {
   return `pa_question_${digest.slice(0, 32)}`;
 }
 
-function followupFor(item, scope, now, choices) {
+function followupFor(item, scope, now, choices, sourceScope, contextExcluded) {
   const expiration = scope.expiresAt === undefined ? now + HOUR : instant(scope.expiresAt)?.time;
   if (!Number.isFinite(expiration) || expiration <= now) fail('PERSONAL_FOLLOWUP_EXPIRY_INVALID');
-  const options = optionList(item, choices, scope);
+  const options = optionList(item, choices, scope, sourceScope, contextExcluded);
   const question = {
     schema: FOLLOWUP_SCHEMA, status: 'awaiting_answer',
     ownerScope: scope.ownerScope, threadRef: scope.threadRef, requestRef: scope.requestRef,
@@ -267,7 +270,8 @@ export function buildPersonalResponse(output, host = {}) {
     }
   }
 
-  const followup = missing.length ? followupFor(missing[0], host, now, host.confirmedChoices) : null;
+  const followup = missing.length ? followupFor(missing[0], host, now, host.confirmedChoices,
+    output.sourceScope, output.sourceStatus?.context === 'excluded_by_current_only') : null;
   if (followup) {
     content.sections = [...list(content.sections), {heading: followup.title,
       body: `${followup.question}\n${followup.options.map(option => `${option.number}. ${option.label}`).join('\n')}`}];
