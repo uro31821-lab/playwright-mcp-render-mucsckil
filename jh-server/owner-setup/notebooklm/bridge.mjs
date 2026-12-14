@@ -203,7 +203,7 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
       if(args.operation!=='health'||Object.keys(args).length!==1)return {status:'invalid_notebook_request'};
       const configured=registered();
       const ready=configured&&queueFor({create:false})?.ready(workerHash())===true;
-      const driveReady=configured&&queueFor({create:false})?.readyDrive(workerHash())===true;
+      const driveReady=configured&&queueFor({create:false})?.readyDrive?.(workerHash())===true;
       const state=!configured?'worker_not_configured':ready?'ready':'worker_not_connected';
       const message=!configured?'NotebookLM 전용 수신기 등록이 확인되지 않았습니다.':
         ready?'NotebookLM 전용 수신기의 최근 응답을 확인했습니다.':
