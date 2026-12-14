@@ -16,22 +16,29 @@ function advertisedName(header){
     /(?:^|;)\s*filename=([\w.-]+)(?:;|$)/iu.exec(header)?.[1];
 }
 const unavailable=()=>({status:'worker_not_connected'});
-const safeOrigin=raw=>{
-  try{
-    const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||u.href.length>8192)return false;
-    return u.hostname==='files.oaiusercontent.com'||/^sdmntpr[a-z0-9-]+\.oaiusercontent\.com$/.test(u.hostname);
-  }catch{return false;}
-};
+function attachmentOriginDetail(raw){
+  let url;
+  try{url=new URL(raw);}catch{return 'invalid_url';}
+  if(url.protocol!=='https:')return 'https_required';
+  if(url.username||url.password)return 'credentials_present';
+  if(url.port)return 'nondefault_port';
+  if(url.hash)return 'fragment_present';
+  if(url.href.length>8192)return 'url_too_long';
+  if(url.hostname!=='files.oaiusercontent.com'&&!/^sdmntpr[a-z0-9-]+\.oaiusercontent\.com$/.test(url.hostname))
+    return 'host_not_allowed';
+  return null;
+}
 
 // Fixed diagnostics only; never return a filename, URL, token, raw headers,
 // HTTP body, thrown provider message or account information.
-function attachmentSelectionReason(file){
-  if(!file||typeof file!=='object'||Array.isArray(file))return 'attachment_file_object_missing';
-  if(!line(file.file_id,255))return 'attachment_id_missing';
-  if(typeof file.download_url!=='string'||!file.download_url.trim())return 'attachment_url_missing';
-  if(!safeOrigin(file.download_url))return 'attachment_origin_unverified';
-  if(file.mime_type!=null&&file.mime_type!=='application/pdf')return 'attachment_declared_type_invalid';
-  if(file.file_name!=null&&!fileName(file.file_name))return 'attachment_name_unverified';
+function attachmentSelectionFailure(file){
+  if(!file||typeof file!=='object'||Array.isArray(file))return attachmentRejected('attachment_file_object_missing');
+  if(!line(file.file_id,255))return attachmentRejected('attachment_id_missing');
+  if(typeof file.download_url!=='string'||!file.download_url.trim())return attachmentRejected('attachment_url_missing');
+  const originDetail=attachmentOriginDetail(file.download_url);
+  if(originDetail)return {...attachmentRejected('attachment_origin_unverified'),originDetail};
+  if(file.mime_type!=null&&file.mime_type!=='application/pdf')return attachmentRejected('attachment_declared_type_invalid');
+  if(file.file_name!=null&&!fileName(file.file_name))return attachmentRejected('attachment_name_unverified');
   return null;
 }
 const intakeReasons=new Set([
@@ -51,8 +58,8 @@ const attachmentRejected=reason=>({status:'attachment_unavailable',
   reason:intakeReasons.has(reason)?reason:'attachment_intake_unverified',
   startsNewWork:false});
 export async function fetchSelectedPdf(file,fetchOriginal=fetch){
-  const selection=attachmentSelectionReason(file);
-  if(selection)intakeFailure(selection);
+  const selection=attachmentSelectionFailure(file);
+  if(selection)intakeFailure(selection.reason);
   let response;
   try{
     response=await fetchOriginal(file.download_url,{method:'GET',redirect:'error',credentials:'omit',
@@ -118,8 +125,8 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
     const worker=workerHash(),queue=queueFor();if(!queue.ready(worker))return unavailable();
     const binding=chatBinding(first,metadata);if(!binding)return {status:'chat_session_required'};
     const notebook=target(args.notebook);if(!notebook||!block(args.question,2000))return {status:'invalid_notebook_request'};
-    const selection=attachmentSelectionReason(args.file);
-    if(selection)return attachmentRejected(selection);
+    const selection=attachmentSelectionFailure(args.file);
+    if(selection)return selection;
     const prior=queue.locate(binding,args.file.file_id,notebook,args.question);
     if(prior)return prior;
     if(fetching)return {status:'attachment_busy'};
