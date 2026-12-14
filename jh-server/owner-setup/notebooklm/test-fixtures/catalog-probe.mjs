@@ -89,7 +89,17 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
     assert.equal(readiness.jobId,undefined);
     assert.equal((await worker({operation:'claim'})).status,'idle','health never queues a job');
     assert.equal((await call(owner,'jh_notebooklm_submit_pdf',args,{})).status,'chat_session_required');
+    const blocked={...args,file:{...file,download_url:'https://unverified.invalid/synthetic-private.pdf?signature=synthetic'}};
+    const submitBlocked=(client,metadata)=>call(client,'jh_notebooklm_submit_pdf',blocked,metadata);
+    assert.deepEqual(await submitBlocked(catalogClient),{status:'owner_authorization_required'});
+    assert.deepEqual(await submitBlocked(owner,{}),{status:'chat_session_required'});
+    assert.deepEqual(await submitBlocked(owner),{status:'attachment_unavailable',
+      reason:'attachment_origin_unverified',originDetail:'host_not_allowed',startsNewWork:false});
     assert.equal(downloads(),0);
+    const afterRejection=await worker({operation:'ready_poll'});
+    assert.equal(afterRejection.status,'idle');
+    assert.equal(afterRejection.claimPerformed,false);
+    assert.equal(afterRejection.startsNewWork,false);
     const job=await submit(owner);
     assert.equal(job.status,'queued');
     assert.equal((await submit(owner)).jobId,job.jobId);
