@@ -72,6 +72,35 @@ const completed=(job,answer=original)=>({outcome:'completed',notebookUrl:noteboo
   question:job.question,sourceTitle:job.fileName,sourceSha256:job.sha256,ownerMatched:true,restricted:true,
   answer,citations:[{title:job.fileName,quote:original}]});
 
+function deferred(){
+  let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};
+}
+async function pendingMediaRun(t,media){
+  const f=fixture(t),p=provider(),get=p.drive.files.get,started=deferred();
+  const state={media:0,effects:0,extracts:0,signal:null};
+  p.drive.files.get=(args,opts)=>{
+    if(args.alt!=='media')return get(args,opts);
+    p.calls.push('media');state.media++;state.signal=opts.signal;
+    assert.equal(opts.timeout,20000);assert.equal(opts.retry,false);assert.equal(opts.maxRedirects,0);
+    assert.equal(opts.responseType,'stream');started.resolve();return media(opts);
+  };
+  const post=bindPrivateDriveTransport({post:f.post,drive:p.drive,settings:settings(f)});
+  await observeWorkerReady(post);const request=await f.submit();await observeWorkerReady(post);
+  const running=runOne({settings:settings(f),post,ready:async()=>{},
+    extract:()=>{state.extracts++;return original;},run:job=>{state.effects++;return completed(job);}});
+  return {f,p,state,request,running,started:started.promise};
+}
+async function assertTimedOut(c){
+  assert.equal((await c.running).status,'unverified');
+  assert.equal(c.state.signal.aborted,true);
+  assert.equal(c.state.extracts,0);assert.equal(c.state.effects,0);assert.equal(c.state.media,1);
+  const receipt=c.f.status(c.request.jobId);
+  assert.equal(receipt.status,'unverified');assert.equal(receipt.reason,'drive_read_unavailable');
+  assert.equal(receipt.sourceVerified,false);assert.equal(Object.hasOwn(receipt,'answer'),false);
+  const again=await c.f.submit();assert.equal(again.jobId,c.request.jobId);assert.equal(again.status,'unverified');
+  assert.equal(c.state.media,1);assert.equal(c.f.fetches(),0);
+}
+
 test('old worker cannot queue or claim a Drive descriptor; exact authenticated chat and source required',async t=>{
   const f=fixture(t);
   assert.equal((await f.submit(undefined,()=>null)).status,'owner_authorization_required');
@@ -169,4 +198,62 @@ test('Drive and attachment transports share semantic dedupe and expiration, whil
   f.advance(3600001);f.q.observeReady(worker,DRIVE_TRANSPORT);
   assert.equal((await f.submit()).status,'request_expired');
   assert.equal(f.q.enqueue(binding,{fileName:source.fileName},notebook,question,bytes,'another-legacy-id',worker).status,'request_expired');
+});
+
+test('a fixed total read deadline cancels Node and WHATWG media streams stalled after response headers',async t=>{
+  for(const kind of ['node','whatwg'])await t.test(kind,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const waiting=deferred(),chunk=Buffer.from(bytes.subarray(0,8));let reads=0,cancelled=false;
+    let body;
+    if(kind==='node'){
+      body=new Readable({read(){}});body.push(chunk);
+      const iterate=body[Symbol.asyncIterator].bind(body);
+      body[Symbol.asyncIterator]=()=>{
+        const original=iterate();return {next(){const result=original.next();if(++reads===2)waiting.resolve();return result;}};
+      };
+    }else{
+      body=new ReadableStream({start(controller){controller.enqueue(chunk);},cancel(){cancelled=true;}});
+      const getReader=body.getReader.bind(body);
+      body.getReader=()=>{
+        const original=getReader();return {
+          read(){const result=original.read();if(++reads===2)waiting.resolve();return result;},
+          cancel:()=>original.cancel(),releaseLock:()=>original.releaseLock()
+        };
+      };
+    }
+    const c=await pendingMediaRun(t,()=>({data:body}));await waiting.promise;
+    assert.equal(chunk.every(value=>value===0),true);
+    t.mock.timers.tick(120001);
+    await assertTimedOut(c);
+    assert.equal(kind==='node'?body.destroyed:cancelled,true);
+    assert.equal(c.p.calls.filter(x=>x==='metadata').length,1);
+    assert.equal(c.p.calls.filter(x=>x==='permissions').length,1);
+  });
+});
+
+test('a Drive media response resolving after the deadline is disposed without follow-up reads or source effects',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const response=deferred(),c=await pendingMediaRun(t,()=>response.promise);
+  await c.started;t.mock.timers.tick(120001);await assertTimedOut(c);
+  const body=Readable.from([Buffer.from(bytes)]),closed=new Promise(resolve=>body.once('close',resolve));
+  response.resolve({data:body});await closed;
+  assert.equal(body.destroyed,true);assert.equal(c.state.media,1);assert.equal(c.state.effects,0);
+  assert.equal(c.p.calls.filter(x=>x==='metadata').length,1);
+  assert.equal(c.p.calls.filter(x=>x==='permissions').length,1);
+});
+
+test('a chunk resolving after cancellation is wiped and an unresponsive iterator return cannot hold the original receipt',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending=deferred(),waiting=deferred(),wiped=deferred();let reads=0,returns=0;
+  const iterator={next(){reads++;waiting.resolve();return pending.promise;},
+    return(){returns++;return new Promise(()=>{});}};
+  const body={[Symbol.asyncIterator]:()=>iterator};
+  const c=await pendingMediaRun(t,()=>({data:body}));await waiting.promise;
+  t.mock.timers.tick(120001);await assertTimedOut(c);
+  const chunk=Buffer.from(bytes),fill=chunk.fill.bind(chunk);
+  chunk.fill=value=>{const result=fill(value);wiped.resolve();return result;};
+  pending.resolve({done:false,value:chunk});await wiped.promise;
+  assert.equal(chunk.every(value=>value===0),true);assert.equal(reads,1);assert.equal(returns,1);
+  assert.equal(c.p.calls.filter(x=>x==='metadata').length,1);
+  assert.equal(c.state.extracts,0);assert.equal(c.state.effects,0);
 });

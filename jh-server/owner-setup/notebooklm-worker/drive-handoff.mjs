@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
 import {MAX_PDF,digest,validJob} from './local.mjs';
 import {notebookId} from './session.mjs';
 
@@ -6,11 +7,62 @@ const TRANSPORT='private_drive_v1';
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const fixedOptions=Object.freeze({timeout:20000,retry:false,maxRedirects:0});
+const READ_DEADLINE_MS=120000;
 const failures=new Set(['drive_owner_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_read_unavailable','drive_claim_unverified']);
 const fail=reason=>{throw Error(reason);};
 const safeReason=e=>failures.has(e?.message)?e.message:'drive_read_unavailable';
 const sameOwner=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const sourceKeys=['fileId','fileName','byteLength','sha256'];
+
+const quiet=action=>{try{Promise.resolve(action()).catch(()=>{});}catch{}};
+const wipeChunk=result=>{if(result?.value instanceof Uint8Array)result.value.fill(0);};
+function stopStream(stream,reader,iterator){
+  if(reader){
+    quiet(async()=>{try{await reader.cancel();}finally{try{reader.releaseLock();}catch{}}});
+  }else if(typeof stream?.destroy==='function')quiet(()=>stream.destroy());
+  else if(typeof stream?.cancel==='function')quiet(()=>stream.cancel());
+  else if(typeof iterator?.return==='function')quiet(()=>iterator.return());
+}
+
+// Older official SDKs may stop their request timeout at the response headers.
+// Bound the entire owner/metadata/media/recheck read locally, including a stalled
+// raw stream or an SDK promise that ignores cancellation. This fixed limit is
+// neither an MCP argument nor an owner configuration setting.
+function readDeadline(stop){
+  const controller=new AbortController(),until=performance.now()+READ_DEADLINE_MS;
+  let active=true,expired=false,pendingReject=null;
+  const expire=()=>{
+    if(!active||expired)return;
+    expired=true;
+    controller.abort(Error('drive_read_unavailable'));
+    stop();
+    const reject=pendingReject;pendingReject=null;
+    reject?.(Error('drive_read_unavailable'));
+  };
+  const timer=setTimeout(expire,READ_DEADLINE_MS);
+  const check=()=>{
+    if(active&&!expired&&performance.now()>=until)expire();
+    if(!active||expired)fail('drive_read_unavailable');
+  };
+  return {signal:controller.signal,check,
+    run(start,discard=()=>{}){
+      check();
+      if(pendingReject)fail('drive_read_unavailable');
+      return new Promise((resolve,reject)=>{
+        // Exactly one pending operation, with no per-chunk reactions retained
+        // on a shared timeout promise during a large successful transfer.
+        const cancel=error=>{if(pendingReject===cancel)pendingReject=null;reject(error);};
+        const finish=value=>{if(pendingReject===cancel)pendingReject=null;resolve(value);};
+        pendingReject=cancel;
+        Promise.resolve().then(()=>{check();return start();}).then(value=>{
+          try{check();}catch(error){quiet(()=>discard(value));cancel(error);return;}
+          finish(value);
+        },cancel);
+      });
+    },
+    close(){active=false;clearTimeout(timer);}
+  };
+}
 
 function validSource(s){
   return !!s&&typeof s==='object'&&!Array.isArray(s)&&Object.keys(s).length===4&&
@@ -42,12 +94,15 @@ export function createPrivateDriveReader(drive,ownerEmail){
      typeof drive?.files?.get!=='function'||typeof drive?.permissions?.list!=='function')
     fail('drive_owner_unverified');
 
-  async function verifyAccount(){
-    const result=await drive.about.get({fields:'user(emailAddress,me)'},{...fixedOptions});
+  async function readAccount(boundary){
+    const request=()=>drive.about.get({fields:'user(emailAddress,me)'},
+      {...fixedOptions,...(boundary?{signal:boundary.signal}:{})});
+    const result=await (boundary?boundary.run(request):request());
     if(result?.data?.user?.me!==true||!sameOwner(result.data.user.emailAddress,ownerEmail))fail('drive_owner_unverified');
   }
-  async function metadata(source){
-    const result=await drive.files.get({fileId:source.fileId,fields:'id,name,mimeType,size,sha256Checksum,md5Checksum,version,trashed,shared,ownedByMe,driveId,owners(emailAddress,me),capabilities(canDownload)',supportsAllDrives:true},{...fixedOptions});
+  const verifyAccount=()=>readAccount();
+  async function metadata(source,boundary){
+    const result=await boundary.run(()=>drive.files.get({fileId:source.fileId,fields:'id,name,mimeType,size,sha256Checksum,md5Checksum,version,trashed,shared,ownedByMe,driveId,owners(emailAddress,me),capabilities(canDownload)',supportsAllDrives:true},{...fixedOptions,signal:boundary.signal}));
     const f=result?.data;
     if(!f||f.id!==source.fileId||f.name!==source.fileName||f.mimeType!=='application/pdf'||
        String(f.size)!==String(source.byteLength)||f.sha256Checksum!==source.sha256||
@@ -56,7 +111,7 @@ export function createPrivateDriveReader(drive,ownerEmail){
        f.trashed!==false||f.shared!==false||f.ownedByMe!==true||f.driveId!=null||
        f.capabilities?.canDownload!==true||!Array.isArray(f.owners)||f.owners.length!==1||
        f.owners[0].me!==true||!sameOwner(f.owners[0].emailAddress,ownerEmail))fail('drive_metadata_unverified');
-    const page=await drive.permissions.list({fileId:source.fileId,fields:'nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner)',pageSize:100,supportsAllDrives:true},{...fixedOptions});
+    const page=await boundary.run(()=>drive.permissions.list({fileId:source.fileId,fields:'nextPageToken,permissions(type,role,emailAddress,deleted,pendingOwner)',pageSize:100,supportsAllDrives:true},{...fixedOptions,signal:boundary.signal}));
     const p=page?.data?.permissions;
     if(!Array.isArray(p)||p.length!==1||page.data.nextPageToken||
        p[0]?.type!=='user'||p[0]?.role!=='owner'||p[0].deleted===true||p[0].pendingOwner===true||
@@ -65,32 +120,44 @@ export function createPrivateDriveReader(drive,ownerEmail){
   }
   async function read(source){
     if(!validSource(source))fail('drive_claim_unverified');
-    let bytes,stream,successful=false;
+    let bytes,stream,reader,iterator,successful=false,stopped=false;
+    const stop=()=>{if(!stopped){stopped=true;stopStream(stream,reader,iterator);}};
+    const boundary=readDeadline(stop);
     try{
-      await verifyAccount();
-      const before=await metadata(source);
-      const response=await drive.files.get({fileId:source.fileId,alt:'media',supportsAllDrives:true},
-        {...fixedOptions,responseType:'stream'});
+      await readAccount(boundary);
+      const before=await metadata(source,boundary);
+      const response=await boundary.run(()=>drive.files.get({fileId:source.fileId,alt:'media',supportsAllDrives:true},
+        {...fixedOptions,responseType:'stream',signal:boundary.signal}),value=>stopStream(value?.data));
       stream=response?.data;
-      if(!stream||typeof stream[Symbol.asyncIterator]!=='function')fail('drive_read_unavailable');
+      if(typeof stream?.getReader==='function')reader=stream.getReader();
+      else if(typeof stream?.[Symbol.asyncIterator]==='function')iterator=stream[Symbol.asyncIterator]();
+      else fail('drive_read_unavailable');
       bytes=Buffer.alloc(source.byteLength);
       let size=0;
-      for await(const part of stream){
-        if(!(part instanceof Uint8Array)||size+part.byteLength>bytes.length)fail('drive_bytes_unverified');
-        bytes.set(part,size);size+=part.byteLength;
+      for(;;){
+        const result=await boundary.run(()=>reader?reader.read():iterator.next(),wipeChunk);
+        if(result?.done)break;
+        const part=result?.value;
+        try{
+          boundary.check();
+          if(!(part instanceof Uint8Array)||size+part.byteLength>bytes.length)fail('drive_bytes_unverified');
+          bytes.set(part,size);size+=part.byteLength;
+        }finally{if(part instanceof Uint8Array)part.fill(0);}
       }
+      boundary.check();
       if(size!==bytes.length||digest(bytes)!==source.sha256||
          createHash('md5').update(bytes).digest('hex')!==before.md5||
          !bytes.subarray(0,5).equals(Buffer.from('%PDF-'))||
          !bytes.subarray(-2048).includes(Buffer.from('%%EOF')))fail('drive_bytes_unverified');
       // Refuse a file changed, transferred, or shared while reading it.
-      await verifyAccount();
-      const after=await metadata(source);
+      await readAccount(boundary);
+      const after=await metadata(source,boundary);
       if(after.version!==before.version||after.md5!==before.md5)fail('drive_metadata_unverified');
+      boundary.check();
       successful=true;return bytes;
     }catch(e){fail(safeReason(e));}
     finally{
-      try{stream?.destroy?.();}catch{}
+      boundary.close();stop();
       if(!successful)bytes?.fill(0);
     }
   }
