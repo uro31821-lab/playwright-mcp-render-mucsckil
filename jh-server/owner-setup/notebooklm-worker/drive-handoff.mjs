@@ -12,15 +12,19 @@ const safeReason=e=>failures.has(e?.message)?e.message:'drive_read_unavailable';
 const sameOwner=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.toLowerCase()===b.toLowerCase();
 const sourceKeys=['fileId','fileName','byteLength','sha256'];
 
+function validSource(s){
+  return !!s&&typeof s==='object'&&!Array.isArray(s)&&Object.keys(s).length===4&&
+    Object.keys(s).every(k=>sourceKeys.includes(k))&&
+    typeof s.fileId==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(s.fileId)&&
+    typeof s.fileName==='string'&&s.fileName.length<=255&&s.fileName.trim()===s.fileName&&
+    /^[^/\\\u0000-\u001f\u007f]+\.pdf$/iu.test(s.fileName)&&
+    Number.isSafeInteger(s.byteLength)&&s.byteLength>=1&&s.byteLength<=MAX_PDF&&
+    typeof s.sha256==='string'&&SHA.test(s.sha256);
+}
+
 function sourceOf(job,settings){
   const s=job?.driveSource;
-  if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).length!==4||
-     Object.keys(s).some(k=>!sourceKeys.includes(k))||
-     typeof s.fileId!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(s.fileId)||
-     typeof s.fileName!=='string'||s.fileName.length>255||s.fileName.trim()!==s.fileName||
-     !/^[^/\\\u0000-\u001f\u007f]+\.pdf$/iu.test(s.fileName)||
-     !Number.isSafeInteger(s.byteLength)||s.byteLength<1||s.byteLength>MAX_PDF||
-     !SHA.test(s.sha256??'')||job.fileName!==s.fileName||job.byteLength!==s.byteLength||job.sha256!==s.sha256||
+  if(!validSource(s)||job.fileName!==s.fileName||job.byteLength!==s.byteLength||job.sha256!==s.sha256||
      Object.hasOwn(job,'pdfBase64')||!job.notebook?.url||!job.notebook.title||
      notebookId(job.notebook.url)!==notebookId(settings.notebookUrl)||!notebookId(job.notebook.url)||
      job.notebook.title!==settings.notebookTitle||typeof job.question!=='string'||
@@ -60,6 +64,7 @@ export function createPrivateDriveReader(drive,ownerEmail){
     return {version:f.version,md5:f.md5Checksum.toLowerCase()};
   }
   async function read(source){
+    if(!validSource(source))fail('drive_claim_unverified');
     let bytes,stream,successful=false;
     try{
       await verifyAccount();
