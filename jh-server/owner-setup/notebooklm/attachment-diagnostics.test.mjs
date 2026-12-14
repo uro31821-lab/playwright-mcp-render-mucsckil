@@ -23,8 +23,9 @@ function fixture({fetcher=async()=>validResponse(),enqueue,locate=()=>null,ready
   return {submit:(selected=file,session=()=>claims,metadata=meta)=>bridge.submit({file:selected,notebook,question},session,metadata),
     counts:()=>({fetches,enqueues,locates})};
 }
-function reject(report,reason){
-  assert.deepEqual(report,{status:'attachment_unavailable',reason,startsNewWork:false});
+function reject(report,reason,originDetail){
+  assert.deepEqual(report,{status:'attachment_unavailable',reason,startsNewWork:false,
+    ...(originDetail?{originDetail}:{})});
   for(const privateValue of [file.file_id,file.download_url,file.file_name,claims.notebookGrant,
     question,worker,'SYNTHETIC_SIGNED_URL','SECRET_PROVIDER_BODY'])
     assert(!JSON.stringify(report).includes(privateValue));
@@ -37,14 +38,28 @@ test('file object and metadata errors are distinguished before any file fetch or
     [[file],'attachment_file_object_missing'],
     [{...file,file_id:''},'attachment_id_missing'],
     [{...file,download_url:null},'attachment_url_missing'],
-    [{...file,download_url:'https://files.oaiusercontent.com.example.invalid/secret'},'attachment_origin_unverified'],
-    [{...file,download_url:'http://files.oaiusercontent.com/a'},'attachment_origin_unverified'],
-    [{...file,download_url:'https://files.oaiusercontent.com:444/a'},'attachment_origin_unverified'],
-    [{...file,download_url:'https://files.oaiusercontent.com/a#fragment'},'attachment_origin_unverified'],
     [{...file,mime_type:'image/png'},'attachment_declared_type_invalid'],
     [{...file,file_name:'../file.pdf'},'attachment_name_unverified']
   ];
   for(const [selected,reason] of examples)reject(await f.submit(selected),reason);
+  assert.deepEqual(f.counts(),{fetches:0,enqueues:0,locates:0});
+});
+test('blocked origins return only fixed details before any fetch or queue lookup',async()=>{
+  const f=fixture();
+  const variants=[
+    ['/synthetic-relative','invalid_url'],
+    ['http://files.oaiusercontent.com/synthetic','https_required'],
+    ['https://synthetic-user:synthetic-password@files.oaiusercontent.com/synthetic','credentials_present'],
+    ['https://files.oaiusercontent.com:444/synthetic','nondefault_port'],
+    ['https://files.oaiusercontent.com/synthetic#synthetic-fragment','fragment_present'],
+    ['https://files.oaiusercontent.com/'+('x'.repeat(8192)),'url_too_long'],
+    ['https://files.oaiusercontent.com.example.invalid/synthetic','host_not_allowed'],
+    ['https://other.oaiusercontent.com/synthetic','host_not_allowed']
+  ];
+  for(const [url,detail] of variants){
+    const download_url=url.includes('#')?url:url+'?secret=SYNTHETIC_SIGNED_URL';
+    reject(await f.submit({...file,download_url}),'attachment_origin_unverified',detail);
+  }
   assert.deepEqual(f.counts(),{fetches:0,enqueues:0,locates:0});
 });
 test('download failures have fixed reasons and never reveal upstream messages, headers or URLs',async()=>{
@@ -92,11 +107,13 @@ test('possible enqueue commit is not reported as a pre-queue attachment failure 
 });
 test('owner, chat and ready worker requirements still precede attachment diagnostics and acquisition',async()=>{
   const f=fixture();
-  assert.deepEqual(await f.submit(file,()=>null),{status:'owner_authorization_required'});
-  assert.deepEqual(await f.submit(file,()=>claims,{}),{status:'chat_session_required'});
+  const blocked={...file,download_url:'https://unverified.invalid/synthetic'};
+  assert.deepEqual(await f.submit(blocked,()=>null),{status:'owner_authorization_required'});
+  assert.deepEqual(await f.submit(blocked,()=>({...claims,owner:'other-owner'})),{status:'owner_authorization_required'});
+  assert.deepEqual(await f.submit(blocked,()=>claims,{}),{status:'chat_session_required'});
   assert.deepEqual(f.counts(),{fetches:0,enqueues:0,locates:0});
   const offline=fixture({ready:()=>false});
-  assert.deepEqual(await offline.submit(),{status:'worker_not_connected'});
+  assert.deepEqual(await offline.submit(blocked),{status:'worker_not_connected'});
   assert.deepEqual(offline.counts(),{fetches:0,enqueues:0,locates:0});
   let reads=0;
   const revoked=fixture();
