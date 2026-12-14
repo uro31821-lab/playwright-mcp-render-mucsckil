@@ -19,7 +19,7 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   };
   const submit=client=>call(client,'jh_notebooklm_submit_pdf',args);
   const listed=(await catalogClient.listTools()).tools;
-  assert.deepEqual(listed.filter(x=>x.name.startsWith('jh_notebooklm_')).map(x=>x.name).sort(),['jh_notebooklm_status','jh_notebooklm_submit_pdf']);
+  assert.deepEqual(listed.filter(x=>x.name.startsWith('jh_notebooklm_')).map(x=>x.name).sort(),['jh_notebooklm_status','jh_notebooklm_submit_drive_pdf','jh_notebooklm_submit_pdf']);
   const definition=listed.find(x=>x.name==='jh_notebooklm_submit_pdf');
   assert.deepEqual(definition._meta['openai/fileParams'],['file']);
   assert.deepEqual(definition._meta.securitySchemes,definition.securitySchemes??definition._meta.securitySchemes);
@@ -29,6 +29,13 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   const reviewOperation=definition.inputSchema.properties.operation;
   assert.deepEqual(reviewOperation.enum??[reviewOperation.const],['inspect_origin']);
   assert(!definition.inputSchema.required.includes('operation'));
+  const driveRequest={source:{fileId:'synthetic-drive-id',fileName:'synthetic.pdf',byteLength:syntheticPdf.length,
+      sha256:checksum(syntheticPdf)},notebook:{title:'Synthetic Notebook',url:'https://notebook.google.com/notebook/'+randomUUID()},question:'Read the Drive fixture.'};
+  const driveSubmit=(client,metadata)=>call(client,'jh_notebooklm_submit_drive_pdf',driveRequest,metadata);
+  const driveDefinition=listed.find(x=>x.name==='jh_notebooklm_submit_drive_pdf');
+  assert(driveDefinition._meta.securitySchemes.some(s=>s.type==='oauth2'));
+  assert.equal(driveDefinition._meta['openai/fileParams'],undefined);
+  assert.equal((await driveSubmit(catalogClient)).status,'owner_authorization_required');
   const health=client=>call(client,'jh_notebooklm_status',{operation:'health'});
   const statusDefinition=listed.find(x=>x.name==='jh_notebooklm_status');
   assert.equal(statusDefinition.annotations.readOnlyHint,true);
@@ -75,6 +82,8 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
     assert.equal((await submit(owner)).status,'worker_not_connected');
     assert.equal(downloads(),0);
     assert.equal((await health(owner)).status,'worker_not_configured');
+    assert.equal((await driveSubmit(owner)).status,'drive_receiver_not_ready');
+    assert.equal((await driveSubmit(owner,{})).status,'chat_session_required');
     // Explicit inspection works before registration and never starts a job.
     const review={...args,operation:'inspect_origin',file:{...file,download_url:'https://fixture-region.oaiusercontent.com/private-synthetic.pdf?signature=synthetic-secret'}};
     const inspect=(client,metadata)=>call(client,'jh_notebooklm_submit_pdf',review,metadata);
@@ -145,5 +154,25 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
     assert.equal((await status(owner)).answer,done.answer);
     assert.equal((await status(owner)).notebookUrl,done.notebookUrl);
     assert.equal((await status(other)).status,'job_unavailable');
+    // Existing worker remains usable, but it cannot claim Drive-only work.
+    assert.equal((await driveSubmit(owner)).status,'drive_receiver_not_ready');
+    assert.equal((await worker({operation:'ready_poll',transport:'private_drive_v1'})).status,'idle');
+    assert.equal((await health(owner)).privateDriveReceiverReady,true);
+    const driveJob=await driveSubmit(owner);
+    assert.equal(driveJob.status,'queued');assert.equal((await driveSubmit(owner)).jobId,driveJob.jobId);
+    assert.equal((await worker({operation:'claim'})).status,'idle');
+    assert.equal((await worker({operation:'ready_poll',transport:'private_drive_v1'})).status,'work_available');
+    const driveAssigned=await worker({operation:'claim',transport:'private_drive_v1'});
+    assert.equal(driveAssigned.jobId,driveJob.jobId);assert.deepEqual(driveAssigned.driveSource,driveRequest.source);
+    assert.equal(driveAssigned.pdfBase64,undefined);
+    const driveDone={...done,jobId:driveAssigned.jobId,lease:driveAssigned.lease,
+      notebookUrl:driveRequest.notebook.url,notebookTitle:driveRequest.notebook.title,question:driveRequest.question,
+      sourceSha256:driveRequest.source.sha256};
+    assert.equal((await worker(driveDone)).status,'evidence_unverified');
+    assert.equal((await worker({...driveDone,driveProof:{fileId:driveRequest.source.fileId,sha256:driveRequest.source.sha256,
+      ownerOnly:true,originalBytesVerified:true,method:'drive.files.get_media'}})).status,'completed');
+    const driveReceipt=await call(owner,'jh_notebooklm_status',{jobId:driveJob.jobId});
+    assert.equal(driveReceipt.sourceVerified,true);assert.equal(driveReceipt.answer,done.answer);
+    assert.equal((await call(other,'jh_notebooklm_status',{jobId:driveJob.jobId})).status,'job_unavailable');
   }finally{delete process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256;await owner.close();await other.close();}
 }
