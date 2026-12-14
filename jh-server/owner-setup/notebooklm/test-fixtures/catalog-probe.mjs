@@ -26,6 +26,9 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
   assert(definition._meta.securitySchemes.some(s=>s.type==='oauth2'));
   assert.deepEqual(definition.inputSchema.properties.file.required.sort(),['download_url','file_id']);
   assert.equal((await submit(catalogClient)).status,'owner_authorization_required');
+  const reviewOperation=definition.inputSchema.properties.operation;
+  assert.deepEqual(reviewOperation.enum??[reviewOperation.const],['inspect_origin']);
+  assert(!definition.inputSchema.required.includes('operation'));
   const health=client=>call(client,'jh_notebooklm_status',{operation:'health'});
   const statusDefinition=listed.find(x=>x.name==='jh_notebooklm_status');
   assert.equal(statusDefinition.annotations.readOnlyHint,true);
@@ -72,6 +75,19 @@ export async function checkCatalog({base,config,catalogClient,downloads}){
     assert.equal((await submit(owner)).status,'worker_not_connected');
     assert.equal(downloads(),0);
     assert.equal((await health(owner)).status,'worker_not_configured');
+    // Explicit inspection works before registration and never starts a job.
+    const review={...args,operation:'inspect_origin',file:{...file,download_url:'https://fixture-region.oaiusercontent.com/private-synthetic.pdf?signature=synthetic-secret'}};
+    const inspect=(client,metadata)=>call(client,'jh_notebooklm_submit_pdf',review,metadata);
+    assert.deepEqual(await inspect(catalogClient),{status:'owner_authorization_required'});
+    assert.deepEqual(await inspect(owner,{}),{status:'chat_session_required'});
+    assert.deepEqual(await inspect(owner),{status:'attachment_unavailable',reason:'attachment_origin_unverified',
+      originDetail:'host_not_allowed',startsNewWork:false,readOnly:true,downloadAttempted:false,queueTouched:false,
+      hostFamily:'oaiusercontent.com',hostname:'fixture-region.oaiusercontent.com',policyAllowsDownload:false});
+    assert.deepEqual(await call(owner,'jh_notebooklm_submit_pdf',{...args,operation:'inspect_origin'}),{
+      status:'attachment_origin_inspected',readOnly:true,startsNewWork:false,downloadAttempted:false,
+      queueTouched:false,policyAllowsDownload:true,hostFamily:'oaiusercontent.com',hostname:'files.oaiusercontent.com'});
+    assert.equal(downloads(),0);
+
     assert.equal((await call(owner,'jh_notebooklm_status',{operation:'health'},{})).status,'chat_session_required');
     assert.equal((await call(owner,'jh_notebooklm_status',{operation:'health',jobId:randomUUID()})).status,'invalid_notebook_request');
     process.env.JH_NOTEBOOKLM_WORKER_TOKEN_SHA256=checksum(token);

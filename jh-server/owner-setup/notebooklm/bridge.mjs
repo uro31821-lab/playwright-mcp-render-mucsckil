@@ -16,6 +16,32 @@ function advertisedName(header){
     /(?:^|;)\s*filename=([\w.-]+)(?:;|$)/iu.exec(header)?.[1];
 }
 const unavailable=()=>({status:'worker_not_connected'});
+// Public provider namespace evidence is not download authorization. These
+// suffixes are named in OpenAI's network guidance; that guidance does NOT
+// establish that every host is an approved MCP file-download origin.
+// Only the explicit no-fetch owner/chat diagnostic can return a host name.
+// Never return unrecognized/private domains, raw URLs, paths or signed queries.
+const providerNamespaces=Object.freeze(['oaiusercontent.com','oaistatic.com','chatgpt.com','openai.com']);
+function attachmentHostEvidence(raw){
+  const hostname=new URL(raw).hostname;
+  const dnsName=hostname.length<=253&&hostname.split('.').every(label=>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+  if(!dnsName)return {hostFamily:'unverified'};
+  const family=providerNamespaces.find(suffix=>hostname===suffix||hostname.endsWith('.'+suffix));
+  if(!family)return {hostFamily:'unverified'};
+  return {hostFamily:family,hostname};
+}
+function inspectAttachmentOrigin(file){
+  const noWork={readOnly:true,startsNewWork:false,downloadAttempted:false,queueTouched:false};
+  const selection=attachmentSelectionFailure(file);
+  if(selection){
+    const evidence=selection.reason==='attachment_origin_unverified'&&selection.originDetail==='host_not_allowed'?
+      attachmentHostEvidence(file.download_url):{};
+    return {...selection,...noWork,...evidence,policyAllowsDownload:false};
+  }
+  return {status:'attachment_origin_inspected',...noWork,
+    policyAllowsDownload:true,...attachmentHostEvidence(file.download_url)};
+}
 function attachmentOriginDetail(raw){
   let url;
   try{url=new URL(raw);}catch{return 'invalid_url';}
@@ -121,6 +147,15 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
   let fetching=false;
   async function submit(args,session,metadata){
     const first=scope(session());if(!first)return {status:'owner_authorization_required'};
+    // This explicit inspection is never a submission or a new fetch. It
+    // requires the original authenticated owner and chat grant, but not an
+    // online receiver. The existing submission branch and policy are intact.
+    if(args.operation!==undefined){
+      if(args.operation!=='inspect_origin')return {status:'invalid_notebook_request'};
+      const binding=chatBinding(first,metadata);if(!binding)return {status:'chat_session_required'};
+      if(!target(args.notebook)||!block(args.question,2000))return {status:'invalid_notebook_request'};
+      return inspectAttachmentOrigin(args.file);
+    }
     if(!registered())return unavailable();
     const worker=workerHash(),queue=queueFor();if(!queue.ready(worker))return unavailable();
     const binding=chatBinding(first,metadata);if(!binding)return {status:'chat_session_required'};
@@ -216,8 +251,8 @@ export function registerNotebookTools({z,register,session,service}){
   const invoke=(action,args,extra)=>Promise.resolve().then(()=>service()?.[action](args,session,extra?._meta)??unavailable())
     .then(result,()=>result({status:'service_unavailable'}));
   register('jh_notebooklm_submit_pdf',{title:'개인 NotebookLM에 첨부 PDF로 질문',
-    description:'사용자가 이번 대화에서 지정한 PDF 한 개로 지정된 소유자 비공개 NotebookLM 노트북에 질문합니다. 접수 상태와 조회 번호를 반환합니다.',
-    inputSchema:{file:z.object({download_url:z.string(),file_id:z.string(),mime_type:z.string().optional(),file_name:z.string().optional()}).strict(),
+    description:'사용자가 이번 대화에서 지정한 PDF 한 개로 지정된 소유자 비공개 NotebookLM 노트북에 질문합니다. 접수 상태와 조회 번호를 반환합니다. operation=inspect_origin은 명시적인 첨부 주소 진단 요청에서만 사용하며 다운로드·작업 접수·큐 조회 없이 허용 정책과 공개 제공자 도메인만 확인합니다. 일반 제출에 이 옵션을 자동 추가하지 마세요.',
+    inputSchema:{operation:z.enum(['inspect_origin']).optional(),file:z.object({download_url:z.string(),file_id:z.string(),mime_type:z.string().optional(),file_name:z.string().optional()}).strict(),
       notebook:z.object({title:z.string().max(240).optional(),url:z.string().max(2048).optional()}).strict(),question:z.string().min(1).max(2000)},
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true},_meta:{'openai/fileParams':['file']}},
     (args,extra)=>invoke('submit',args,extra));

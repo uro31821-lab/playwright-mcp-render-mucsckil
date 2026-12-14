@@ -21,6 +21,8 @@ function fixture({fetcher=async()=>validResponse(),enqueue,locate=()=>null,ready
   const bridge=createNotebookBridge({config,queueFor:()=>queue,workerHash:()=>worker,
     fetchOriginal:async(...args)=>{fetches++;return fetcher(...args);}});
   return {submit:(selected=file,session=()=>claims,metadata=meta)=>bridge.submit({file:selected,notebook,question},session,metadata),
+    inspect:(selected=file,session=()=>claims,metadata=meta,operation='inspect_origin')=>
+      bridge.submit({file:selected,notebook,question,operation},session,metadata),
     counts:()=>({fetches,enqueues,locates})};
 }
 function reject(report,reason,originDetail){
@@ -119,4 +121,61 @@ test('owner, chat and ready worker requirements still precede attachment diagnos
   const revoked=fixture();
   assert.deepEqual(await revoked.submit(file,()=>++reads===1?claims:null),{status:'owner_authorization_required'});
   assert.equal(revoked.counts().enqueues,0);
+});
+
+test('explicit origin review needs the same owner and chat but never initializes or consults the queue',async()=>{
+  let touches=0,fetches=0,registrationReads=0;
+  const bridge=createNotebookBridge({config,
+    workerHash:()=>{registrationReads++;throw Error('unexpected registration read');},
+    queueFor:()=>{touches++;throw Error('unexpected queue');},
+    fetchOriginal:async()=>{fetches++;throw Error('unexpected download');}});
+  const args={file,notebook,question,operation:'inspect_origin'};
+  const inspect=(input=args,session=()=>claims,metadata=meta)=>bridge.submit(input,session,metadata);
+  assert.deepEqual(await inspect(args,()=>null),{status:'owner_authorization_required'});
+  assert.deepEqual(await inspect(args,()=>({...claims,owner:'different-owner'})),{status:'owner_authorization_required'});
+  assert.deepEqual(await inspect(args,()=>claims,{}),{status:'chat_session_required'});
+  assert.deepEqual(await inspect({...args,operation:'unknown'}),{status:'invalid_notebook_request'});
+  assert.deepEqual(await inspect({...args,notebook:{title:''}}),{status:'invalid_notebook_request'});
+  assert.deepEqual(await inspect({...args,question:''}),{status:'invalid_notebook_request'});
+  assert.deepEqual(await inspect(),{status:'attachment_origin_inspected',readOnly:true,startsNewWork:false,
+    downloadAttempted:false,queueTouched:false,policyAllowsDownload:true,
+    hostFamily:'oaiusercontent.com',hostname:'files.oaiusercontent.com'});
+  assert.deepEqual([touches,fetches,registrationReads],[0,0,0]);
+});
+
+test('origin review reveals only a canonical documented provider namespace host and never grants a blocked host',async()=>{
+  const f=fixture();
+  const noWork={readOnly:true,startsNewWork:false,downloadAttempted:false,queueTouched:false,policyAllowsDownload:false};
+  const base={status:'attachment_unavailable',reason:'attachment_origin_unverified',originDetail:'host_not_allowed',...noWork};
+  const examples=[
+    ['https://FILE-REGION.oaiusercontent.com/private-file?signature=SECRET_PROVIDER_BODY','oaiusercontent.com','file-region.oaiusercontent.com'],
+    ['https://files.oaistatic.com/private-file?signature=SECRET_PROVIDER_BODY','oaistatic.com','files.oaistatic.com'],
+    ['https://files.chatgpt.com/private-file?signature=SECRET_PROVIDER_BODY','chatgpt.com','files.chatgpt.com'],
+    ['https://files.openai.com/private-file?signature=SECRET_PROVIDER_BODY','openai.com','files.openai.com'],
+    ['https://unverified.example.invalid/private-file?signature=SECRET_PROVIDER_BODY','unverified',null],
+    ['https://files.oaiusercontent.com.attacker.invalid/private-file?signature=SECRET_PROVIDER_BODY','unverified',null],
+    ['https://not-oaiusercontent.com/private-file','unverified',null],
+    ['https://files.oaiusercontent.com./private-file','unverified',null],
+    ['https://127.0.0.1/private-file','unverified',null],
+    ['https://[::1]/private-file','unverified',null]
+  ];
+  for(const [download_url,hostFamily,hostname] of examples){
+    const result=await f.inspect({...file,download_url});
+    assert.deepEqual(result,{...base,hostFamily,...(hostname?{hostname}:{})});
+    for(const privateValue of [download_url,'SECRET_PROVIDER_BODY','private-file','signature','attacker.invalid','unverified.example.invalid'])
+      assert(!JSON.stringify(result).includes(privateValue));
+    // Production submission remains exactly as before; never return host details.
+    reject(await f.submit({...file,download_url}),'attachment_origin_unverified','host_not_allowed');
+  }
+  for(const [download_url,originDetail] of [
+    ['http://files.oaiusercontent.com/a','https_required'],
+    ['https://private-user:private-password@files.oaiusercontent.com/a','credentials_present'],
+    ['https://files.oaiusercontent.com:444/a','nondefault_port'],
+    ['https://files.oaiusercontent.com/a#private-fragment','fragment_present'],
+    ['/private-relative','invalid_url']
+  ]){
+    assert.deepEqual(await f.inspect({...file,download_url}),{status:'attachment_unavailable',
+      reason:'attachment_origin_unverified',originDetail,...noWork});
+  }
+  assert.deepEqual(f.counts(),{fetches:0,enqueues:0,locates:0});
 });
