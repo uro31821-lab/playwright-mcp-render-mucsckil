@@ -168,19 +168,23 @@ export function createPrivateDriveReader(drive,ownerEmail){
 // queue lease implementation. Legacy runOne still validates the bytes, reserves
 // the job before notebook effects, checks exact account/target/restricted share,
 // refuses an existing source title, submits exactly once, and verifies citations.
-// This adapter is deliberately not enabled by the installed --watch command.
-// A local host with a reviewed already-authorized Drive client must bind it
-// explicitly. No extra worker, authentication flow, or deployment is created.
-export function bindPrivateDriveTransport({post,drive,settings}){
+// The shared watch runtime binds this only when its trusted in-process host
+// supplies an already-authorized client. The ordinary CLI remains legacy-only.
+// No extra worker, authentication flow, or deployment is created.
+export function bindPrivateDriveTransport({post,drive,settings,onReadiness=()=>{}}){
   if(typeof post!=='function')fail('drive_read_unavailable');
   const reader=createPrivateDriveReader(drive,settings.ownerEmail);
   let advertised=false,pending=null;
   return async payload=>{
     if(payload?.operation==='ready_poll'){
       advertised=false;
+      onReadiness({ownerVerified:false,receiverReady:false});
       try{await reader.verifyAccount();}catch{return post(payload);}
+      onReadiness({ownerVerified:true,receiverReady:false});
       const response=await post({...payload,transport:TRANSPORT});
-      advertised=response?.status==='work_available'||response?.status==='idle';
+      advertised=!!response&&Object.keys(response).length===3&&response.claimPerformed===false&&
+        response.startsNewWork===false&&['work_available','idle'].includes(response.status);
+      onReadiness({ownerVerified:true,receiverReady:advertised});
       return response;
     }
     if(payload?.operation==='claim'){

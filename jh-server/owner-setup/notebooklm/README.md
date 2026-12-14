@@ -8,6 +8,16 @@ The owner confirmation in the existing OAuth flow binds each job to that single 
 
 ## Private worker
 
+### Private Drive host integration candidate
+
+The source also provides the private Drive descriptor path and `createNotebookWorkerHost({settingsPath,drive})` in `notebooklm-worker/worker.mjs`. A reviewed local host must supply its existing, already-authorized official Google Drive API client in process. It must expose `about.get`, `files.get` and `permissions.list`. The host does not accept arbitrary module paths, environment-based client loaders, serialized clients or credential values. The current ChatGPT Drive connector is not a client or OAuth-token forwarding mechanism for this worker.
+
+`check()` performs the no-work server probe, PDF-reader check, browser owner/notebook/restricted-sharing checks and Drive account check. It does not send `ready_poll`, claim work or submit a PDF. `start()` runs the existing watch and claim/receipt pipeline with the private Drive transport; repeated starts of the same host do not create another loop. `status()` reports that host's local lifecycle, not current Google verification or an individual job result. `stop()` prevents new claims and waits for the original in-flight job and receipt handling rather than replaying the job. An uncertain claim or receipt keeps the existing stop/reconciliation boundary.
+
+The existing CLI `--watch` uses the same lifecycle without a Drive client. Its scheduled task therefore does not enable the private Drive transport by itself. Both modes now need the static `drive-handoff.mjs` and `watch-lock.mjs` dependencies alongside the original worker files. Review the complete pinned file set and `auto-start.mjs` together; see the [worker file requirements](../notebooklm-worker/README.md#실행기-파일의-완전성). The PublicWeb bundle only includes the NotebookLM `local.mjs` and `session.mjs` shared dependencies and does not install the dedicated NotebookLM worker.
+
+This is a development integration, not evidence of an installed Drive-capable worker. The actual PC's trusted client source, authorization binding, replacement of the older worker and end-to-end result readback to the originating conversation remain unverified. A health response showing recent polling, an injected client object or a passing synthetic test does not establish those results. Each Drive PDF still requires the existing owner-only permission, original-byte digest and post-read revision checks before notebook effects.
+
 Register the SHA-256 hex digest of the local worker's high-entropy bearer in `JH_NOTEBOOKLM_WORKER_TOKEN_SHA256`. The bearer itself belongs only on the private worker. The operator and worker must use the same verified owner. A worker posts JSON to `/station/notebooklm/worker` using its bearer in the HTTP Authorization header.
 
 1. Claim with `{"operation":"claim"}` only while the owner's official browser profile is ready. A claim returns `idle` or one `claimed` job carrying the selected PDF bytes in `pdfBase64`, `fileName`, length, SHA-256, notebook target, original question, job ID and single-use assignment lease. A lost claim is never redelivered automatically.

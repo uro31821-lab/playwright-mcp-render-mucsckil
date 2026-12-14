@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
+import {existsSync,mkdtempSync,rmSync,realpathSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
@@ -8,7 +8,7 @@ import {Readable} from 'node:stream';
 import {openNotebookQueue,hash,DRIVE_TRANSPORT,driveSource} from './queue.mjs';
 import {createNotebookBridge} from './bridge.mjs';
 import {bindPrivateDriveTransport} from '../notebooklm-worker/drive-handoff.mjs';
-import {runOne,observeWorkerReady} from '../notebooklm-worker/worker.mjs';
+import {createNotebookWorkerHost,createWatchRuntime,readWatchObservation,runOne,observeWorkerReady} from '../notebooklm-worker/worker.mjs';
 
 const bytes=Buffer.from('%PDF-1.4\nSynthetic test evidence only.\n%%EOF');
 const original='Synthetic test evidence only.';
@@ -34,6 +34,7 @@ function fixture(t){
     submit:(input={source,notebook,question},session=()=>claims,metadata=chat)=>bridge.submitDrive(input,session,metadata),
     status:(jobId,metadata=chat,session=()=>claims)=>bridge.status({jobId},session,metadata),
     post:async msg=>{
+      if(msg.operation==='probe')return {status:'server_reachable',readOnly:true,startsNewWork:false};
       if(msg.operation==='ready_poll')return q.observeReady(worker,msg.transport);
       if(msg.operation==='claim')return q.claim(worker,msg.transport);
       if(msg.operation==='complete')return q.complete(msg,worker);
@@ -198,6 +199,158 @@ test('Drive and attachment transports share semantic dedupe and expiration, whil
   f.advance(3600001);f.q.observeReady(worker,DRIVE_TRANSPORT);
   assert.equal((await f.submit()).status,'request_expired');
   assert.equal(f.q.enqueue(binding,{fileName:source.fileName},notebook,question,bytes,'another-legacy-id',worker).status,'request_expired');
+});
+
+test('host check observes the existing owner and Drive account without advertising or claiming a job',async t=>{
+  for(const differentOwner of [false,true]){
+    const f=fixture(t),p=provider({differentOwner}),operations=[];let visits=0;
+    const host=createWatchRuntime({settings:settings(f),drive:p.drive,post:msg=>{
+      operations.push(msg.operation);return f.post(msg);
+    },visit:async()=>{visits++;},log:()=>{}});
+    if(differentOwner)await assert.rejects(host.check(),/drive_owner_unverified/);
+    else assert.deepEqual(await host.check(),{status:'host_check_verified',readOnly:true,startsNewWork:false,
+      providerOwnerVerified:true,driveClientBound:true,driveOwnerVerified:true,privateDriveReceiverReady:false});
+    assert.deepEqual(operations,['probe']);assert.deepEqual(p.calls,['account']);assert.equal(visits,1);
+    assert.equal(host.status().driveOwnerVerified,!differentOwner);
+    assert.equal(host.status().privateDriveReceiverReady,false);
+    assert.equal((await f.submit()).status,'drive_receiver_not_ready');
+    assert.equal(existsSync(join(f.dir,'watch.lock')),false);
+    assert.equal(existsSync(join(f.dir,'watch-observation.json')),false);
+    await host.stop();assert.equal(host.status().driveOwnerVerified,false);
+  }
+  const f=fixture(t),p=provider(),probe=deferred(),finish=deferred();
+  const checkingHost=createWatchRuntime({settings:settings(f),drive:p.drive,post:async msg=>{
+    assert.equal(msg.operation,'probe');probe.resolve();await finish.promise;return f.post(msg);
+  },visit:()=>assert.fail('A stopped check must not open the browser'),log:()=>{}});
+  const check=checkingHost.check();await probe.promise;
+  const stoppedCheck=checkingHost.stop();finish.resolve();
+  assert.deepEqual(await check,{status:'stopped',readOnly:true,startsNewWork:false});
+  assert.equal((await stoppedCheck).status,'stopped');assert.deepEqual(p.calls,[]);
+  const options={settingsPath:'/never-read-private-host-settings.json'};
+  const host=createNotebookWorkerHost(options);
+  options.settingsPath='changed-after-construction';
+  assert.equal(host.status().status,'created');assert.equal(host.status().driveClientBound,false);
+  assert.equal((await host.stop()).status,'stopped');assert.equal((await host.start()).status,'stopped');
+  assert.throws(()=>createNotebookWorkerHost({...options,token:'must-not-be-accepted'}),/invalid_settings/);
+  assert.throws(()=>createNotebookWorkerHost({...options,clientModule:'/untrusted/module.mjs'}),/invalid_settings/);
+});
+
+test('stop at readiness or at the final claim boundary never takes a queued job',async t=>{
+  const f=fixture(t),p=provider(),ready=deferred(),release=deferred(),operations=[];
+  f.q.observeReady(worker,DRIVE_TRANSPORT);
+  const request=await f.submit();
+  const host=createWatchRuntime({settings:settings(f),drive:p.drive,post:async msg=>{
+    operations.push(msg.operation);const value=await f.post(msg);
+    if(msg.operation==='ready_poll'){ready.resolve();await release.promise;}
+    return value;
+  },visit:async()=>{},extract:()=>assert.fail('No claim, no extraction'),log:()=>{}});
+  const running=host.start();await ready.promise;
+  const stopping=host.stop();assert.equal(host.status().privateDriveReceiverReady,false);
+  release.resolve();assert.equal((await stopping).status,'stopped');await running;
+  assert.deepEqual(operations,['probe','ready_poll']);assert.equal(f.status(request.jobId).status,'queued');
+  assert.equal(existsSync(join(f.dir,'watch.lock')),false);assert.equal(p.calls.includes('media'),false);
+  assert.equal((await host.start()).status,'stopped');assert.deepEqual(operations,['probe','ready_poll']);
+  let stop=false,claims=0;
+  const result=await runOne({settings:settings(f),ready:async()=>{},shouldStop:()=>stop,
+    onPhase:phase=>{if(phase==='claim')stop=true;},post:()=>{claims++;},run:()=>assert.fail('No provider effect')});
+  assert.equal(result.status,'stopped');assert.equal(claims,0);
+});
+
+test('shared host loop binds Drive, drains the same receipt on stop, and excludes another loop until completion',async t=>{
+  const f=fixture(t),p=provider(),receiptStarted=deferred(),releaseReceipt=deferred(),receipts=[],logs=[];
+  let job,effects=0,claimCount=0,visits=0;
+  f.q.observeReady(worker,DRIVE_TRANSPORT);const request=await f.submit();
+  const host=createWatchRuntime({settings:settings(f),drive:p.drive,post:async msg=>{
+    if(msg.operation==='claim'){
+      claimCount++;job=await f.post(msg);return job;
+    }
+    if(msg.operation==='complete'){
+      receipts.push(structuredClone(msg));receiptStarted.resolve();await releaseReceipt.promise;
+      const response=await f.post(msg);
+      if(receipts.length===1)throw Error('Synthetic lost receipt ACK');
+      return response;
+    }
+    return f.post(msg);
+  },visit:async()=>{
+    visits++;
+    if(host.status().phase==='job'){effects++;return completed(job);}
+  },extract:b=>{assert.deepEqual(b,bytes);return original;},log:value=>logs.push(value)});
+  const running=host.start();assert.equal(host.start(),running);await receiptStarted.promise;
+  assert.equal(host.status().driveClientBound,true);assert.equal(host.status().driveOwnerVerified,true);
+  assert.equal(host.status().privateDriveReceiverReady,true);
+  const stopping=host.stop();assert.equal(stopping,running);
+  assert.equal(host.status().stopRequested,true);assert.equal(host.status().privateDriveReceiverReady,false);
+  assert.equal(existsSync(join(f.dir,'watch.lock')),true);
+  const second=createWatchRuntime({settings:settings(f),drive:p.drive,
+    post:()=>assert.fail('Second loop must not contact the server'),visit:()=>assert.fail('No second browser'),log:()=>{}});
+  await assert.rejects(second.start(),/worker_already_running/);
+  assert.equal(second.status().needsReconciliation,false);
+  releaseReceipt.resolve();assert.deepEqual(await stopping,{status:'stopped',lastOutcome:'completed',needsReconciliation:false});
+  assert.equal(claimCount,1);assert.equal(effects,1);assert.equal(visits,2);
+  assert.equal(p.calls.filter(x=>x==='media').length,1);
+  assert.equal(receipts.length,2);assert.deepEqual(receipts[0],receipts[1]);
+  assert.equal(receipts[0].jobId,request.jobId);
+  const result=f.status(request.jobId);
+  assert.equal(result.status,'completed');assert.equal(result.answer,original);
+  assert.deepEqual(result.citations,[{title:source.fileName,quote:original}]);
+  assert.equal(result.sourceVerified,true);assert.equal(f.status(request.jobId,otherChat).status,'job_unavailable');
+  assert.equal(existsSync(join(f.dir,'watch.lock')),false);assert.equal(f.fetches(),0);
+  assert.equal(host.status().driveOwnerVerified,false);
+  for(const secret of [source.fileId,source.fileName,account,question,original,request.jobId,job.lease])
+    assert.equal(JSON.stringify([host.status(),logs]).includes(secret),false);
+});
+
+test('uncertain claim stops the host permanently and a replacement observes reconciliation instead of claiming again',async t=>{
+  const f=fixture(t),p=provider();let claims=0;
+  f.q.observeReady(worker,DRIVE_TRANSPORT);const request=await f.submit();
+  const post=async msg=>{
+    const result=await f.post(msg);
+    if(msg.operation==='claim'){claims++;throw Error('Synthetic lost claim ACK contains a private value');}
+    return result;
+  };
+  const create=()=>createWatchRuntime({settings:settings(f),drive:p.drive,post,visit:async()=>{},log:()=>{}});
+  const host=create(),running=host.start();
+  await assert.rejects(running,/verification_incomplete/);
+  assert.equal(host.status().status,'failed');assert.equal(host.status().needsReconciliation,true);
+  assert.equal(host.start(),running);await assert.rejects(host.stop(),/verification_incomplete/);
+  await assert.rejects(host.start(),/verification_incomplete/);
+  assert.equal(existsSync(join(f.dir,'watch.lock')),false);
+  const replacement=create();await assert.rejects(replacement.start(),/worker_claim_reconciliation_required/);
+  assert.equal(replacement.status().needsReconciliation,true);assert.equal(claims,1);
+  assert.equal(p.calls.includes('media'),false);assert.equal(f.status(request.jobId).status,'claimed');
+});
+
+test('Drive failure falls back to a legacy poll without displaying Drive readiness; an idle stop cancels sleep',async t=>{
+  for(const driveBound of [false,true]){
+    const f=fixture(t),p=provider({differentOwner:true}),polled=deferred();let readyPayload;
+    const host=createWatchRuntime({settings:settings(f),...(driveBound?{drive:p.drive}:{}),post:msg=>{
+      if(msg.operation==='ready_poll')readyPayload=msg;
+      return f.post(msg);
+    },visit:async()=>{},log:result=>{if(result.status==='idle')polled.resolve(host.status());}});
+    const running=host.start(),state=await polled.promise;
+    assert.deepEqual(readyPayload,{operation:'ready_poll'});
+    assert.equal(state.driveClientBound,driveBound);assert.equal(state.driveOwnerVerified,false);
+    assert.equal(state.privateDriveReceiverReady,false);
+    assert.equal((await f.submit()).status,'drive_receiver_not_ready');
+    assert.equal((await host.stop()).status,'stopped');await running;
+    assert.equal(p.calls.length,driveBound?1:0);assert.equal(existsSync(join(f.dir,'watch.lock')),false);
+  }
+});
+
+test('uncertain lock cleanup rejects stop and does not record a confirmed shutdown or erase the recovery guard',async t=>{
+  const f=fixture(t),polled=deferred(),logs=[];
+  const host=createWatchRuntime({settings:settings(f),post:f.post,visit:async()=>{},log:value=>{
+    logs.push(value);if(value.status==='idle')polled.resolve();
+  }});
+  const running=host.start();await polled.promise;
+  const guard=join(f.dir,'watch-recovery.lock');writeFileSync(guard,'',{mode:0o600});
+  await assert.rejects(host.stop(),/worker_lock_unverified/);
+  assert.equal(host.status().status,'failed');assert.equal(host.status().reason,'worker_lock_unverified');
+  assert.equal(host.start(),running);assert.equal(existsSync(guard),true);
+  assert.equal(existsSync(join(f.dir,'watch.lock')),true);
+  const observation=readWatchObservation(f.dir);
+  assert.equal(observation.processVerified,false);assert.equal(observation.observation.status,'stopping');
+  assert.deepEqual(logs.at(-1),{status:'worker_unavailable',reason:'worker_lock_unverified'});
 });
 
 test('a fixed total read deadline cancels Node and WHATWG media streams stalled after response headers',async t=>{

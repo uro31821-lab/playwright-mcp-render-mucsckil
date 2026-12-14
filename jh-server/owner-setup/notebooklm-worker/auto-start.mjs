@@ -8,10 +8,12 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 // No new credentials, remote commands, downloads or generic task runner.
 export const TASK_NAME='JHStation-NotebookLM';
 export const REVIEWED_WORKER=Object.freeze({
-  "worker.mjs": "8907abc7b71e737ad82c17cacd48cf84f6801ba895436302080198b188b7c6b9",
+  "worker.mjs": "3b83f7f5849cf5180d76a83a44dd63a6d4686954c9fd101986798d450b0f48f4",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
   "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
-  "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac"
+  "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac",
+  "drive-handoff.mjs": "dd2a533f00409836795d43834b4bd356c0da50f3909db4457c9e8224c423dce0",
+  "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b"
 });
 const fixedStatuses=new Set(['auto_start_not_registered','auto_start_registered','auto_start_requested',
   'auto_start_running','task_conflict','worker_already_running','process_state_unverified',
