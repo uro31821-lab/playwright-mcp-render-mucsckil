@@ -123,7 +123,7 @@ export async function runTaskCli(input, output, config) {
       replace: args => rpc.call('LIBRARY_REPLACE_IF_VERSION', args),
     });
     let journal = null;
-    if (config.taskJournalRecordFileId && ['record_progress', 'continue', 'choose_number', 'inspect_event'].includes(request.op)) {
+    if (config.taskJournalRecordFileId && ['record_progress', 'continue', 'choose_number', 'choose_confirmed', 'inspect_event'].includes(request.op)) {
       const { createJournaledTaskLibrary } = await import('./library-task-journal.mjs');
       journal = await createJournaledTaskLibrary({ library: rawLibrary, taskFileId: config.fileId,
         recordFileId: config.taskJournalRecordFileId, trustedScope: config.trustedScope });
@@ -142,6 +142,8 @@ export async function runTaskCli(input, output, config) {
       verifiedEvidenceRefs: config.verifiedEvidenceRefs,
       priorAttempts, priorEvents: config.priorEvents, writesEnabled: journal !== null,
       taskBinding: journal?.taskBinding, displayedMenu: config.displayedMenu,
+      confirmedSelection: config.confirmedSelection,
+      resolveChoice: args => rpc.call('A2UI_CHOICE_RESOLVE',args),
       onPreparedEvent: prepared => {
         // An already recorded event is validated by the original reducer as a
         // duplicate. It must not allocate a new journal entry or native write.
@@ -149,6 +151,13 @@ export async function runTaskCli(input, output, config) {
         rpc.notify('prepared_event', prepared);
       },
     });
+    if(request.op==='resume_evidence'){
+      if(Object.keys(request).length!==1)fail('RESUME_INPUT_INVALID');
+      const {reviewResume}=await import('./resume-evidence.mjs');
+      const result=await reviewResume(host,args=>rpc.call('EVIDENCE_READ_CURRENT',args),config.previousEvidence);
+      rpc.sendResult({ok:true,...result});
+      return result;
+    }
     const result = await host.run(request);
     rpc.sendResult({ ok: true, ...result });
     return result;
