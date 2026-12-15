@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {credential, checkProfile, digest, localSettings, MAX_PDF, pdfText, reserve, validJob} from './local.mjs';
 import {checkPdfReader, readPdf} from './pdf-reader.mjs';
-import {executeOnNotebook, notebookId, verifyOwnerPages} from './session.mjs';
+import {activeAccount, executeOnNotebook, notebookId, verifyOwnerPages} from './session.mjs';
 import {bindPrivateDriveTransport,createPrivateDriveReader,REUSE_TRANSPORT,validSource} from './drive-handoff.mjs';
 import {diagnoseDriveOAuthHealth,enrollDriveOAuth,hasDriveOAuth,loadEnrolledDriveClient} from './drive-oauth.mjs';
 import {acquireWatchLock} from './watch-lock.mjs';
@@ -19,6 +19,7 @@ import {
   readExistingNotebookAnswers,
   readSourceLedger,
   recordSourceReceipt,
+  verifyNotebookTargetAndSharing,
 } from './notebook-reuse.mjs';
 
 const require=createRequire(import.meta.url);
@@ -33,7 +34,7 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
   'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable',
   'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled',
-  'existing_source_not_found','existing_answer_not_found','duplicate_question_detected',
+  'existing_source_not_found','existing_answer_not_found','latest_answer_unverified','duplicate_question_detected',
   'question_submission_failed','question_submission_unverified','answer_generation_timeout',
   'notebooklm_ui_changed','invalid_existing_source_job']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
@@ -175,6 +176,7 @@ export async function runOne({settings, post, ready, run, runReuse, extract=pdfT
           recordSourceReceipt(settings.dir,{
             ownerEmail:settings.ownerEmail,
             notebookUrl:outcome.notebookUrl??settings.notebookUrl,
+            sourceId:outcome.sourceId??null,
             driveFileId:job.driveSource?.fileId??null,
             fileName:job.fileName,
             byteLength:job.byteLength,
@@ -215,7 +217,7 @@ async function openPages(settings,background=false) {
   } catch(error) {await context.close();throw error;}
 }
 
-async function executeReuseJob(notebook, gemini, settings, job, originalText, driveClient = null) {
+export async function executeReuseJob(notebook, gemini, settings, job, originalText, driveClient = null) {
   if (job.reuseOperation === 'find_notebook') {
     return discoverOwnerNotebooks(notebook, {
       ownerEmail: settings.ownerEmail,
@@ -235,12 +237,30 @@ async function executeReuseJob(notebook, gemini, settings, job, originalText, dr
   if (!account.ownerMatched) return {outcome: 'unverified', reason: account.status};
 
   if (job.reuseOperation === 'find_source') {
-    const observedId = notebookId(notebook.url());
+    // Verify active owner, exact target URL ID, visible title, and restricted single-owner sharing
+    // BEFORE reading or returning any source list. Never return existingSources on failure.
+    let verifiedTarget;
+    try {
+      verifiedTarget = await verifyNotebookTargetAndSharing(notebook, {
+        ownerEmail: settings.ownerEmail,
+        expectedNotebookUrl: targetUrl,
+        expectedNotebookTitle: targetTitle,
+        requirePrivateShare: true,
+      });
+    } catch (error) {
+      return {outcome: 'unverified', reason: safeReason(error)};
+    }
     const sources = await inspectNotebookSources(notebook);
-    const receipts = readSourceLedger(settings.dir);
+    try {
+      await activeAccount(notebook, settings.ownerEmail);
+      if (notebookId(notebook.url()) !== verifiedTarget.notebookId) throw Error('other_provider_page');
+    } catch (error) {
+      return {outcome: 'unverified', reason: safeReason(error)};
+    }
+    const receipts = settings?.dir ? readSourceLedger(settings.dir) : [];
     const classification = classifyExistingSource({
       ownerEmail: settings.ownerEmail,
-      notebookId: observedId,
+      notebookId: verifiedTarget.notebookId,
       existingSources: sources,
       candidate: job.driveSource ?? {fileName: job.sourceTitle ?? job.fileName, sourceId: job.sourceId ?? null},
       receipts,
@@ -250,9 +270,9 @@ async function executeReuseJob(notebook, gemini, settings, job, originalText, dr
       outcome: 'completed',
       ownerMatched: true,
       restricted: true,
-      notebookId: observedId,
-      notebookUrl: notebook.url(),
-      notebookTitle: targetTitle ?? settings.notebookTitle,
+      notebookId: verifiedTarget.notebookId,
+      notebookUrl: verifiedTarget.notebookUrl,
+      notebookTitle: verifiedTarget.notebookTitle,
       existingSources: sources,
       classification,
     };
@@ -265,6 +285,7 @@ async function executeReuseJob(notebook, gemini, settings, job, originalText, dr
       targetSourceTitle: job.sourceTitle ?? job.driveSource?.fileName ?? null,
       originalText,
       questionQuery: job.questionQuery ?? null,
+      selectedTurnIndex: Number.isSafeInteger(job.selectedTurnIndex) ? job.selectedTurnIndex : null,
       requirePrivateShare: true,
     });
   }
@@ -280,7 +301,11 @@ async function executeReuseJob(notebook, gemini, settings, job, originalText, dr
     return askExistingNotebookSource(notebook, gemini, effectiveSettings, {
       fileName: job.sourceTitle ?? job.fileName,
       question: job.question,
-      sha256: job.driveSource?.sha256 ?? null,
+      confirmReuse: job.confirmReuse === true,
+      driveSource: job.driveSource ?? null,
+      sourceId: job.sourceId ?? null,
+      sha256: job.driveSource?.sha256 ?? job.sha256 ?? null,
+      byteLength: job.driveSource?.byteLength ?? job.byteLength ?? null,
     }, originalText);
   }
   throw Error('invalid_existing_source_job');

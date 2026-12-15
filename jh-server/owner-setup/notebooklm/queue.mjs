@@ -16,9 +16,10 @@ const REUSE_CLASSIFICATIONS=new Set([
 const publicState=state=>(state==='drive_queued'||state==='reuse_queued')?'queued':state;
 const driveFailures=new Set([
   'drive_owner_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_read_unavailable','drive_claim_unverified',
-  'existing_source_not_found','existing_answer_not_found','duplicate_question_detected',
-  'question_submission_failed','question_submission_unverified','answer_generation_timeout',
-  'notebooklm_ui_changed','owner_account_unverified','google_sign_in_required','google_account_selection_required'
+  'existing_source_not_found','existing_source_identity_unverified','existing_answer_not_found','latest_answer_unverified',
+  'duplicate_question_detected','question_submission_failed','question_submission_unverified','answer_generation_timeout',
+  'notebooklm_ui_changed','owner_account_unverified','google_sign_in_required','google_account_selection_required',
+  'sharing_unverified','private_owner_unverified','notebook_title_unverified','other_provider_page'
 ]);
 export function driveSource(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||
@@ -101,11 +102,37 @@ function validReuseResult(input,job){
   }
   if(op==='read_existing_answer'){
     if(input.restricted!==true||input.answerOrigin!=='existing_readback'||input.askedNewQuestion!==false||
-       input.readOnly!==true||!block(input.question,2000)||!block(input.answer,24000)||
-       !line(input.notebookTitle,240)||!notebookUrl(input.notebookUrl))return null;
+       input.readOnly!==true||!line(input.notebookTitle,240)||!notebookUrl(input.notebookUrl))return null;
+    if(input.readbackStatus==='candidates_found'){
+      if(input.requiresUserChoice!==true||!Array.isArray(input.candidates)||input.candidates.length<2||input.candidates.length>10)return null;
+      const candidates=[];
+      for(let i=0;i<input.candidates.length;i++){
+        const c=input.candidates[i];
+        if(!c||c.number!==i+1||!Number.isSafeInteger(c.turnIndex)||c.turnIndex<0||!block(c.question,2000)||
+           typeof c.answerPreview!=='string'||c.answerPreview.length>240)return null;
+        candidates.push({number:c.number,turnIndex:c.turnIndex,question:c.question,answerPreview:c.answerPreview,
+          sourceTitles:Array.isArray(c.sourceTitles)?c.sourceTitles.filter(t=>line(t,255)):[],
+          citationCount:Number.isSafeInteger(c.citationCount)&&c.citationCount>=0?c.citationCount:0,
+          verified:Boolean(c.verified)});
+      }
+      return {reuseOperation:op,answerOrigin:'existing_readback',readbackStatus:'candidates_found',
+        requiresUserChoice:true,readOnly:true,askedNewQuestion:false,
+        originalVerified:false,originalVerificationStatus:'candidates_selection_required',
+        notebookUrl:notebookUrl(input.notebookUrl),notebookTitle:input.notebookTitle,
+        ...(line(input.sourceTitle,255)?{sourceTitle:input.sourceTitle}:{}),
+        candidates,matchedTurnCount:candidates.length};
+    }
+    if(!block(input.question,2000)||!block(input.answer,24000))return null;
     const citations=validCitationsList(input.citations,job.sourceTitle??null);
     if(!citations)return null;
-    return {reuseOperation:op,answerOrigin:'existing_readback',readOnly:true,askedNewQuestion:false,
+    const allVerifiedAgainstOriginal=citations.every(c=>c.verifiedAgainstOriginal===true);
+    const originalVerified=input.originalVerified===true;
+    // Never mark an uncorroborated citation readback as original-verified.
+    if(originalVerified&&!allVerifiedAgainstOriginal)return null;
+    return {reuseOperation:op,answerOrigin:'existing_readback',readbackStatus:'verified_answer',
+      readOnly:true,askedNewQuestion:false,
+      originalVerified,
+      originalVerificationStatus:originalVerified?'verified_against_original':'citation_observed_only',
       notebookUrl:notebookUrl(input.notebookUrl),notebookTitle:input.notebookTitle,
       ...(line(input.sourceTitle,255)?{sourceTitle:input.sourceTitle}:{}),
       question:input.question,answer:input.answer,citations,
@@ -117,7 +144,11 @@ function validReuseResult(input,job){
        !line(input.notebookTitle,240)||!notebookUrl(input.notebookUrl))return null;
     const citations=validCitationsList(input.citations,job.sourceTitle);
     if(!citations)return null;
+    const allVerifiedAgainstOriginal=citations.every(c=>c.verifiedAgainstOriginal===true);
+    const originalVerified=input.originalVerified===true&&allVerifiedAgainstOriginal;
     return {reuseOperation:op,answerOrigin:'newly_generated',reusedExistingSource:true,uploadedNewSource:false,
+      originalVerified,
+      originalVerificationStatus:originalVerified?'verified_against_original':'citation_observed_only',
       notebookUrl:notebookUrl(input.notebookUrl),notebookTitle:input.notebookTitle,sourceTitle:job.sourceTitle,
       question:input.question,answer:input.answer,citations};
   }
@@ -263,6 +294,10 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     if(request.questionQuery!==undefined&&!questionQuery)return {status:'invalid_reuse_request'};
     const question=request.question!==undefined?(block(request.question,2000)?request.question:null):null;
     if(request.question!==undefined&&!question)return {status:'invalid_reuse_request'};
+    const selectedTurnIndex=request.selectedTurnIndex!==undefined?request.selectedTurnIndex:null;
+    if(selectedTurnIndex!==null&&(!Number.isSafeInteger(selectedTurnIndex)||selectedTurnIndex<0||selectedTurnIndex>50))
+      return {status:'invalid_reuse_request'};
+    if(source&&sourceTitle&&source.fileName!==sourceTitle)return {status:'invalid_reuse_request'};
 
     if((op==='find_source'||op==='read_existing_answer')&&!notebook)return {status:'invalid_reuse_request'};
     if(op==='ask_existing_source'&&(!notebook||!sourceTitle||!question||request.confirmReuse!==true))
@@ -272,7 +307,7 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     // ask_existing_source deduplicates identically within the same session to prevent duplicate questions.
     const dedupeKey=op==='ask_existing_source'
       ? ['reuse-ask-v2',session,notebookKey(notebook),sourceTitle,question]
-      : ['reuse-read-v2',session,op,notebook?notebookKey(notebook):null,sourceTitle,query,questionQuery,randomBytes(12).toString('hex')];
+      : ['reuse-read-v2',session,op,notebook?notebookKey(notebook):null,sourceTitle,query,questionQuery,selectedTurnIndex,randomBytes(12).toString('hex')];
     const dedupe=mac(dedupeKey);
 
     return transaction(()=>{
@@ -293,7 +328,9 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
         ...(sourceTitle?{sourceTitle,fileName:sourceTitle}:{}),
         ...(query?{query}:{}),
         ...(questionQuery?{questionQuery}:{}),
+        ...(selectedTurnIndex!==null?{selectedTurnIndex}:{}),
         ...(question?{question}:{}),
+        ...(request.confirmReuse===true?{confirmReuse:true}:{}),
       };
       const header=Buffer.from(JSON.stringify(body)+'\n');
       try{

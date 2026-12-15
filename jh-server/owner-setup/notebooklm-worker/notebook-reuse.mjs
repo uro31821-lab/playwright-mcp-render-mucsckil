@@ -289,13 +289,16 @@ export function matchNotebooks(notebooks, {query = null, title = null, url = nul
 }
 
 // Read-only source inventory inside an already opened and verified notebook page.
+// Deduplicates only nested elements belonging to the same source row (or identical stable data-source-id).
+// Never collapses distinct sibling rows with the same title and never treats transient DOM id as sourceId.
 export async function inspectNotebookSources(notebook) {
   await notebook.locator('[data-testid="source-item"], .single-source-container, input[type="checkbox"]').first()
     .waitFor({state: 'visible', timeout: 10000}).catch(() => {});
   return notebook.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll('[data-testid="source-item"], .single-source-container'));
+    const rawRows = Array.from(document.querySelectorAll('[data-testid="source-item"], .single-source-container'));
+    const rows = rawRows.filter(row => !rawRows.some(other => other !== row && typeof other.contains === 'function' && other.contains(row)));
     const sources = [];
-    const seen = new Set();
+    const seenStableIds = new Set();
     for (const row of rows) {
       const btn = row.querySelector('button[aria-label]');
       const checkbox = row.querySelector('input[type="checkbox"], [role="checkbox"]');
@@ -303,18 +306,51 @@ export async function inspectNotebookSources(notebook) {
       const titleFromBtn = btn?.getAttribute('aria-label')?.trim() || '';
       const titleFromCb = cbLabel.replace(/\s+선택$/u, '').replace(/^Select\s+/iu, '').trim();
       const title = titleFromBtn || titleFromCb;
-      if (!title || seen.has(title)) continue;
-      seen.add(title);
+      if (!title) continue; // Keep distinct rows even when their titles coincide.
+      const rawStableId = row.getAttribute('data-source-id');
+      const sourceId = typeof rawStableId === 'string' && rawStableId.trim() ? rawStableId.trim() : null;
+      if (sourceId && seenStableIds.has(sourceId)) continue;
+      if (sourceId) seenStableIds.add(sourceId);
       const text = (row.innerText || '').replace(/\s+/gu, ' ').trim();
       const sourceKind = /\bdrive_pdf\b/i.test(text) ? 'drive_pdf'
         : /\bpicture_as_pdf\b|\bdescription\b/i.test(text) ? 'uploaded_pdf'
         : 'unknown';
-      const sourceId = row.getAttribute('data-source-id') || row.getAttribute('id') || null;
       const checked = checkbox ? (checkbox.checked === true || checkbox.getAttribute('aria-checked') === 'true') : false;
       sources.push({title, sourceId, sourceKind, checked});
     }
     return sources;
   });
+}
+
+// Verify active owner, exact notebook URL ID, visible editable title, and restricted single-owner sharing.
+export async function verifyNotebookTargetAndSharing(notebook, {
+  ownerEmail,
+  expectedNotebookUrl = null,
+  expectedNotebookTitle = null,
+  requirePrivateShare = true,
+} = {}) {
+  await activeAccount(notebook, ownerEmail);
+  const currentUrl = notebook.url();
+  const observedId = notebookId(currentUrl);
+  if (!observedId) fail('other_provider_page');
+  if (expectedNotebookUrl && notebookId(expectedNotebookUrl) !== observedId) fail('other_provider_page');
+
+  const visibleTitle = await notebook.evaluate(() => {
+    const inp = Array.from(document.querySelectorAll('input')).find(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && el.type !== 'checkbox' && el.type !== 'radio' && el.value?.trim();
+    });
+    return inp?.value?.trim() || null;
+  });
+  if (!visibleTitle) fail('notebook_title_unverified');
+  if (expectedNotebookTitle && visibleTitle !== expectedNotebookTitle) fail('notebook_title_unverified');
+
+  if (requirePrivateShare) {
+    await verifyPrivateNotebookSharing(notebook, ownerEmail);
+  }
+  await activeAccount(notebook, ownerEmail);
+  if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
+  return {notebookId: observedId, notebookUrl: notebook.url(), notebookTitle: visibleTitle};
 }
 
 // Feature C: Strict existing-PDF identity classification.
@@ -385,8 +421,8 @@ export function classifyExistingSource({
   const exactReceipt = scopedReceipts.find(r =>
     candidateSha && r.sha256 === candidateSha &&
     (candidateSize === null || r.byteLength === candidateSize) &&
-    (!candidateDriveId || !r.driveFileId || r.driveFileId === candidateDriveId) &&
-    (!targetSource.sourceId || !r.sourceId || r.sourceId === targetSource.sourceId)
+    (!candidateDriveId || r.driveFileId === candidateDriveId) &&
+    targetSource.sourceId && r.sourceId === targetSource.sourceId
   );
 
   if (exactReceipt) {
@@ -476,7 +512,9 @@ export function classifyExistingSource({
 }
 
 // Feature D (Top Priority): Read-only retrieval of existing NotebookLM Q&A and clicked citations.
-// Never sends a new question, never uploads a file, never fabricates an answer.
+// Never sends a new question, never uploads a file, never fabricates an answer, never substitutes
+// an older verified answer when the latest matching turn fails verification, and returns numbered
+// candidates instead of arbitrarily picking one when a partial question query matches multiple turns.
 export async function readExistingNotebookAnswers(notebook, {
   ownerEmail,
   expectedNotebookUrl,
@@ -484,32 +522,20 @@ export async function readExistingNotebookAnswers(notebook, {
   targetSourceTitle = null,
   originalText = null,
   questionQuery = null,
+  selectedTurnIndex = null,
   requirePrivateShare = true,
   maxCitationsPerTurn = 15,
 } = {}) {
-  await activeAccount(notebook, ownerEmail);
-  const currentUrl = notebook.url();
-  const observedId = notebookId(currentUrl);
-  if (!observedId) fail('other_provider_page');
-  if (expectedNotebookUrl && notebookId(expectedNotebookUrl) !== observedId) fail('other_provider_page');
-
-  // Read visible editable notebook title
-  const visibleTitle = await notebook.evaluate(() => {
-    const inp = Array.from(document.querySelectorAll('input')).find(el => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && el.type !== 'checkbox' && el.type !== 'radio' && el.value?.trim();
-    });
-    return inp?.value?.trim() || null;
+  const verifiedTarget = await verifyNotebookTargetAndSharing(notebook, {
+    ownerEmail,
+    expectedNotebookUrl,
+    expectedNotebookTitle,
+    requirePrivateShare,
   });
-  if (!visibleTitle) fail('notebook_title_unverified');
-  if (expectedNotebookTitle && visibleTitle !== expectedNotebookTitle) fail('notebook_title_unverified');
-
-  if (requirePrivateShare) {
-    await verifyPrivateNotebookSharing(notebook, ownerEmail);
-  }
+  const {notebookId: observedId, notebookUrl: currentUrl, notebookTitle: visibleTitle} = verifiedTarget;
 
   const sources = await inspectNotebookSources(notebook);
-  if (targetSourceTitle && !sources.some(s => s.title === targetSourceTitle)) {
+  if (targetSourceTitle && sources.filter(s => s.title === targetSourceTitle).length !== 1) {
     return {
       outcome: 'unverified',
       reason: 'existing_source_not_found',
@@ -568,67 +594,22 @@ export async function readExistingNotebookAnswers(notebook, {
   }
 
   const normQuery = normalized(questionQuery).toLowerCase();
-  const candidatePairs = normQuery
-    ? pairs.filter(p => p.question.toLowerCase().includes(normQuery))
-    : pairs;
-
-  const verifiedTurns = [];
-  for (const pair of candidatePairs) {
-    const labeledButtons = pair.respLocator.getByRole('button', {name: /^\d+\s*:/});
-    const markerButtons = pair.respLocator.locator('button.citation-marker');
-    const useLabeled = (await labeledButtons.count()) > 0;
-    const controls = useLabeled ? labeledButtons : markerButtons;
-    const total = Math.min(await controls.count(), maxCitationsPerTurn);
-    const citations = [];
-    const seenKeys = new Set();
-
-    for (let c = 0; c < total; c++) {
-      const btn = controls.nth(c);
-      const numText = normalized(await btn.innerText());
-      const citeNumber = /^\d+$/.test(numText) ? Number(numText) : c + 1;
-      await btn.click();
-      const panel = notebook.locator('nb-popover-content.citation-tooltip:visible');
-      try {
-        await panel.waitFor({state: 'visible', timeout: 6000});
-        const title = normalized(await panel.locator('.citation-tooltip-title').innerText());
-        const body = await panel.locator('.citation-tooltip-text').innerText();
-        const page = extractCitationPage(body);
-        const quote = originalText && (!targetSourceTitle || title === targetSourceTitle)
-          ? (originalQuote(body, originalText, pair.answer) ?? normalized(body).slice(0, 2048))
-          : normalized(body).slice(0, 2048);
-        const verifiedAgainstOriginal = !!(originalText && (!targetSourceTitle || title === targetSourceTitle) && originalQuote(body, originalText, pair.answer));
-        const key = `${citeNumber}|${title}|${quote}`;
-        if (!seenKeys.has(key) && title && quote) {
-          seenKeys.add(key);
-          citations.push({number: citeNumber, title, quote, page, verifiedAgainstOriginal});
-        }
-      } finally {
-        await notebook.keyboard.press('Escape').catch(() => {});
-        await panel.waitFor({state: 'hidden', timeout: 3000}).catch(() => {});
-        // Clicking a citation can also open the left-pane source viewer, temporarily hiding
-        // the source checklist. Collapse it cleanly so the notebook UI stays untouched.
-        const collapseBtn = notebook.locator('button:has-text("collapse_content"), button[aria-label*="출처 닫기"], button[aria-label*="Close source"]').first();
-        if (await collapseBtn.isVisible().catch(() => false)) {
-          await collapseBtn.click({timeout: 3000}).catch(() => {});
-        }
-      }
-    }
-
-    const matchesSource = !targetSourceTitle || (citations.length > 0 && citations.every(c => c.title === targetSourceTitle));
-    const hasTargetSourceCitation = !targetSourceTitle || citations.some(c => c.title === targetSourceTitle);
-    if (citations.length > 0 && hasTargetSourceCitation) {
-      verifiedTurns.push({
-        turnIndex: pair.pairIndex,
-        question: pair.question,
-        answer: pair.answer,
-        citations: targetSourceTitle ? citations.filter(c => c.title === targetSourceTitle) : citations,
-        singleSourceCitationsOnly: matchesSource,
-        sourceTitles: [...new Set(citations.map(c => c.title))],
-      });
+  let candidatePairs = pairs;
+  let isPartialMultiMatch = false;
+  if (Number.isSafeInteger(selectedTurnIndex)) {
+    candidatePairs = pairs.filter(p => p.pairIndex === selectedTurnIndex);
+  } else if (normQuery) {
+    const exactMatches = pairs.filter(p => p.question.toLowerCase() === normQuery);
+    const partialMatches = pairs.filter(p => p.question.toLowerCase().includes(normQuery));
+    if (exactMatches.length === 1) {
+      candidatePairs = exactMatches;
+    } else {
+      candidatePairs = partialMatches;
+      if (partialMatches.length > 1) isPartialMultiMatch = true;
     }
   }
 
-  if (!verifiedTurns.length) {
+  if (!candidatePairs.length) {
     return {
       outcome: 'unverified',
       reason: 'existing_answer_not_found',
@@ -641,38 +622,218 @@ export async function readExistingNotebookAnswers(notebook, {
     };
   }
 
-  // Select the most recent matching verified turn (while returning all matched turns for inspection).
-  const latest = verifiedTurns.at(-1);
+  // Inspect all citation buttons in a turn, supporting mixed labeled + citation-marker buttons without duplicates.
+  async function inspectTurnCitations(pair) {
+    const labeledButtons = pair.respLocator.getByRole('button', {name: /^\d+\s*:/});
+    const markerButtons = pair.respLocator.locator('button.citation-marker');
+    let controlGroups;
+    if (typeof labeledButtons.or === 'function') {
+      const combined = labeledButtons.or(markerButtons);
+      const total = await combined.count();
+      if (total > maxCitationsPerTurn) return {total, overLimit: true, citations: [], incomplete: true, observedTitles: []};
+      controlGroups = [{locator: combined, count: total}];
+    } else {
+      const lCount = await labeledButtons.count();
+      const hasDistinctMarkers = markerButtons !== pair.respLocator && markerButtons !== labeledButtons &&
+        typeof markerButtons?.count === 'function' && markerButtons.getByRole !== pair.respLocator.getByRole;
+      const mCount = hasDistinctMarkers ? await markerButtons.count() : 0;
+      const total = lCount + mCount;
+      if (total > maxCitationsPerTurn) return {total, overLimit: true, citations: [], incomplete: true, observedTitles: []};
+      controlGroups = [
+        ...(lCount > 0 ? [{locator: labeledButtons, count: lCount}] : []),
+        ...(mCount > 0 ? [{locator: markerButtons, count: mCount}] : []),
+      ];
+    }
+
+    const citations = [];
+    const observedTitles = new Set();
+    const seenKeys = new Set();
+    let incomplete = false;
+    let totalVisited = 0;
+
+    for (const group of controlGroups) {
+      for (let c = 0; c < group.count; c++) {
+        totalVisited++;
+        const btn = group.locator.nth(c);
+        const numText = normalized(await btn.innerText());
+        const citeNumber = /^\d+$/.test(numText) ? Number(numText) : totalVisited;
+        await btn.click();
+        const panel = notebook.locator('nb-popover-content.citation-tooltip:visible');
+        try {
+          await panel.waitFor({state: 'visible', timeout: 6000});
+          const title = normalized(await panel.locator('.citation-tooltip-title').innerText());
+          if (title) observedTitles.add(title);
+          const body = await panel.locator('.citation-tooltip-text').innerText();
+          const page = extractCitationPage(body);
+          const matchedOriginal = !!(originalText && (!targetSourceTitle || title === targetSourceTitle) && originalQuote(body, originalText, pair.answer));
+          const quote = matchedOriginal
+            ? originalQuote(body, originalText, pair.answer)
+            : normalized(body).slice(0, 2048);
+          if (!title || !quote || (originalText && !matchedOriginal)) incomplete = true;
+          const key = `${citeNumber}|${title}|${quote}`;
+          if (!seenKeys.has(key) && title && quote) {
+            seenKeys.add(key);
+            citations.push({number: citeNumber, title, quote, page, verifiedAgainstOriginal: matchedOriginal});
+          }
+        } catch {
+          incomplete = true;
+        } finally {
+          await notebook.keyboard.press('Escape').catch(() => {});
+          await panel.waitFor({state: 'hidden', timeout: 3000}).catch(() => {});
+          const collapseBtn = notebook.locator('button:has-text("collapse_content"), button[aria-label*="출처 닫기"], button[aria-label*="Close source"]').first();
+          if (await collapseBtn.isVisible().catch(() => false)) {
+            await collapseBtn.click({timeout: 3000}).catch(() => {});
+          }
+        }
+      }
+    }
+    return {total: totalVisited, overLimit: false, citations, incomplete, observedTitles: [...observedTitles]};
+  }
+
+  const evaluated = [];
+  for (const pair of candidatePairs) {
+    const inspected = await inspectTurnCitations(pair);
+    const matchesSource = !targetSourceTitle || (inspected.citations.length > 0 && inspected.citations.every(c => c.title === targetSourceTitle));
+    const mentionsTargetSource = !targetSourceTitle || inspected.observedTitles.includes(targetSourceTitle) || inspected.overLimit;
+    const verified = inspected.citations.length > 0 && matchesSource && !inspected.incomplete && !inspected.overLimit;
+    evaluated.push({
+      turnIndex: pair.pairIndex,
+      question: pair.question,
+      answer: pair.answer,
+      citations: targetSourceTitle ? inspected.citations.filter(c => c.title === targetSourceTitle) : inspected.citations,
+      singleSourceCitationsOnly: matchesSource,
+      sourceTitles: inspected.observedTitles,
+      mentionsTargetSource,
+      verified,
+      overLimit: inspected.overLimit,
+    });
+  }
+
+  const relevant = evaluated.filter(e => e.mentionsTargetSource);
+  if (!relevant.length) {
+    return {
+      outcome: 'unverified',
+      reason: 'existing_answer_not_found',
+      readOnly: true,
+      askedNewQuestion: false,
+      answerOrigin: 'existing_readback',
+      notebookId: observedId,
+      notebookTitle: visibleTitle,
+      sources,
+    };
+  }
+
+  // If a partial question query matched multiple turns, never arbitrarily pick the newest one;
+  // return distinguishable numbered candidates for explicit user selection.
+  if (isPartialMultiMatch && relevant.length > 1) {
+    const candidates = relevant.slice(0, 10).map((item, idx) => ({
+      number: idx + 1,
+      turnIndex: item.turnIndex,
+      question: item.question,
+      answerPreview: item.answer.slice(0, 160),
+      sourceTitles: item.sourceTitles,
+      citationCount: item.citations.length,
+      verified: item.verified,
+    }));
+    return {
+      outcome: 'completed',
+      readOnly: true,
+      askedNewQuestion: false,
+      answerOrigin: 'existing_readback',
+      readbackStatus: 'candidates_found',
+      requiresUserChoice: true,
+      ownerMatched: true,
+      restricted: requirePrivateShare,
+      originalVerified: false,
+      originalVerificationStatus: 'candidates_selection_required',
+      notebookId: observedId,
+      notebookUrl: currentUrl,
+      notebookTitle: visibleTitle,
+      sourceTitle: targetSourceTitle ?? null,
+      candidates,
+      matchedTurnCount: relevant.length,
+    };
+  }
+
+  // Never substitute an older verified turn when the latest relevant turn fails verification.
+  const latestRelevant = relevant.at(-1);
+  if (!latestRelevant.verified) {
+    return {
+      outcome: 'unverified',
+      reason: relevant.some(r => r.verified) ? 'latest_answer_unverified' : 'existing_answer_not_found',
+      readOnly: true,
+      askedNewQuestion: false,
+      answerOrigin: 'existing_readback',
+      notebookId: observedId,
+      notebookTitle: visibleTitle,
+      sources,
+    };
+  }
+
+  const verifiedTurns = relevant.filter(r => r.verified);
+  const originalVerified = Boolean(originalText) && latestRelevant.citations.every(c => c.verifiedAgainstOriginal === true);
   return {
     outcome: 'completed',
     readOnly: true,
     askedNewQuestion: false,
     answerOrigin: 'existing_readback',
+    readbackStatus: 'verified_answer',
     ownerMatched: true,
     restricted: requirePrivateShare,
+    originalVerified,
+    originalVerificationStatus: originalVerified ? 'verified_against_original' : 'citation_observed_only',
     notebookId: observedId,
     notebookUrl: currentUrl,
     notebookTitle: visibleTitle,
-    sourceTitle: targetSourceTitle ?? latest.sourceTitles[0] ?? null,
-    question: latest.question,
-    answer: latest.answer,
-    citations: latest.citations,
+    sourceTitle: targetSourceTitle ?? latestRelevant.sourceTitles[0] ?? null,
+    question: latestRelevant.question,
+    answer: latestRelevant.answer,
+    citations: latestRelevant.citations,
     matchedTurnCount: verifiedTurns.length,
-    turns: verifiedTurns,
+    turns: verifiedTurns.map(({turnIndex, question, answer, citations, singleSourceCitationsOnly, sourceTitles}) => ({
+      turnIndex, question, answer, citations, singleSourceCitationsOnly, sourceTitles,
+    })),
   };
 }
 
 // Feature E: Ask a NEW question on a verified EXISTING NotebookLM source without re-uploading.
-// Prevents duplicate questions, prevents cross-source contamination, distinguishes submission failure
-// from response timeout, and never auto-re-asks on uncertain submission.
+// Enforces pre-question source-to-original verification (receipt + stable sourceId + hash + size + driveId),
+// separates manual receipt-less sources (allowed for read-only lookup, blocked for reuse questioning),
+// prevents duplicate questions & cross-source contamination, distinguishes submission failure from
+// response timeout, and never auto-re-asks on uncertain submission.
 export async function askExistingNotebookSource(notebook, gemini, settings, job, originalText = null) {
-  if (!job?.fileName || !job?.question) fail('invalid_existing_source_job');
+  if (!job?.fileName || !job?.question || job.confirmReuse !== true) fail('invalid_existing_source_job');
+  if (job.driveSource && job.driveSource.fileName !== job.fileName) fail('invalid_existing_source_job');
   await verifyOwnerPages(notebook, gemini, settings);
 
-  // Confirm the existing source is actually registered in this notebook.
+  // Confirm the existing source is unique in this notebook AND strictly verified against its original receipt.
+  const observedId = notebookId(notebook.url());
   const sources = await inspectNotebookSources(notebook);
   const matching = sources.filter(s => s.title === job.fileName);
-  if (matching.length !== 1) fail('existing_source_not_found');
+  if (matching.length === 0) fail('existing_source_not_found');
+  if (matching.length !== 1) fail('existing_source_identity_unverified');
+
+  const receipts = Array.isArray(job.receipts)
+    ? job.receipts
+    : (settings?.dir ? readSourceLedger(settings.dir) : []);
+  const candidate = {
+    fileName: job.fileName,
+    ...(job.driveSource ?? {}),
+    ...(job.sha256 ? {sha256: job.sha256} : {}),
+    ...(job.byteLength ? {byteLength: job.byteLength} : {}),
+    ...(job.sourceId ? {sourceId: job.sourceId} : {}),
+  };
+  const classification = classifyExistingSource({
+    ownerEmail: settings.ownerEmail,
+    notebookId: observedId,
+    existingSources: sources,
+    candidate,
+    receipts,
+    driveVerified: Boolean(job.driveSource && originalText),
+  });
+  if (classification.code !== SOURCE_REUSE_STATES.EXACT_ORIGINAL_VERIFIED.code || !classification.reuseAllowed) {
+    fail('existing_source_identity_unverified');
+  }
 
   // Prevent duplicate question submission on the same notebook chat.
   const userTurns = notebook.locator('chat-message .from-user-message-inner-content');
@@ -746,9 +907,11 @@ export async function askExistingNotebookSource(notebook, gemini, settings, job,
     notebookTitle: settings.notebookTitle,
     question: job.question,
     sourceTitle: job.fileName,
-    ...(job.sha256 ? {sourceSha256: job.sha256} : {}),
+    sourceId: matching[0].sourceId,
+    ...(candidate.sha256 ? {sourceSha256: candidate.sha256} : {}),
     ownerMatched: true,
     restricted: true,
+    originalVerified: Boolean(originalText) && citations.every(c => c.verifiedAgainstOriginal === true),
     answer,
     citations,
   };

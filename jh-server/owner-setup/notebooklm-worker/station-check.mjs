@@ -6,16 +6,16 @@ import {isAbsolute,join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const pins={
-  "worker.mjs": "a010f71b4ae066a4192b3e0463456c11d86074ae8b1c842b23c3443435929ff2",
+  "worker.mjs": "2a61af6180d2d9720e5dd0cabac6cde0af56cd9132eb57b53e7200b3869da289",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
-  "session.mjs": "5948bc8733d4c9ed61f296ab4c98b06118afdfa0a93db38c8080d9a6afde4e18",
+  "session.mjs": "2098fa8e62299287a725d8b51302006392f39a2a5bfa912abb8ce6dfc2a941a0",
   "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac",
   "drive-handoff.mjs": "3034aeeef2b542d8c14fd9f9ea1e4672f2ca1c8eb87981bbd3f9f13850175914",
   "drive-oauth.mjs": "166dfeb6b7ead17d563a7260b96f5da3393da290ac1853e17b820376ee597adc",
   "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b",
   "account-resolver.mjs": "632c56f31fa65c3c040133e9731259d70f34001ac85805675118e25590cc1585",
-  "notebook-reuse.mjs": "0004af8caea1f099ea3ef8cf9f505606f0776ad67a79fdf983fdc4d28f0dd59c",
-  "auto-start.mjs": "ac2ba6d1910738b81cc0b579dd67ad68d9bb0ac2e639e7ffee8577573a769f0b"
+  "notebook-reuse.mjs": "66c799404f3e3c61ecf9362c3a8012c1b88139c1a8bef0fa37b7c66427772939",
+  "auto-start.mjs": "16a60e7d23c4b81d3f9408404f6dad238489165d85948be8058bf91ceb66a340"
 };
 function plain(path,dir=false){
   const st=lstatSync(path,{throwIfNoEntry:false});

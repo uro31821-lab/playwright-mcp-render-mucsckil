@@ -300,23 +300,35 @@ export async function verifyPrivateNotebookSharing(notebook, ownerEmail) {
 
 export async function collectCitations(notebook, answerNode, fileName, original, answer, {includeMeta = false} = {}) {
   const labeledButtons = answerNode.getByRole('button', {name: /^\d+\s*:/});
-  const labeledCount = await labeledButtons.count();
+  const markerButtons = answerNode.locator('button.citation-marker');
   let citationControls;
   let total;
-  if (labeledCount > 0) {
-    const labels = await labeledButtons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
-    const citePattern = new RegExp('^(\\d+)\\s*:\\s*' + escapeRE(fileName) + '$');
-    const names = await answerNode.getByRole('button', {name: citePattern}).count();
-    if (!names || names > 100 || names !== labels.length) fail('source_citation_unverified');
-    citationControls = answerNode.getByRole('button', {name: citePattern});
-    total = names;
-  } else {
-    // Current live Gemini Notebook UI renders numeric <button class="citation-marker">N</button>
-    // whose source title is only revealed in nb-popover-content.citation-tooltip upon click.
-    const markerButtons = answerNode.locator('button.citation-marker');
-    total = await markerButtons.count();
+  if (typeof labeledButtons.or === 'function') {
+    const combined = labeledButtons.or(markerButtons);
+    total = await combined.count();
     if (!total || total > 100) fail('source_citation_unverified');
-    citationControls = markerButtons;
+    // If any labeled buttons exist, every labeled button must match the exact fileName.
+    const labeledCount = await labeledButtons.count();
+    if (labeledCount > 0 && fileName) {
+      const labels = await labeledButtons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
+      const citePattern = new RegExp('^(\\d+)\\s*:\\s*' + escapeRE(fileName) + '$');
+      if (labels.some(l => !citePattern.test(normalized(l)))) fail('source_citation_unverified');
+    }
+    citationControls = combined;
+  } else {
+    const labeledCount = await labeledButtons.count();
+    if (labeledCount > 0) {
+      const labels = await labeledButtons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
+      const citePattern = new RegExp('^(\\d+)\\s*:\\s*' + escapeRE(fileName) + '$');
+      const names = await answerNode.getByRole('button', {name: citePattern}).count();
+      if (!names || names > 100 || names !== labels.length) fail('source_citation_unverified');
+      citationControls = answerNode.getByRole('button', {name: citePattern});
+      total = names;
+    } else {
+      total = await markerButtons.count();
+      if (!total || total > 100) fail('source_citation_unverified');
+      citationControls = markerButtons;
+    }
   }
   const citations = [];
   for (let i = 0; i < total; ++i) {
@@ -382,6 +394,22 @@ export async function executeOnNotebook(notebook, gemini, settings, job, bytes, 
   const citations=await collectCitations(notebook,response,job.fileName,original,answer);
   await verifyOwnerPages(notebook,gemini,settings);
   if (await userTurns.count()!==baseline+1 || notebookId(notebook.url())!==notebookId(settings.notebookUrl)) fail('notebook_changed');
+  // Collect stable data-source-id only if exposed uniquely for this uploaded source; never use transient DOM id.
+  const sourceId = await notebook.evaluate(targetName => {
+    const rows = Array.from(document.querySelectorAll('[data-testid="source-item"], .single-source-container'));
+    const topRows = rows.filter(r => !rows.some(o => o !== r && typeof o.contains === 'function' && o.contains(r)));
+    const ids = [];
+    for (const row of topRows) {
+      const btn = row.querySelector('button[aria-label]');
+      const cb = row.querySelector('input[type="checkbox"], [role="checkbox"]');
+      const title = btn?.getAttribute('aria-label')?.trim() ||
+        (cb?.getAttribute('aria-label') || '').replace(/\s+선택$/u, '').replace(/^Select\s+/iu, '').trim();
+      if (title !== targetName) continue;
+      const stable = row.getAttribute('data-source-id')?.trim() || null;
+      if (stable) ids.push(stable);
+    }
+    return ids.length === 1 ? ids[0] : null;
+  }, job.fileName).catch(() => null);
   return {outcome:'completed',notebookUrl:settings.notebookUrl,notebookTitle:settings.notebookTitle,question:job.question,
-    sourceSha256:job.sha256,sourceTitle:job.fileName,ownerMatched:true,restricted:true,answer,citations};
+    sourceSha256:job.sha256,sourceTitle:job.fileName,...(sourceId?{sourceId}:{}),ownerMatched:true,restricted:true,answer,citations};
 }

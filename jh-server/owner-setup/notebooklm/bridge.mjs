@@ -70,8 +70,21 @@ function formatJobMobileText(jobStatus){
         lines:[`${stage}: ${cls?.labelKo??'기존 자료 상태 확인 완료'} (${jobStatus.notebookTitle})`]};
     }
     if(op==='read_existing_answer'){
-      return {version:1,format:'plain_text_ko',stageLabel:'결과 준비 완료',
-        lines:['결과 준비 완료: 기존 NotebookLM 답변과 원문 인용 확인을 마쳤습니다. (재질문 없음)']};
+      if(jobStatus.readbackStatus==='candidates_found'){
+        return {version:1,format:'plain_text_ko',stageLabel:'사용자 확인 필요',
+          lines:['사용자 확인 필요: 부분 질문과 일치하는 기존 답변이 여러 건 있습니다. 번호로 선택해 주세요.',
+            ...jobStatus.candidates.map(c=>`${c.number}. ${c.question} (turnIndex=${c.turnIndex})`)]};
+      }
+      if(jobStatus.originalVerified===true){
+        return {version:1,format:'plain_text_ko',stageLabel:'결과 준비 완료',
+          lines:['결과 준비 완료: 기존 NotebookLM 답변과 독립 PDF 원문 대조 인용 검증을 마쳤습니다. (재질문 없음)']};
+      }
+      return {version:1,format:'plain_text_ko',stageLabel:'기존 답변 확인 (원문 미대조)',
+        lines:['기존 답변 확인 (원문 미대조): NotebookLM 기존 답변과 클릭 인용을 회수했으나 독립 PDF 원문 대조는 수행하지 않았습니다. (재질문 없음)']};
+    }
+    if(op==='ask_existing_source'&&jobStatus.originalVerified!==true){
+      return {version:1,format:'plain_text_ko',stageLabel:'기존 자료 답변 확인 (원문 미대조)',
+        lines:['기존 자료 답변 확인 (원문 미대조): 기존 자료에 대한 새 답변과 클릭 인용을 회수했으나 독립 PDF 원문 대조는 수행하지 않았습니다.']};
     }
     return {version:1,format:'plain_text_ko',stageLabel:'결과 준비 완료',
       lines:['결과 준비 완료: NotebookLM 실제 답변과 원문 출처 인용 검증을 마쳤습니다.']};
@@ -270,7 +283,7 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
 
     if(args.operation!==undefined&&args.operation!=='submit_drive_pdf'){
       if(!REUSE_OPERATIONS.includes(args.operation))return {status:'invalid_drive_request'};
-      const allowedKeys=new Set(['operation','query','notebook','source','sourceTitle','questionQuery','question','confirmReuse','waitSeconds']);
+      const allowedKeys=new Set(['operation','query','notebook','source','sourceTitle','questionQuery','selectedTurnIndex','question','confirmReuse','waitSeconds']);
       if(Object.keys(args).some(k=>!allowedKeys.has(k)))return {status:'invalid_drive_request'};
       const waitSeconds=args.waitSeconds===undefined?0:args.waitSeconds;
       if(typeof waitSeconds!=='number'||!Number.isFinite(waitSeconds)||waitSeconds<0||waitSeconds>15)
@@ -442,6 +455,7 @@ export function registerNotebookTools({z,register,session,service}){
       query:z.string().min(1).max(240).optional(),
       sourceTitle:z.string().min(1).max(255).optional(),
       questionQuery:z.string().min(1).max(500).optional(),
+      selectedTurnIndex:z.number().int().min(0).max(50).optional(),
       question:z.string().min(1).max(2000).optional(),
       confirmReuse:z.boolean().optional(),
       waitSeconds:z.number().min(0).max(15).optional(),

@@ -99,12 +99,13 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
     readOnly: true,
     askedNewQuestion: false,
     answerOrigin: 'existing_readback',
+    originalVerified: true,
     notebookUrl: NB_URL,
     notebookTitle: NB_TITLE,
     sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
     question: '검증 코드와 합계를 알려줘',
     answer: '검증 코드: JH-NBLM-741926, 총합: 74',
-    citations: [{number: 1, title: 'JH_NotebookLM_Synthetic_Test(2).pdf', quote: 'The verification code is JH-NBLM-741926.', page: '미확인'}],
+    citations: [{number: 1, title: 'JH_NotebookLM_Synthetic_Test(2).pdf', quote: 'The verification code is JH-NBLM-741926.', page: '미확인', verifiedAgainstOriginal: true}],
   }, WORKER);
   assert.equal(done.status, 'completed');
 
@@ -112,28 +113,82 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
   assert.equal(returned.status, 'completed');
   assert.equal(returned.answerOrigin, 'existing_readback');
   assert.equal(returned.askedNewQuestion, false);
+  assert.equal(returned.originalVerified, true);
+  assert.equal(returned.originalVerificationStatus, 'verified_against_original');
   assert.equal(returned.citations[0].page, '미확인');
   assert.equal(returned.mobileText.stageLabel, '결과 준비 완료');
   assert.equal(returned.asyncPushSupported, false);
+
+  // Queue & bridge MUST distinguish uncorroborated citation readback from original verification
+  // and reject forged originalVerified=true when citations were not verified against original.
+  const qUnorig = await bridge.submitDrive({
+    operation: 'read_existing_answer',
+    notebook: {title: NB_TITLE, url: NB_URL},
+    sourceTitle: 'JH-Drive-PDF-EB71AE.pdf',
+  }, () => CLAIMS, CHAT_A);
+  const cUnorig = q.claim(WORKER, REUSE_TRANSPORT);
+  const forged = q.complete({
+    jobId: cUnorig.jobId, lease: cUnorig.lease, outcome: 'completed',
+    ownerMatched: true, restricted: true, readOnly: true, askedNewQuestion: false,
+    answerOrigin: 'existing_readback', originalVerified: true,
+    notebookUrl: NB_URL, notebookTitle: NB_TITLE, sourceTitle: 'JH-Drive-PDF-EB71AE.pdf',
+    question: '목적은?', answer: '합성 시험',
+    citations: [{number: 1, title: 'JH-Drive-PDF-EB71AE.pdf', quote: 'Synthetic source.', page: '미확인', verifiedAgainstOriginal: false}],
+  }, WORKER);
+  assert.equal(forged.status, 'evidence_unverified');
+  const honest = q.complete({
+    jobId: cUnorig.jobId, lease: cUnorig.lease, outcome: 'completed',
+    ownerMatched: true, restricted: true, readOnly: true, askedNewQuestion: false,
+    answerOrigin: 'existing_readback', originalVerified: false,
+    notebookUrl: NB_URL, notebookTitle: NB_TITLE, sourceTitle: 'JH-Drive-PDF-EB71AE.pdf',
+    question: '목적은?', answer: '합성 시험',
+    citations: [{number: 1, title: 'JH-Drive-PDF-EB71AE.pdf', quote: 'Synthetic source.', page: '미확인', verifiedAgainstOriginal: false}],
+  }, WORKER);
+  assert.equal(honest.status, 'completed');
+  const honestStatus = bridge.status({jobId: qUnorig.jobId}, () => CLAIMS, CHAT_A);
+  assert.equal(honestStatus.originalVerified, false);
+  assert.equal(honestStatus.originalVerificationStatus, 'citation_observed_only');
+  assert.equal(honestStatus.mobileText.stageLabel, '기존 답변 확인 (원문 미대조)');
+
+  // Partial multi-match candidate choice response
+  const qCand = await bridge.submitDrive({
+    operation: 'read_existing_answer',
+    notebook: {title: NB_TITLE, url: NB_URL},
+    questionQuery: '워크숍',
+  }, () => CLAIMS, CHAT_A);
+  const cCand = q.claim(WORKER, REUSE_TRANSPORT);
+  const candDone = q.complete({
+    jobId: cCand.jobId, lease: cCand.lease, outcome: 'completed',
+    ownerMatched: true, restricted: true, readOnly: true, askedNewQuestion: false,
+    answerOrigin: 'existing_readback', readbackStatus: 'candidates_found', requiresUserChoice: true,
+    notebookUrl: NB_URL, notebookTitle: NB_TITLE,
+    candidates: [
+      {number: 1, turnIndex: 0, question: '워크숍 코드?', answerPreview: 'JH-NBLM-741926', sourceTitles: ['JH_NotebookLM_Synthetic_Test(2).pdf'], citationCount: 1, verified: true},
+      {number: 2, turnIndex: 1, question: '워크숍 시각?', answerPreview: '14:35', sourceTitles: ['JH_NotebookLM_Synthetic_Test(2).pdf'], citationCount: 1, verified: true},
+    ],
+  }, WORKER);
+  assert.equal(candDone.status, 'completed');
+  const candStatus = bridge.status({jobId: qCand.jobId}, () => CLAIMS, CHAT_A);
+  assert.equal(candStatus.readbackStatus, 'candidates_found');
+  assert.equal(candStatus.mobileText.stageLabel, '사용자 확인 필요');
 
   // Cross-chat isolation: Chat B CANNOT read or resume Chat A's jobId!
   assert.equal(bridge.status({jobId: returned.jobId}, () => CLAIMS, CHAT_B).status, 'job_unavailable');
   assert.equal(bridge.status({operation: 'resume', jobId: returned.jobId}, () => CLAIMS, CHAT_B).status, 'job_unavailable');
   assert.equal(bridge.status({operation: 'resume'}, () => CLAIMS, CHAT_B).status, 'no_active_jobs');
 
-  // Chat A CAN list and resume its own recent job!
+  // Chat A CAN list and resume its own recent jobs!
   const listA = bridge.status({operation: 'resume'}, () => CLAIMS, CHAT_A);
   assert.equal(listA.status, 'session_jobs_listed');
-  assert.equal(listA.jobs.length, 1);
-  assert.equal(listA.jobs[0].jobId, returned.jobId);
-  assert.equal(listA.jobs[0].answerOrigin, 'existing_readback');
+  assert.equal(listA.jobs.length, 3);
+  assert.ok(listA.jobs.some(j => j.jobId === returned.jobId && j.answerOrigin === 'existing_readback'));
 
   const resumedA = bridge.status({operation: 'resume', jobId: returned.jobId}, () => CLAIMS, CHAT_A);
   assert.equal(resumedA.status, 'completed');
   assert.equal(resumedA.resumed, true);
   assert.equal(resumedA.answer, '검증 코드: JH-NBLM-741926, 총합: 74');
 
-  // Feature E: ask_existing_source requires explicit confirmReuse: true and deduplicates within same chat.
+  // Feature E: ask_existing_source requires explicit confirmReuse: true, blocks title mismatch, and deduplicates within same chat.
   const noConfirm = await bridge.submitDrive({
     operation: 'ask_existing_source',
     notebook: {title: NB_TITLE, url: NB_URL},
@@ -141,6 +196,16 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
     question: '새로운 질문입니다',
   }, () => CLAIMS, CHAT_A);
   assert.equal(noConfirm.status, 'invalid_reuse_request');
+
+  const mismatchedTitle = await bridge.submitDrive({
+    operation: 'ask_existing_source',
+    notebook: {title: NB_TITLE, url: NB_URL},
+    sourceTitle: 'Other.pdf',
+    source: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 100, sha256: 'a'.repeat(64)},
+    question: '새로운 질문입니다',
+    confirmReuse: true,
+  }, () => CLAIMS, CHAT_A);
+  assert.equal(mismatchedTitle.status, 'invalid_reuse_request');
 
   const ask1 = await bridge.submitDrive({
     operation: 'ask_existing_source',

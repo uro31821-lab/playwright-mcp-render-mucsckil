@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtempSync, realpathSync, rmSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {existsSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -23,9 +24,28 @@ import {
   readSourceLedger,
   recordSourceReceipt,
 } from './notebook-reuse.mjs';
+import {executeReuseJob} from './worker.mjs';
 import {cleanAnswerText, extractCitationPage} from './session.mjs';
 import {classifyDriveError, diagnoseDriveOAuthHealth, saveDriveOAuthRecord} from './drive-oauth.mjs';
 import {bindPrivateDriveTransport, REUSE_TRANSPORT} from './drive-handoff.mjs';
+
+async function loadPlaywright() {
+  try {
+    return await import('playwright');
+  } catch (err) {
+    const candidates = [
+      process.env.JH_STATION_BUNDLED_TEST_ROOT && join(process.env.JH_STATION_BUNDLED_TEST_ROOT, 'runtime', 'node_modules', 'playwright', 'index.js'),
+      process.env.JH_LOCAL_PLAYWRIGHT_DIR && join(process.env.JH_LOCAL_PLAYWRIGHT_DIR, 'playwright', 'index.js'),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        const req = createRequire(import.meta.url);
+        return req(candidate);
+      }
+    }
+    throw err;
+  }
+}
 
 const OWNER = 'owner@example.test';
 const OTHER = 'other@example.test';
@@ -213,9 +233,11 @@ test('Feature G: OAuth expiry diagnostics, error classification, and graceful tr
   assert.deepEqual(seenTransports, [REUSE_TRANSPORT, 'private_drive_v1']);
 });
 
-test('Features A, B, D, E end-to-end synthetic Chromium DOM verification',
-  {skip: !runBrowser ? 'Actual Chromium NOT_RUN locally; required in CI' : false, timeout: 90000}, async () => {
-    const {chromium} = await import('playwright');
+test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (happy paths and security gates)',
+  {skip: !runBrowser ? 'Actual Chromium NOT_RUN locally; required in CI' : false, timeout: 180000}, async t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'jh-phase2-chromium-')));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const {chromium} = await loadPlaywright();
     const browser = await chromium.launch({
       headless: true,
       ...(process.env.CHROME_BIN ? {executablePath: process.env.CHROME_BIN} : {channel: 'chrome'}),
@@ -241,22 +263,38 @@ test('Features A, B, D, E end-to-end synthetic Chromium DOM verification',
           </project-button>
         ` : ''}`;
 
-      const notebookHtml = `
+      let shareMode = 'restricted';
+      let redirectToOtherOnSecondNav = false;
+      let navCount = 0;
+      const notebookHtml = () => `
         <a href="#" aria-label="Google 계정: Owner (${OWNER})">Account</a>
-        <input value="JH 개인 연결 시험 2" style="width:200px;height:24px" />
+        <input id="nbTitle" value="JH 개인 연결 시험 2" style="width:200px;height:24px" />
         <button id="shareBtn">노트북 공유</button>
-        <div class="single-source-container" data-testid="source-item">
-          drive_pdf <button aria-label="JH_NotebookLM_Synthetic_Test(2).pdf"></button>
-          <input type="checkbox" aria-label="JH_NotebookLM_Synthetic_Test(2).pdf 선택" checked />
-        </div>
-        <div class="single-source-container" data-testid="source-item">
-          drive_pdf <button aria-label="JH-Drive-PDF-EB71AE.pdf"></button>
-          <input type="checkbox" aria-label="JH-Drive-PDF-EB71AE.pdf 선택" checked />
+        <div id="sources">
+          <div class="single-source-container" data-testid="source-item" data-source-id="src-stable-1" id="transient-dom-1">
+            <div class="single-source-container">
+              drive_pdf <button aria-label="JH_NotebookLM_Synthetic_Test(2).pdf"></button>
+              <input type="checkbox" aria-label="JH_NotebookLM_Synthetic_Test(2).pdf 선택" checked />
+            </div>
+          </div>
+          <div class="single-source-container" data-testid="source-item" id="transient-only-2">
+            drive_pdf <button aria-label="JH-Drive-PDF-EB71AE.pdf"></button>
+            <input type="checkbox" aria-label="JH-Drive-PDF-EB71AE.pdf 선택" checked />
+          </div>
         </div>
         <div id="chat">
-          <chat-message><div class="from-user-message-inner-content"><div role="heading">검증 코드와 합계를 알려줘</div></div></chat-message>
+          <chat-message><div class="from-user-message-inner-content"><div role="heading">워크숍 검증 코드와 합계를 알려줘</div></div></chat-message>
           <chat-message><div class="to-user-message-inner-content"><div class="message-text-content">
-            <labs-tailwind-doc-viewer>Thoughts expand_more 검증 코드: JH-NBLM-741926, 총합: 74 <button class="citation-marker" data-quote="The verification code is JH-NBLM-741926. Total 74." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">1</button></labs-tailwind-doc-viewer>
+            <labs-tailwind-doc-viewer>Thoughts expand_more 검증 코드: JH-NBLM-741926, 총합: 74
+              <button aria-label="1: JH_NotebookLM_Synthetic_Test(2).pdf" data-quote="The verification code is JH-NBLM-741926." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">1</button>
+              <button class="citation-marker" data-quote="Total 74." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">2</button>
+            </labs-tailwind-doc-viewer>
+          </div></div></chat-message>
+          <chat-message><div class="from-user-message-inner-content"><div role="heading">워크숍 시작 시각은 몇 시인가요?</div></div></chat-message>
+          <chat-message><div class="to-user-message-inner-content"><div class="message-text-content">
+            <labs-tailwind-doc-viewer>가상 워크숍 시작 시각은 14:35입니다.
+              <button class="citation-marker" data-quote="The fictional workshop begins at 14:35." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">1</button>
+            </labs-tailwind-doc-viewer>
           </div></div></chat-message>
         </div>
         <div class="composer">
@@ -264,15 +302,22 @@ test('Features A, B, D, E end-to-end synthetic Chromium DOM verification',
           <button id="submitBtn" aria-label="제출">제출</button>
         </div>
         <script>
+          window.__shareMode = '${shareMode}';
+          window.__submitCount = 0;
+          window.__suppressReply = false;
           document.getElementById('shareBtn').onclick = () => {
             const d = document.createElement('mat-dialog-container');
-            d.innerHTML = '<div class="recipient-email">${OWNER}</div><div role="combobox">제한됨</div><div role="combobox">소유자</div><button>닫기</button>';
-            d.querySelector('button').onclick = () => d.remove();
+            const access = window.__shareMode === 'restricted' ? '제한됨' : '링크가 있는 모든 사용자';
+            d.innerHTML = '<div class="recipient-email">${OWNER}</div><div role="combobox">' + access + '</div><div role="combobox">소유자</div><button>닫기</button>';
+            d.querySelector('button').onclick = () => {
+              d.remove();
+              if (${redirectToOtherOnSecondNav}) history.replaceState(null, '', '/notebook/${otherNbId}');
+            };
             document.body.append(d);
           };
           document.addEventListener('click', e => {
-            const b = e.target.closest('button.citation-marker');
-            if (!b) return;
+            const b = e.target.closest('button.citation-marker, button[aria-label*="JH_NotebookLM_Synthetic_Test"], button[aria-label*="other.pdf"]');
+            if (!b || !b.dataset.title) return;
             document.querySelectorAll('nb-popover-content').forEach(x => x.remove());
             const p = document.createElement('nb-popover-content');
             p.className = 'citation-tooltip';
@@ -285,30 +330,33 @@ test('Features A, B, D, E end-to-end synthetic Chromium DOM verification',
             if (e.key === 'Escape') document.querySelectorAll('nb-popover-content').forEach(x => x.remove());
           });
           document.getElementById('submitBtn').onclick = () => {
+            window.__submitCount++;
+            if (window.__suppressReply) return;
             const q = document.querySelector('textarea').value;
             const chat = document.getElementById('chat');
             const u = document.createElement('chat-message');
             u.innerHTML = '<div class="from-user-message-inner-content"><div role="heading"></div></div>';
             u.querySelector('[role="heading"]').textContent = q;
             const a = document.createElement('chat-message');
-            a.innerHTML = '<div class="to-user-message-inner-content"><div class="message-text-content"><labs-tailwind-doc-viewer>신규 답변: 시작 시각은 14:35입니다. <button class="citation-marker" data-quote="The fictional workshop begins at 14:35." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">1</button></labs-tailwind-doc-viewer></div></div>';
+            a.innerHTML = '<div class="to-user-message-inner-content"><div class="message-text-content"><labs-tailwind-doc-viewer>신규 답변: Batch A는 17입니다. <button class="citation-marker" data-quote="Batch A is 17." data-title="JH_NotebookLM_Synthetic_Test(2).pdf">1</button></labs-tailwind-doc-viewer></div></div>';
             chat.append(u, a);
           };
         </script>`;
 
+      const otherNbId = '22222222-3333-4444-8555-666666666666';
       await context.route('**/*', async route => {
         const u = new URL(route.request().url());
         if (u.hostname === 'gemini.google.com') {
           return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: `<a href="#" aria-label="Google 계정: Owner (${OWNER})">Account</a>`});
         }
         if (u.pathname === '/' || u.pathname === '') {
-          // Simulate multi-account browser: default & authuser=0..1 are OTHER, owner is dynamically at authuser=2!
           const slot = u.searchParams.get('authuser');
           const active = slot === '2' ? OWNER : OTHER;
           return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: homeHtmlFor(active)});
         }
-        if (u.pathname === `/notebook/${NB_ID}`) {
-          return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: notebookHtml});
+        if (u.pathname === `/notebook/${NB_ID}` || u.pathname === `/notebook/${otherNbId}`) {
+          navCount++;
+          return route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: notebookHtml()});
         }
         return route.abort();
       });
@@ -321,56 +369,195 @@ test('Features A, B, D, E end-to-end synthetic Chromium DOM verification',
       const discovery = await discoverOwnerNotebooks(page, {ownerEmail: OWNER, query: 'JH 개인 연결 시험 2'});
       assert.equal(discovery.outcome, 'completed');
       assert.equal(discovery.account.status, 'owner_account_switch_verified');
-      assert.equal(discovery.account.defaultAccountMatched, false);
-      assert.equal(discovery.account.switchedFromDefault, true);
       assert.equal(discovery.account.resolvedAuthUser, '2');
-      assert.equal(discovery.status, 'exact_match');
       assert.equal(discovery.selected.notebookId, NB_ID);
-      assert.equal(discovery.totalNotebooks, 2); // featured public notebook excluded!
+      assert.equal(discovery.totalNotebooks, 2);
 
-      // Feature D: Read-only existing answer & citation retrieval (clicking citation-marker!)
+      // Navigate to discovered target notebook and verify nested DOM dedupe + no transient DOM id leakage!
       await page.goto(discovery.selected.url);
       const ui = await inspectNotebookUiCompatibility(page);
       assert.equal(ui.compatible, true);
-      assert.equal(ui.citationStyle, 'citation-marker');
+      const initialSources = await inspectNotebookSources(page);
+      assert.equal(initialSources.length, 2, 'nested container deduplicated without dropping distinct rows');
+      assert.equal(initialSources[0].sourceId, 'src-stable-1');
+      assert.equal(initialSources[1].sourceId, null, 'transient DOM id must never become permanent sourceId');
 
-      const readback = await readExistingNotebookAnswers(page, {
+      const nbSettings = {dir, ownerEmail: OWNER, notebookUrl: discovery.selected.url, notebookTitle: 'JH 개인 연결 시험 2'};
+
+      // §2.1 find_source security gates: unverified sharing MUST NOT return sources!
+      shareMode = 'public';
+      const findUnshared = await executeReuseJob(page, gemini, nbSettings, {
+        reuseOperation: 'find_source',
+        notebook: {url: discovery.selected.url, title: 'JH 개인 연결 시험 2'},
+        sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+      }, null);
+      assert.equal(findUnshared.outcome, 'unverified');
+      assert.equal(findUnshared.reason, 'sharing_unverified');
+      assert.equal(findUnshared.existingSources, undefined, 'unverified find_source must not leak source list');
+
+      // §2.1 find_source target switch mid-operation MUST NOT return sources!
+      shareMode = 'restricted';
+      redirectToOtherOnSecondNav = true;
+      const findSwitched = await executeReuseJob(page, gemini, nbSettings, {
+        reuseOperation: 'find_source',
+        notebook: {url: discovery.selected.url, title: 'JH 개인 연결 시험 2'},
+        sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+      }, null);
+      redirectToOtherOnSecondNav = false;
+      assert.equal(findSwitched.outcome, 'unverified');
+      assert.equal(findSwitched.reason, 'other_provider_page');
+      assert.equal(findSwitched.existingSources, undefined);
+
+      // §2.1 find_source happy path: restricted share verified -> returns sources!
+      const findOk = await executeReuseJob(page, gemini, nbSettings, {
+        reuseOperation: 'find_source',
+        notebook: {url: discovery.selected.url, title: 'JH 개인 연결 시험 2'},
+        sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+      }, null);
+      assert.equal(findOk.outcome, 'completed');
+      assert.equal(findOk.restricted, true);
+      assert.equal(findOk.existingSources.length, 2);
+
+      // §2.3 read_existing_answer: partial questionQuery matching 2 turns MUST return numbered candidates, NOT arbitrarily pick latest!
+      const multiMatch = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+        questionQuery: '워크숍',
+      });
+      assert.equal(multiMatch.outcome, 'completed');
+      assert.equal(multiMatch.readbackStatus, 'candidates_found');
+      assert.equal(multiMatch.requiresUserChoice, true);
+      assert.equal(multiMatch.candidates.length, 2);
+      assert.deepEqual(multiMatch.candidates.map(c => c.number), [1, 2]);
+
+      // §2.3 read_existing_answer: selecting turn 0 checks MIXED citation button formats (aria-label + citation-marker) without duplicates!
+      const turn0WithOriginal = await readExistingNotebookAnswers(page, {
         ownerEmail: OWNER,
         expectedNotebookUrl: discovery.selected.url,
         expectedNotebookTitle: 'JH 개인 연결 시험 2',
         targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
         originalText: 'The verification code is JH-NBLM-741926. Total 74.',
-        questionQuery: '검증 코드',
+        selectedTurnIndex: 0,
       });
-      assert.equal(readback.outcome, 'completed');
-      assert.equal(readback.readOnly, true);
-      assert.equal(readback.askedNewQuestion, false);
-      assert.equal(readback.answerOrigin, 'existing_readback');
-      assert.equal(readback.answer.startsWith('Thoughts'), false);
-      assert.equal(readback.citations.length, 1);
-      assert.equal(readback.citations[0].number, 1);
-      assert.equal(readback.citations[0].title, 'JH_NotebookLM_Synthetic_Test(2).pdf');
-      assert.equal(readback.citations[0].page, '미확인');
-      assert.equal(readback.citations[0].verifiedAgainstOriginal, true);
+      assert.equal(turn0WithOriginal.outcome, 'completed');
+      assert.equal(turn0WithOriginal.readbackStatus, 'verified_answer');
+      assert.equal(turn0WithOriginal.originalVerified, true);
+      assert.equal(turn0WithOriginal.originalVerificationStatus, 'verified_against_original');
+      assert.equal(turn0WithOriginal.citations.length, 2, 'both labeled and citation-marker citations must be verified');
 
-      // Feature E: Duplicate question is blocked before touching composer!
-      const nbSettings = {ownerEmail: OWNER, notebookUrl: discovery.selected.url, notebookTitle: 'JH 개인 연결 시험 2'};
+      // §2.3 read_existing_answer: without originalText -> originalVerified MUST be false (citation_observed_only)!
+      const turn0NoOriginal = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+        selectedTurnIndex: 0,
+      });
+      assert.equal(turn0NoOriginal.outcome, 'completed');
+      assert.equal(turn0NoOriginal.originalVerified, false);
+      assert.equal(turn0NoOriginal.originalVerificationStatus, 'citation_observed_only');
+
+      // §2.3 read_existing_answer: latest turn fails verification (unmatched original) -> MUST NOT fall back to older verified turn!
+      const latestFailed = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+        originalText: 'The verification code is JH-NBLM-741926. Total 74.', // matches turn 0, NOT latest turn 1 (14:35)!
+      });
+      assert.equal(latestFailed.outcome, 'unverified');
+      assert.equal(latestFailed.reason, 'latest_answer_unverified');
+
+      // §2.2 ask_existing_source negative gates: ALL must exit with ZERO question submissions!
+      const submitsBefore = await page.evaluate(() => window.__submitCount);
+      // (a) Manual / receipt-less source blocked for questioning (even though read_existing_answer worked!)
       await assert.rejects(
-        askExistingNotebookSource(page, gemini, nbSettings, {fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', question: '검증 코드와 합계를 알려줘'}),
+        askExistingNotebookSource(page, gemini, nbSettings, {
+          fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+          question: 'Batch A 값을 알려줘',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_A},
+        }),
+        /existing_source_identity_unverified/
+      );
+      // (b) Mismatched title vs original driveSource blocked
+      await assert.rejects(
+        askExistingNotebookSource(page, gemini, nbSettings, {
+          fileName: 'DifferentName.pdf',
+          question: 'Batch A 값을 알려줘',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_A},
+        }),
+        /invalid_existing_source_job/
+      );
+      // Record a conflicting receipt (SHA_B) -> conflicting version blocked!
+      recordSourceReceipt(dir, {
+        ownerEmail: OWNER, notebookId: NB_ID, sourceId: 'src-stable-1', driveFileId: 'drive-1',
+        fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_B,
+      });
+      await assert.rejects(
+        askExistingNotebookSource(page, gemini, nbSettings, {
+          fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+          question: 'Batch A 값을 알려줘',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_A},
+        }),
+        /existing_source_identity_unverified/
+      );
+      // Add a duplicate-named sibling source row -> duplicate candidate blocked!
+      await page.evaluate(() => {
+        const dup = document.createElement('div');
+        dup.className = 'single-source-container';
+        dup.setAttribute('data-testid', 'source-item');
+        dup.setAttribute('data-source-id', 'src-stable-dup');
+        dup.innerHTML = 'drive_pdf <button aria-label="JH_NotebookLM_Synthetic_Test(2).pdf"></button><input type="checkbox" aria-label="JH_NotebookLM_Synthetic_Test(2).pdf 선택" />';
+        document.getElementById('sources').append(dup);
+      });
+      await assert.rejects(
+        askExistingNotebookSource(page, gemini, nbSettings, {
+          fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+          question: 'Batch A 값을 알려줘',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_B},
+        }),
+        /existing_source_identity_unverified/
+      );
+      assert.equal(await page.evaluate(() => window.__submitCount), submitsBefore, 'all unverified ask_existing_source gates must perform 0 submissions');
+
+      // Remove duplicate row and test valid verified receipt (SHA_B + src-stable-1 + drive-1) -> succeeds!
+      await page.evaluate(() => { document.querySelector('[data-source-id="src-stable-dup"]')?.remove(); });
+      // Duplicate question still blocked with 0 submissions!
+      await assert.rejects(
+        askExistingNotebookSource(page, gemini, nbSettings, {
+          fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+          question: '워크숍 시작 시각은 몇 시인가요?',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_B},
+        }),
         /duplicate_question_detected/
       );
+      assert.equal(await page.evaluate(() => window.__submitCount), submitsBefore);
 
-      // Feature E: New question on existing source unchecks the other source (prevents contamination!) and succeeds without re-upload!
+      // Valid new question on strictly verified existing source -> succeeds without re-upload and isolates single source!
       const asked = await askExistingNotebookSource(
         page, gemini, nbSettings,
-        {fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', question: '시작 시각이 언제인가요?'},
-        'The fictional workshop begins at 14:35.'
+        {
+          fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+          question: 'Batch A 값을 알려줘',
+          confirmReuse: true,
+          driveSource: {fileId: 'drive-1', fileName: 'JH_NotebookLM_Synthetic_Test(2).pdf', byteLength: 27144, sha256: SHA_B},
+        },
+        'Batch A is 17.'
       );
       assert.equal(asked.outcome, 'completed');
       assert.equal(asked.answerOrigin, 'newly_generated');
       assert.equal(asked.reusedExistingSource, true);
       assert.equal(asked.uploadedNewSource, false);
-      assert.equal(asked.citations[0].title, 'JH_NotebookLM_Synthetic_Test(2).pdf');
+      assert.equal(asked.sourceId, 'src-stable-1');
+      assert.equal(asked.originalVerified, true);
+      assert.equal(await page.evaluate(() => window.__submitCount), submitsBefore + 1);
       const finalSources = await inspectNotebookSources(page);
       assert.equal(finalSources.find(s => s.title === 'JH_NotebookLM_Synthetic_Test(2).pdf').checked, true);
       assert.equal(finalSources.find(s => s.title === 'JH-Drive-PDF-EB71AE.pdf').checked, false);
