@@ -23,9 +23,18 @@
 
 인증된 Drive client를 가진 로컬 호스트에서는 `await host.check(source)`로 원본 한 건을 점검할 수 있습니다. source는 기존 대기열과 같은 fileId, fileName, byteLength, sha256 네 필드만 사용합니다. 일반 check()와 달리 Drive에서 원문을 읽고 텍스트 추출까지 수행하므로 실제 대상 파일을 지정한 경우에만 호출합니다. 소유자와 공유 상태 확인 후 같은 이름의 출처 버튼이 보이면 읽기 전에 멈춥니다. 같은 이름이 보이지 않아도 기존 등록 여부는 확정하지 않습니다. 성공 시 source_check_verified와 importVerified=false를 반환합니다. 작업 배정, 업로드, 질문, 결과 제출은 하지 않으며 결과에 파일명과 원문을 담지 않습니다. 진행 중인 점검에 다른 점검이 겹치면 거부합니다. Drive 계정 단독 확인은 인증 대기를 포함해 20초, 파일 읽기는 기존 120초 제한을 적용합니다.
 
+## 공식 Google Drive OAuth 연결 (`drive-oauth.mjs`) — 개발 후보
+
+실제 PC에 기존 공식 Google Drive API 클라이언트가 없는 환경을 위해 외부 패키지 의존성 없는 `drive-oauth.mjs`를 추가했습니다.
+
+- **읽기 전용 범위 고정**: `https://www.googleapis.com/auth/drive.readonly`만 요청하며 `about.get`, `files.get`, `permissions.list` 세 읽기 메서드만 구현합니다.
+- **로컬 보호 저장**: 소유자가 Google Cloud Desktop OAuth 클라이언트 JSON으로 1회 동의(`node worker.mjs --drive-enroll "<owner.local.json>" "<client_secret.json>"`)하면, PKCE S256 + `127.0.0.1` 루프백 콜백으로 토큰을 교환한 뒤 `drive.about.get`으로 `ownerEmail` 일치를 먼저 검증하고 `drive-oauth.local`에 Windows CurrentUser DPAPI(POSIX 0600)로 저장합니다.
+- **사전 점검**: `node worker.mjs --drive-check "<owner.local.json>"` 및 `node worker.mjs --drive-source-check "<owner.local.json>" "<source.json>"`으로 작업 접수·업로드·질문 없이 `host.check()` / `host.check(source)`를 실행할 수 있습니다.
+- **기존 자동 시작 호환**: `worker.mjs --watch "<owner.local.json>"`은 상태 폴더에 `drive-oauth.local`이 존재하면 DPAPI 보호 공식 Drive 클라이언트를 자동 바인딩(`createEnrolledDriveWorkerHost`)하고, 없으면 기존 첨부 전용 모드로 동작합니다. 기존 `JHStation-NotebookLM` 예약 작업 정의는 변경하지 않습니다.
+
 ## 실행기 파일의 완전성
 
-이번 후보의 `worker.mjs`는 `drive-handoff.mjs`와 `watch-lock.mjs`를 정적으로 불러옵니다. Drive를 사용하지 않는 기존 CLI도 두 파일이 함께 있어야 시작할 수 있습니다. 기존 폴더를 검토·갱신할 때 `auto-start.mjs`의 고정 SHA-256 목록에 따라 아래 여섯 파일을 같은 후보 판으로 대조합니다. 해시 목록이 변경된 `auto-start.mjs`도 함께 적용해야 합니다.
+이번 후보의 `worker.mjs`는 `drive-handoff.mjs`, `drive-oauth.mjs`, `watch-lock.mjs`를 정적으로 불러옵니다. 기존 폴더를 검토·갱신할 때 `auto-start.mjs`의 고정 SHA-256 목록에 따라 아래 일곱 파일을 같은 후보 판으로 대조합니다. 해시 목록이 변경된 `auto-start.mjs`도 함께 적용해야 합니다.
 
 | 파일 | 역할 |
 |---|---|
@@ -34,6 +43,7 @@
 | `session.mjs` | 계정·노트북·인용 확인 |
 | `pdf-reader.mjs` | 기존 PDF 판독 |
 | `drive-handoff.mjs` | 검증된 Drive 원본과 기존 영수증 연결 |
+| `drive-oauth.mjs` | 공식 Google Drive API v3 읽기 전용 클라이언트 및 DPAPI OAuth 저장 |
 | `watch-lock.mjs` | 같은 상태 폴더의 실행기 중복 시작 방지 |
 
 이 문서의 과거 변경 설명보다 위 전체 의존성 대조가 우선합니다. 공개 웹 설치 묶음은 `local.mjs`와 `session.mjs`를 공용 의존으로 포함하지만 NotebookLM 전용 실행기를 설치하지 않습니다. 공개 웹 묶음만 교체해서 이번 내부 호스트가 설치됐다고 판단하지 않습니다.

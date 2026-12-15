@@ -8,6 +8,7 @@ import {credential, checkProfile, digest, localSettings, MAX_PDF, pdfText, reser
 import {checkPdfReader, readPdf} from './pdf-reader.mjs';
 import {executeOnNotebook, verifyOwnerPages} from './session.mjs';
 import {bindPrivateDriveTransport,createPrivateDriveReader,validSource} from './drive-handoff.mjs';
+import {enrollDriveOAuth,hasDriveOAuth,loadEnrolledDriveClient} from './drive-oauth.mjs';
 import {acquireWatchLock} from './watch-lock.mjs';
 
 const require=createRequire(import.meta.url);
@@ -20,7 +21,8 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'profile_busy','worker_response_unavailable','pdf_reader_unavailable','unsafe_worker_state',
   'worker_probe_rejected','worker_probe_unverified','worker_poll_rejected','worker_poll_unverified',
   'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
-  'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable']);
+  'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable',
+  'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 
 // Local last observation, not a process-liveness assertion. Store only fixed
@@ -402,9 +404,62 @@ export function createNotebookWorkerHost(options){
   });
 }
 
-export async function main(command,path) {
-  if (!['--enroll','--check','--once','--watch','--probe','--watch-status'].includes(command)) throw Error('invalid_settings');
-  if(command==='--watch')return createNotebookWorkerHost({settingsPath:path}).start();
+export function createEnrolledDriveWorkerHost(options,{loadClient=loadEnrolledDriveClient,createHost=createNotebookWorkerHost}={}){
+  if(!options||typeof options!=='object'||Array.isArray(options)||
+      Object.keys(options).some(key=>key!=='settingsPath')||
+      typeof options.settingsPath!=='string')throw Error('invalid_settings');
+  const {settingsPath}=options;
+  const settings=localSettings(settingsPath,{createState:false});
+  const enrolled=loadClient(settings);
+  if(!enrolled?.drive)throw Error('drive_oauth_not_enrolled');
+  const inner=createHost({settingsPath,drive:enrolled.drive});
+  let closed=false;
+  const closeClient=()=>{if(!closed){closed=true;try{enrolled.close?.();}catch{}}};
+  return Object.freeze({
+    status:()=>inner.status(),
+    check:source=>inner.check(source),
+    start:()=>inner.start().finally(closeClient),
+    stop:()=>inner.stop().finally(closeClient),
+  });
+}
+
+function readSourceDescriptorFile(filePath){
+  if(typeof filePath!=='string'||!resolve(filePath)||filePath!==resolve(filePath))throw Error('drive_claim_unverified');
+  const st=lstatSync(filePath,{throwIfNoEntry:false});
+  if(!st?.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>4096||realpathSync(filePath)!==resolve(filePath))
+    throw Error('drive_claim_unverified');
+  let raw;
+  try{raw=JSON.parse(readFileSync(filePath,'utf8').replace(/^\uFEFF/u,''));}
+  catch{throw Error('drive_claim_unverified');}
+  if(!validSource(raw))throw Error('drive_claim_unverified');
+  return Object.freeze({...raw});
+}
+
+export async function main(command,path,extraPath) {
+  if (!['--enroll','--check','--once','--watch','--probe','--watch-status','--drive-enroll','--drive-check','--drive-source-check'].includes(command)) throw Error('invalid_settings');
+  if (command==='--watch') {
+    const settings=localSettings(path,{createState:false});
+    const host=hasDriveOAuth(settings.dir)?createEnrolledDriveWorkerHost({settingsPath:path}):createNotebookWorkerHost({settingsPath:path});
+    const onStop=()=>{host.stop().catch(()=>{});};
+    process.once('SIGINT',onStop);process.once('SIGTERM',onStop);
+    try{return await host.start();}
+    finally{process.removeListener('SIGINT',onStop);process.removeListener('SIGTERM',onStop);}
+  }
+  if (command==='--drive-enroll') {
+    if (typeof extraPath!=='string'||!extraPath) throw Error('invalid_drive_oauth_config');
+    const settings=localSettings(path,{createState:false});
+    return enrollDriveOAuth({settings,clientConfigPath:extraPath});
+  }
+  if (command==='--drive-check') {
+    const host=createEnrolledDriveWorkerHost({settingsPath:path});
+    try{return await host.check();}finally{await host.stop();}
+  }
+  if (command==='--drive-source-check') {
+    if (typeof extraPath!=='string'||!extraPath) throw Error('drive_claim_unverified');
+    const source=readSourceDescriptorFile(extraPath);
+    const host=createEnrolledDriveWorkerHost({settingsPath:path});
+    try{return await host.check(source);}finally{await host.stop();}
+  }
   const settings=localSettings(path,{createState:!['--probe','--watch-status'].includes(command)});
   if(command==='--watch-status')return readWatchObservation(settings.dir);
   if (command==='--enroll') return {status:'credential_enrolled',sha256:digest(credential(settings,true))};
@@ -423,8 +478,10 @@ export async function main(command,path) {
 
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    if (process.argv.length!==4) throw Error('invalid_settings');
-    const status=await main(process.argv[2],process.argv[3]);
+    const cmd=process.argv[2];
+    const expectsFive=['--drive-enroll','--drive-source-check'].includes(cmd);
+    if (process.argv.length!==(expectsFive?5:4)) throw Error('invalid_settings');
+    const status=await main(cmd,process.argv[3],process.argv[4]);
     console.log(JSON.stringify(status));
     if (status.status==='unverified') process.exitCode=2;
   } catch(error) {console.error(JSON.stringify({status:'worker_unavailable',reason:safeReason(error)}));process.exitCode=1;}

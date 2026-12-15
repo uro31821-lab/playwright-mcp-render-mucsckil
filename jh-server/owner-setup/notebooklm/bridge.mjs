@@ -205,9 +205,10 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
       const ready=configured&&queueFor({create:false})?.ready(workerHash())===true;
       const driveReady=configured&&queueFor({create:false})?.readyDrive?.(workerHash())===true;
       const state=!configured?'worker_not_configured':ready?'ready':'worker_not_connected';
-      const message=!configured?'NotebookLM 전용 수신기 등록이 확인되지 않았습니다.':
-        ready?'NotebookLM 전용 수신기의 최근 응답을 확인했습니다.':
-        'NotebookLM 전용 수신기의 최근 응답이 확인되지 않습니다.';
+      const message=!configured?'연결 복구 필요: NotebookLM 전용 수신기 등록이 확인되지 않았습니다.':
+        ready&&driveReady?'PC 연결 확인: NotebookLM 및 비공개 Drive 수신기의 최근 응답을 확인했습니다.':
+        ready?'PC 연결 확인: NotebookLM 전용 수신기의 최근 응답을 확인했습니다. (비공개 Drive 미연결)':
+        '연결 복구 필요: NotebookLM 전용 수신기의 최근 응답이 확인되지 않습니다.';
       return {status:state,mode:'notebook_worker_readiness',workerConfigured:configured,
         recentPollObserved:ready,privateDriveReceiverReady:driveReady,providerAccountVerified:false,notebookVerified:false,
         readOnly:true,startsNewWork:false,mobileText:{version:1,format:'plain_text_ko',
@@ -215,7 +216,15 @@ export function createNotebookBridge({config,queueFor,workerHash=()=>process.env
             'PDF 제출이나 새 작업은 시작하지 않았습니다.']}};
     }
     if(!registered()||!isId(args?.jobId))return {status:'job_unavailable'};
-    return queueFor({create:false})?.status(binding,args.jobId)??{status:'job_unavailable'};
+    const jobStatus=queueFor({create:false})?.status(binding,args.jobId)??{status:'job_unavailable'};
+    if(jobStatus.status==='job_unavailable')return jobStatus;
+    const stageSummary={
+      queued:{stageLabel:'접수 완료',lines:['접수 완료: 작업이 대기열에 등록되었습니다.','PC 수신기에서 원본 확인 및 NotebookLM 처리를 대기 중입니다.']},
+      claimed:{stageLabel:'NotebookLM 처리 중',lines:['NotebookLM 처리 중: PC 수신기가 작업을 가져가 원본 확인·답변 생성·출처 검증을 진행 중입니다.','완료 후 같은 대화에서 답변과 인용 원문을 확인할 수 있습니다.']},
+      completed:{stageLabel:'완료',lines:['완료: NotebookLM 실제 답변과 원문 출처 인용 검증을 마쳤습니다.']},
+      unverified:{stageLabel:'사용자 확인 필요',lines:[jobStatus.reason?`사용자 확인 필요: 원본·권한 또는 출처 검증이 완료되지 않았습니다. (${jobStatus.reason})`:'사용자 확인 필요: 원본·권한 또는 출처 검증이 완료되지 않았습니다.']},
+    }[jobStatus.status];
+    return stageSummary?{...jobStatus,mobileText:{version:1,format:'plain_text_ko',...stageSummary}}:jobStatus;
   }
   async function worker(req,res){
     if(req.url!==path)return false;
