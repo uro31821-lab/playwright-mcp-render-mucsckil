@@ -95,3 +95,15 @@ as a persistent selection store. The runner checks neutral light/dark controls,
 selection and review/back behavior, explicit handoff, duplicate prevention,
 same-source state recovery and source-change rejection. Successful cases write
 JSON only; an unexpected failure may produce a diagnostic screenshot.
+
+### Reuse review for the source return regression
+
+Run the ops, choices, device and handoff suites into separate subdirectories
+of a fresh output directory. From this directory run
+`node browser-check/reuse-review.mjs OUTPUT_DIR HOST_LESSON_JSON CURRENT_TASK_REVISION`.
+Use the current trusted host learning_review result and independently read
+revision. Keep these inputs private. This offline comparison expects trusted
+local artifacts, does not authenticate files and never activates a rule.
+Exit 1 means review the missing or failed scope. The returned hashes identify
+the exact browser receipts. Preserve them with the development record.
+The focus/blur events are simulated, not a device or navigation receipt.

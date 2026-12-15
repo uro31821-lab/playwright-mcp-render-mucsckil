@@ -1,3 +1,4 @@
+import {exerciseReturn} from './source-return.mjs';
 /** Synthetic device selection and passive response display. Passing runs emit JSON only. */
 import assert from 'node:assert/strict';
 import {mkdirSync, writeFileSync} from 'node:fs';
@@ -96,11 +97,12 @@ async function sourceAction(page, source, transport = 'mcp') {
   const destination = source.ref, link = widget(page).locator('.jh-device-sources a[href="' + destination + '"]');
   assert.equal(await link.getAttribute('target'), '_blank'); assert.match(await link.getAttribute('rel'), /noopener/);
   assert(await link.evaluate(node => node.getBoundingClientRect().height >= 48), 'Accessible source link height');
-  const before = (await snapshot(page)).openLinks.length; await link.click();
+  const before = (await snapshot(page)).openLinks.length;
+  const returnVerified = await exerciseReturn(page, widget(page), link, snapshot, before);
   const state = await poll(() => snapshot(page), value => value.openLinks.length === before + 1, 'Original source handoff missing');
   const entry = state.openLinks.at(-1); assert.equal(entry.transport, transport);
   assert.equal(transport === 'mcp' ? entry.params.url : entry.options.href, destination);
-  return {destination, transport, actualNavigation: false};
+  return {destination, transport, returnVerified, actualNavigation: false};
 }
 function checkMessage(entry, data, option, preview) {
   assert.equal(entry.params.role, 'user'); assert.deepEqual(entry.params.content, [{type: 'text', text: preview}]);

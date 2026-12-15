@@ -253,6 +253,7 @@ export function createHostBridge(win, handlers = {}, options = {}) {
     }
   };
   const dispose = () => {
+    clearReturn();
     stopped = true;
     ready = false;
     win.removeEventListener('message', onMessage);
@@ -327,6 +328,44 @@ export function createHostBridge(win, handlers = {}, options = {}) {
       return { status: rejected ? 'rejected' : 'unknown' };
     }
   };
+  // Only opt-in screens track a return. Never persist a URL or replay a request.
+  let clearReturn = () => {};
+  const activations = new WeakMap();
+  const openSourceFrom = async (link, ref) => {
+    if (stopped || !link.isConnected || link.href !== safeSourceHref(ref)) return false;
+    const last = activations.get(link);
+    const now = win.performance.now();
+    if (last && (last.pending || now - last.time < 500)) return true;
+    const attempt = {pending: true, time: now};
+    activations.set(link, attempt);
+    clearReturn();
+    const doc = link.ownerDocument;
+    let left = false;
+    const leave = () => { left = true; };
+    const resume = () => {
+      if (!left || doc.hidden) return;
+      cleanup();
+      if (!stopped && link.isConnected && link.href === safeSourceHref(ref) &&
+          (!doc.activeElement || doc.activeElement === doc.body)) link.focus({preventScroll: true});
+    };
+    const visibility = () => doc.hidden ? leave() : resume();
+    const cleanup = () => {
+      win.removeEventListener('blur', leave);
+      win.removeEventListener('focus', resume);
+      doc.removeEventListener('visibilitychange', visibility);
+      win.clearTimeout(timer);
+      if (clearReturn === cleanup) clearReturn = () => {};
+    };
+    const timer = win.setTimeout(cleanup, 120000);
+    clearReturn = cleanup;
+    win.addEventListener('blur', leave);
+    win.addEventListener('focus', resume);
+    doc.addEventListener('visibilitychange', visibility);
+    const opened = await openSource(ref);
+    attempt.pending = false;
+    if (!opened) { cleanup(); activations.delete(link); }
+    return opened;
+  };
   const openSource = async ref => {
     const href = safeSourceHref(ref);
     if (!href || stopped) return false;
@@ -343,7 +382,7 @@ export function createHostBridge(win, handlers = {}, options = {}) {
   };
   // MCP update-model-context is one-way model context, not a UI-state store.
   // Only the documented, optional OpenAI widgetState extension restores state.
-  return { connect, persistSelection, saveWidgetState, updateModelContext, canSendUserMessage, sendUserMessage, openSource, notifySize, dispose,
+  return { connect, persistSelection, saveWidgetState, updateModelContext, canSendUserMessage, sendUserMessage, openSource, openSourceFrom, notifySize, dispose,
     getRecoveredSelection: () => recoveredWidgetState || win.openai?.widgetState || null };
 }
 
