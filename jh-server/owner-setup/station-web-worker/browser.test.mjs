@@ -363,3 +363,23 @@ test('a page that remains busy never produces a successful loading-shell result'
   {message: 'web_result_unverified'});
   assert.equal(state.closed, 1);
 });
+
+test('one official read allows a slow DOM and late stable text without navigating again', async () => {
+  const {chromium,state}=fakeChromium();
+  const late=fixturePage({text:'공식 안내 페이지',contentText:'공식 안내 페이지'});
+  const initial=fixturePage({text:'Loading...',contentText:'Loading...',busy:true});
+  const output=await executePublicWeb({kind:'read',urls:[pageUrl]},{chromium,lookup,
+    request:httpStub(new Map([[pageUrl,{page:[...Array(18).fill(initial),late]}]]))});
+  assert.equal(state.navigations.length,1);
+  assert.equal(state.navigations[0].options.timeout,30000);
+  assert.equal(output.pages[0].text,late.text);
+});
+
+test('a challenge appearing after the original settle window still stops the read', async () => {
+  const {chromium,state}=fakeChromium();
+  const initial=fixturePage({text:'Loading...',contentText:'Loading...',busy:true});
+  await assert.rejects(executePublicWeb({kind:'read',urls:[pageUrl]},{chromium,lookup,
+    request:httpStub(new Map([[pageUrl,{page:[...Array(18).fill(initial),{...fixturePage(),challenge:true}]}]]))}),
+    {message:'web_challenge_required'});
+  assert.equal(state.navigations.length,1);
+});
