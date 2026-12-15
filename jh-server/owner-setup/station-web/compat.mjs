@@ -95,6 +95,9 @@ function notebookHealthReply(value) {
       value.recentPollObserved!==ready||
       (value.privateDriveReceiverReady!==undefined&&
         (typeof value.privateDriveReceiverReady!=='boolean'||(!ready&&value.privateDriveReceiverReady)))||
+      (value.reuseReceiverReady!==undefined&&
+        (typeof value.reuseReceiverReady!=='boolean'||(!ready&&value.reuseReceiverReady)))||
+      (value.asyncPushSupported!==undefined&&typeof value.asyncPushSupported!=='boolean')||
       value.providerAccountVerified!==false||
       value.notebookVerified!==false||value.readOnly!==true||value.startsNewWork!==false||
       mobile?.version!==1||mobile.format!=='plain_text_ko'||!Array.isArray(mobile.lines)||
@@ -103,8 +106,11 @@ function notebookHealthReply(value) {
   return {status,mode:'notebook_worker_readiness',workerConfigured:configured,
     recentPollObserved:ready,...(value.privateDriveReceiverReady!==undefined?
       {privateDriveReceiverReady:value.privateDriveReceiverReady}:{}),
+    ...(value.reuseReceiverReady!==undefined?{reuseReceiverReady:value.reuseReceiverReady}:{}),
     providerAccountVerified:false,notebookVerified:false,
-    readOnly:true,startsNewWork:false,mobileText:{version:1,format:'plain_text_ko',lines:[...mobile.lines]}};
+    readOnly:true,startsNewWork:false,
+    ...(value.asyncPushSupported!==undefined?{asyncPushSupported:value.asyncPushSupported}:{}),
+    mobileText:{version:1,format:'plain_text_ko',lines:[...mobile.lines]}};
 }
 
 /** Explicit legacy-input compatibility, never natural-language dispatch.

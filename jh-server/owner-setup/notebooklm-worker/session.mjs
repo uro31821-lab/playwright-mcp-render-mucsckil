@@ -195,7 +195,7 @@ function sourceCheckboxes(notebook) {
   return notebook.getByRole('checkbox', {name:UI.selectedSuffix});
 }
 
-async function selectOnly(notebook, name) {
+export async function selectOnlySource(notebook, name) {
   const targetRE = new RegExp('^(?:'+escapeRE(name)+' 선택|Select '+escapeRE(name)+')$','i');
   const target = notebook.getByRole('checkbox',{name:targetRE});
   await target.waitFor({state:'attached',timeout:45000});
@@ -213,6 +213,7 @@ async function selectOnly(notebook, name) {
   const individual = selected.filter(n=>!UI.selectAll.test(n));
   if (individual.length !== 1 || !targetRE.test(individual[0])) fail('single_source_unverified');
 }
+const selectOnly = selectOnlySource;
 
 const pageMarker = /^(?:(?:(?:page|페이지)\s+|p\.\s*)?\p{Nd}+(?:\s*(?:\/|of)\s*\p{Nd}+)?(?:\s*(?:쪽|페이지))?\.?|\(\p{Nd}+\)|\[\p{Nd}+\])$/iu;
 const sentenceBreak = /(?<=[.!?。])\s+/u;
@@ -256,31 +257,107 @@ export function originalQuote(raw, original, answer = '') {
   return null;
 }
 
-async function collectCitations(notebook, answerNode, fileName, original, answer) {
-  const buttons = answerNode.getByRole('button', {name:/^\d+\s*:/});
-  const labels = await buttons.evaluateAll(els=>els.map(el=>el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
-  const citePattern = new RegExp('^(\\d+)\\s*:\\s*'+escapeRE(fileName)+'$');
-  // The provider places the source label on the inner citation chip in some releases.
-  const names = await answerNode.getByRole('button', {name: citePattern}).count();
-  if (!names || names > 100 || names !== labels.length) fail('source_citation_unverified');
+// Strip NotebookLM's collapsible thinking-header chrome ("Thoughts expand_more")
+// without modifying the actual answer text.
+export function cleanAnswerText(raw) {
+  return String(raw ?? '')
+    .replace(/^\s*(?:Thoughts|생각\s*과정)\s*(?:expand_more|expand_less|keyboard_arrow_down|keyboard_arrow_up)?\s*/iu, '')
+    .trim();
+}
+
+// Extract explicit PDF page indicator when shown in a citation tooltip.
+// Never guess or infer a page number; return '미확인' when absent.
+export function extractCitationPage(raw) {
+  const text = String(raw ?? '');
+  const lines = text.split(/\r?\n/u).map(normalized).filter(Boolean);
+  for (const line of lines) {
+    const match = /^(?:(?:page|페이지|p\.)\s*(\p{Nd}+)(?:\s*(?:\/|of)\s*\p{Nd}+)?|(\p{Nd}+)\s*(?:쪽|페이지))\.?$/iu.exec(line);
+    if (match) return match[1] ?? match[2];
+  }
+  const inline = /\b(?:page|p\.)\s*(\d{1,5})\b|(\d{1,5})\s*(?:페이지|쪽)/iu.exec(text);
+  if (inline) return inline[1] ?? inline[2];
+  return '미확인';
+}
+
+export async function verifyPrivateNotebookSharing(notebook, ownerEmail) {
+  const share = notebook.getByRole('button', {name: UI.share});
+  await share.waitFor({state: 'visible', timeout: 12000});
+  await share.click();
+  const dialog = notebook.locator('mat-dialog-container:visible, [role="dialog"]:visible')
+    .filter({has: notebook.locator('.recipient-email')}).last();
+  try {
+    const row = dialog.locator('.recipient-email');
+    await row.first().waitFor({state: 'visible'});
+    if (await row.count() !== 1 || normalized(await row.innerText()).toLowerCase() !== ownerEmail.toLowerCase())
+      fail('private_owner_unverified');
+    const roles = (await dialog.getByRole('combobox').allInnerTexts()).map(normalized);
+    if (roles.length !== 2 || !roles.some(r => UI.restricted.test(r)) || !roles.some(r => UI.owner.test(r)))
+      fail('sharing_unverified');
+  } finally {
+    await dialog.getByRole('button', {name: UI.close}).click();
+  }
+}
+
+export async function collectCitations(notebook, answerNode, fileName, original, answer, {includeMeta = false} = {}) {
+  const labeledButtons = answerNode.getByRole('button', {name: /^\d+\s*:/});
+  const markerButtons = answerNode.locator('button.citation-marker');
+  let citationControls;
+  let total;
+  if (typeof labeledButtons.or === 'function') {
+    const combined = labeledButtons.or(markerButtons);
+    total = await combined.count();
+    if (!total || total > 100) fail('source_citation_unverified');
+    // If any labeled buttons exist, every labeled button must match the exact fileName.
+    const labeledCount = await labeledButtons.count();
+    if (labeledCount > 0 && fileName) {
+      const labels = await labeledButtons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
+      const citePattern = new RegExp('^(\\d+)\\s*:\\s*' + escapeRE(fileName) + '$');
+      if (labels.some(l => !citePattern.test(normalized(l)))) fail('source_citation_unverified');
+    }
+    citationControls = combined;
+  } else {
+    const labeledCount = await labeledButtons.count();
+    if (labeledCount > 0) {
+      const labels = await labeledButtons.evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText));
+      const citePattern = new RegExp('^(\\d+)\\s*:\\s*' + escapeRE(fileName) + '$');
+      const names = await answerNode.getByRole('button', {name: citePattern}).count();
+      if (!names || names > 100 || names !== labels.length) fail('source_citation_unverified');
+      citationControls = answerNode.getByRole('button', {name: citePattern});
+      total = names;
+    } else {
+      total = await markerButtons.count();
+      if (!total || total > 100) fail('source_citation_unverified');
+      citationControls = markerButtons;
+    }
+  }
   const citations = [];
-  const citationControls = answerNode.getByRole('button', {name:citePattern});
-  for (let i=0; i<names; ++i) {
+  for (let i = 0; i < total; ++i) {
     const element = citationControls.nth(i);
     const index = normalized(await element.innerText());
+    if (!/^\d+$/.test(index)) fail('source_citation_unverified');
     await element.click();
     const panel = notebook.locator('nb-popover-content.citation-tooltip:visible');
-    await panel.waitFor({state:'visible'});
+    await panel.waitFor({state: 'visible', timeout: 8000});
     const title = normalized(await panel.locator('.citation-tooltip-title').innerText());
-    if (title !== fileName) fail('source_citation_unverified');
+    if (fileName && title !== fileName) {
+      await notebook.keyboard.press('Escape').catch(() => {});
+      fail('source_citation_unverified');
+    }
     const body = await panel.locator('.citation-tooltip-text').innerText();
-    const quote = originalQuote(body, original, answer);
-    if (!quote || !/^\d+$/.test(index)) fail('source_citation_unverified');
-    if (!citations.some(c=>c.title===title && c.quote===quote)) citations.push({title,quote});
+    const page = extractCitationPage(body);
+    const quote = original ? originalQuote(body, original, answer) : normalized(body).slice(0, 2048);
+    if (!quote) {
+      await notebook.keyboard.press('Escape').catch(() => {});
+      fail('source_citation_unverified');
+    }
+    const entry = includeMeta
+      ? {number: Number(index), title, quote, page, verifiedAgainstOriginal: !!original}
+      : {title, quote};
+    if (!citations.some(c => c.title === title && c.quote === quote)) citations.push(entry);
     await notebook.keyboard.press('Escape');
-    await panel.waitFor({state:'hidden',timeout:4000});
+    await panel.waitFor({state: 'hidden', timeout: 4000});
   }
-  if (citations.length > 30) fail('source_citation_unverified');
+  if (!citations.length || citations.length > 30) fail('source_citation_unverified');
   return citations;
 }
 
@@ -307,15 +384,32 @@ export async function executeOnNotebook(notebook, gemini, settings, job, bytes, 
   if ((await submitted.innerText()).trim()!==job.question || await userTurns.count()!==baseline+1) fail('question_unverified');
   const response=submitted.locator('xpath=ancestor::chat-message[1]/following-sibling::*[1][self::chat-message]')
     .locator('.to-user-message-inner-content .message-text-content');
-  await response.getByRole('button',{name:new RegExp('^\\d+\\s*:\\s*'+escapeRE(job.fileName)+'$')}).first()
+  await response.getByRole('button',{name:new RegExp('^\\d+\\s*:\\s*'+escapeRE(job.fileName)+'$')})
+    .or(response.locator('button.citation-marker')).first()
     .waitFor({state:'visible',timeout:150000});
   await notebook.getByRole('button',{name:UI.stop}).waitFor({state:'hidden',timeout:150000});
   const body = response.locator('labs-tailwind-doc-viewer');
-  const answer=(await (await body.count() === 1 ? body : response).innerText()).trim();
+  const answer=cleanAnswerText(await (await body.count() === 1 ? body : response).innerText());
   if (!answer || answer.length>24000 || await userTurns.count()!==baseline+1) fail('answer_unverified');
   const citations=await collectCitations(notebook,response,job.fileName,original,answer);
   await verifyOwnerPages(notebook,gemini,settings);
   if (await userTurns.count()!==baseline+1 || notebookId(notebook.url())!==notebookId(settings.notebookUrl)) fail('notebook_changed');
+  // Collect stable data-source-id only if exposed uniquely for this uploaded source; never use transient DOM id.
+  const sourceId = await notebook.evaluate(targetName => {
+    const rows = Array.from(document.querySelectorAll('[data-testid="source-item"], .single-source-container'));
+    const topRows = rows.filter(r => !rows.some(o => o !== r && typeof o.contains === 'function' && o.contains(r)));
+    const ids = [];
+    for (const row of topRows) {
+      const btn = row.querySelector('button[aria-label]');
+      const cb = row.querySelector('input[type="checkbox"], [role="checkbox"]');
+      const title = btn?.getAttribute('aria-label')?.trim() ||
+        (cb?.getAttribute('aria-label') || '').replace(/\s+선택$/u, '').replace(/^Select\s+/iu, '').trim();
+      if (title !== targetName) continue;
+      const stable = row.getAttribute('data-source-id')?.trim() || null;
+      if (stable) ids.push(stable);
+    }
+    return ids.length === 1 ? ids[0] : null;
+  }, job.fileName).catch(() => null);
   return {outcome:'completed',notebookUrl:settings.notebookUrl,notebookTitle:settings.notebookTitle,question:job.question,
-    sourceSha256:job.sha256,sourceTitle:job.fileName,ownerMatched:true,restricted:true,answer,citations};
+    sourceSha256:job.sha256,sourceTitle:job.fileName,...(sourceId?{sourceId}:{}),ownerMatched:true,restricted:true,answer,citations};
 }

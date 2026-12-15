@@ -97,6 +97,11 @@ jobs:
           CI: 'true'
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/*.test.mjs jh-server/owner-setup/notebooklm-worker/*.test.mjs jh-server/owner-setup/ordinary-peer/ordinary-peer.test.mjs jh-server/owner-setup/ordinary-peer/owner-pin.test.mjs
+      - name: Verify Phase 2 reuse, review and real Chromium DOM suites explicitly
+        env:
+          CI: 'true'
+        run: |
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm/phase2-reuse-bridge.test.mjs jh-server/owner-setup/notebooklm-worker/phase2-review.test.mjs jh-server/owner-setup/notebooklm-worker/phase2-reuse.test.mjs
   station-windows-installer:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -125,14 +130,14 @@ jobs:
         run: |
           node --test --test-concurrency=1 jh-server/owner-setup/station-web-worker/worker.test.mjs jh-server/owner-setup/station-web-worker/setup-client.test.mjs jh-server/owner-setup/station-web-worker/windows-native.test.mjs jh-server/owner-setup/station-web-worker/installer-native.test.mjs jh-server/owner-setup/station-web-worker/bundled-installer-native.test.mjs jh-server/owner-setup/station-web-worker/managed-runtime.test.mjs jh-server/owner-setup/station-web-worker/runtime-builder.test.mjs jh-server/owner-setup/station-web-worker/repair-search.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify NotebookLM process locking and Windows logon task
+      - name: Verify NotebookLM process locking, Phase 2 review/reuse (Chromium) and Windows logon task
         shell: powershell
         env:
           CI: 'true'
         run: |
           # The real encrypted server queue enforces POSIX file permissions;
           # its full host/Drive integration suite runs in the Linux job above.
-          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm-worker/auto-start.test.mjs jh-server/owner-setup/notebooklm-worker/watch-lock.test.mjs jh-server/owner-setup/notebooklm-worker/station-check.test.mjs jh-server/owner-setup/notebooklm-worker/drive-oauth.test.mjs jh-server/owner-setup/notebooklm-worker/drive-consent.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm-worker/auto-start.test.mjs jh-server/owner-setup/notebooklm-worker/watch-lock.test.mjs jh-server/owner-setup/notebooklm-worker/station-check.test.mjs jh-server/owner-setup/notebooklm-worker/drive-oauth.test.mjs jh-server/owner-setup/notebooklm-worker/drive-consent.test.mjs jh-server/owner-setup/notebooklm-worker/phase2-review.test.mjs jh-server/owner-setup/notebooklm-worker/phase2-reuse.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the existing-Node update delivery from reviewed Git inputs
         shell: powershell

@@ -6,10 +6,21 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as pause} from 'node:timers/promises';
 import {credential, checkProfile, digest, localSettings, MAX_PDF, pdfText, reserve, validJob} from './local.mjs';
 import {checkPdfReader, readPdf} from './pdf-reader.mjs';
-import {executeOnNotebook, verifyOwnerPages} from './session.mjs';
-import {bindPrivateDriveTransport,createPrivateDriveReader,validSource} from './drive-handoff.mjs';
-import {enrollDriveOAuth,hasDriveOAuth,loadEnrolledDriveClient} from './drive-oauth.mjs';
+import {activeAccount, executeOnNotebook, notebookId, verifyOwnerPages} from './session.mjs';
+import {bindPrivateDriveTransport,createPrivateDriveReader,REUSE_TRANSPORT,validSource} from './drive-handoff.mjs';
+import {diagnoseDriveOAuthHealth,enrollDriveOAuth,hasDriveOAuth,loadEnrolledDriveClient} from './drive-oauth.mjs';
 import {acquireWatchLock} from './watch-lock.mjs';
+import {buildNotebookUrlForSlot,inspectNotebookUiCompatibility,resolveOwnerAccount} from './account-resolver.mjs';
+import {
+  askExistingNotebookSource,
+  classifyExistingSource,
+  discoverOwnerNotebooks,
+  inspectNotebookSources,
+  readExistingNotebookAnswers,
+  readSourceLedger,
+  recordSourceReceipt,
+  verifyNotebookTargetAndSharing,
+} from './notebook-reuse.mjs';
 
 const require=createRequire(import.meta.url);
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -22,7 +33,10 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'worker_probe_rejected','worker_probe_unverified','worker_poll_rejected','worker_poll_unverified',
   'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
   'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable',
-  'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled']);
+  'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled',
+  'existing_source_not_found','existing_answer_not_found','latest_answer_unverified','candidate_selection_stale','duplicate_question_detected',
+  'question_submission_failed','question_submission_unverified','answer_generation_timeout',
+  'notebooklm_ui_changed','invalid_existing_source_job']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 
 // Local last observation, not a process-liveness assertion. Store only fixed
@@ -127,7 +141,7 @@ export async function observeWorkerReady(post){
   return value.status;
 }
 
-export async function runOne({settings, post, ready, run, extract=pdfText, claim=reserve,onPhase=()=>{},shouldStop=()=>false}) {
+export async function runOne({settings, post, ready, run, runReuse, extract=pdfText, claim=reserve,onPhase=()=>{},shouldStop=()=>false}) {
   // Only an authenticated, owner-verified session advertises readiness.
   onPhase('owner_check');await ready();
   if(shouldStop())return {status:'stopped'};
@@ -139,13 +153,42 @@ export async function runOne({settings, post, ready, run, extract=pdfText, claim
   onPhase('job');
   let bytes, outcome={outcome:'unverified'}, reason;
   try {
-    bytes=validJob(job,settings);
-    delete job.pdfBase64;
-    const original=await extract(bytes,settings.pdfTextExecutable);
-    if (!original?.trim()) throw Error('original_text_unavailable');
-    if (!claim(settings.dir,job.jobId)) throw Error('duplicate_job');
-    outcome=await run(job,bytes,original);
-  } catch (error) {reason=safeReason(error);}
+    if (job.reuseOperation) {
+      if (typeof runReuse!=='function') throw Error('verification_incomplete');
+      if (job.driveVerificationError) throw Error(job.driveVerificationError);
+      let originalText=null;
+      if (typeof job.pdfBase64==='string') {
+        bytes=Buffer.from(job.pdfBase64,'base64');
+        delete job.pdfBase64;
+        if(!validSource(job.driveSource)||bytes.length!==job.driveSource.byteLength||digest(bytes)!==job.driveSource.sha256)
+          throw Error('original_digest_unverified');
+        originalText=await extract(bytes,settings.pdfTextExecutable);
+      }
+      if (job.reuseOperation==='ask_existing_source' && !claim(settings.dir,job.jobId)) throw Error('duplicate_job');
+      outcome=await runReuse(job,originalText);
+    } else {
+      bytes=validJob(job,settings);
+      delete job.pdfBase64;
+      const original=await extract(bytes,settings.pdfTextExecutable);
+      if (!original?.trim()) throw Error('original_text_unavailable');
+      if (!claim(settings.dir,job.jobId)) throw Error('duplicate_job');
+      outcome=await run(job,bytes,original);
+      if (outcome?.outcome==='completed' && outcome.sourceId) {
+        try {
+          recordSourceReceipt(settings.dir,{
+            ownerEmail:settings.ownerEmail,
+            notebookUrl:outcome.notebookUrl??settings.notebookUrl,
+            sourceId:outcome.sourceId??null,
+            driveFileId:job.driveSource?.fileId??null,
+            fileName:job.fileName,
+            byteLength:job.byteLength,
+            sha256:job.sha256,
+            jobId:job.jobId,
+          });
+        } catch {}
+      }
+    }
+  } catch (error) {reason=safeReason(error);if(job.reuseOperation)outcome={outcome:'unverified',reason};}
   finally {bytes?.fill(0);delete job.pdfBase64;}
   onPhase('receipt');
   const receipt={operation:'complete',jobId:job.jobId,lease:job.lease,...outcome};
@@ -163,7 +206,7 @@ async function openPages(settings,background=false) {
   try {context=await chromium.launchPersistentContext(settings.profile,{headless:background,acceptDownloads:false,
     ...(settings.browserChannel?{channel:settings.browserChannel}:{})});}
   catch(error) {
-    if (/ProcessSingleton|profile.*in use|existing browser session|directory is already in use/i.test(error.message)) throw Error('profile_busy');
+    if (/ProcessSingleton|profile.*in use|profile.*lock|existing browser session|directory is already in use|Target page, context or browser has been closed|exitCode=21/i.test(error.message)) throw Error('profile_busy');
     throw error;
   }
   try {
@@ -176,9 +219,104 @@ async function openPages(settings,background=false) {
   } catch(error) {await context.close();throw error;}
 }
 
+export async function executeReuseJob(notebook, gemini, settings, job, originalText, driveClient = null) {
+  if (job.reuseOperation === 'find_notebook') {
+    return discoverOwnerNotebooks(notebook, {
+      ownerEmail: settings.ownerEmail,
+      driveClient,
+      query: job.query ?? null,
+      title: job.notebook?.title ?? null,
+      url: job.notebook?.url ?? null,
+    });
+  }
+  const targetUrl = job.notebook?.url ?? settings.notebookUrl;
+  const targetTitle = job.notebook?.title ?? (job.notebook?.url ? null : settings.notebookTitle);
+  const account = await resolveOwnerAccount(notebook, {
+    ownerEmail: settings.ownerEmail,
+    targetUrl,
+    driveClient,
+  });
+  if (!account.ownerMatched) return {outcome: 'unverified', reason: account.status};
+
+  if (job.reuseOperation === 'find_source') {
+    // Verify active owner, exact target URL ID, visible title, and restricted single-owner sharing
+    // BEFORE reading or returning any source list. Never return existingSources on failure.
+    let verifiedTarget;
+    try {
+      verifiedTarget = await verifyNotebookTargetAndSharing(notebook, {
+        ownerEmail: settings.ownerEmail,
+        expectedNotebookUrl: targetUrl,
+        expectedNotebookTitle: targetTitle,
+        requirePrivateShare: true,
+      });
+    } catch (error) {
+      return {outcome: 'unverified', reason: safeReason(error)};
+    }
+    const sources = await inspectNotebookSources(notebook);
+    try {
+      await activeAccount(notebook, settings.ownerEmail);
+      if (notebookId(notebook.url()) !== verifiedTarget.notebookId) throw Error('other_provider_page');
+    } catch (error) {
+      return {outcome: 'unverified', reason: safeReason(error)};
+    }
+    const receipts = settings?.dir ? readSourceLedger(settings.dir) : [];
+    const classification = classifyExistingSource({
+      ownerEmail: settings.ownerEmail,
+      notebookId: verifiedTarget.notebookId,
+      existingSources: sources,
+      candidate: job.driveSource ?? {fileName: job.sourceTitle ?? job.fileName, sourceId: job.sourceId ?? null},
+      receipts,
+      driveVerified: !!originalText,
+    });
+    return {
+      outcome: 'completed',
+      ownerMatched: true,
+      restricted: true,
+      notebookId: verifiedTarget.notebookId,
+      notebookUrl: verifiedTarget.notebookUrl,
+      notebookTitle: verifiedTarget.notebookTitle,
+      existingSources: sources,
+      classification,
+    };
+  }
+  if (job.reuseOperation === 'read_existing_answer') {
+    return readExistingNotebookAnswers(notebook, {
+      ownerEmail: settings.ownerEmail,
+      expectedNotebookUrl: targetUrl,
+      expectedNotebookTitle: targetTitle,
+      targetSourceTitle: job.sourceTitle ?? job.driveSource?.fileName ?? null,
+      originalText,
+      questionQuery: job.questionQuery ?? null,
+      selectedTurnIndex: Number.isSafeInteger(job.selectedTurnIndex) ? job.selectedTurnIndex : null,
+      expectedQuestion: job.expectedQuestion ?? null,
+      requirePrivateShare: true,
+    });
+  }
+  if (job.reuseOperation === 'ask_existing_source') {
+    const effectiveSettings = {
+      ...settings,
+      notebookUrl: buildNotebookUrlForSlot(targetUrl, {
+        origin: account.resolvedOrigin ?? 'https://notebook.google.com',
+        authUser: account.resolvedAuthUser,
+      }),
+      ...(targetTitle ? {notebookTitle: targetTitle} : {}),
+    };
+    return askExistingNotebookSource(notebook, gemini, effectiveSettings, {
+      fileName: job.sourceTitle ?? job.fileName,
+      question: job.question,
+      confirmReuse: job.confirmReuse === true,
+      driveSource: job.driveSource ?? null,
+      sourceId: job.sourceId ?? null,
+      sha256: job.driveSource?.sha256 ?? job.sha256 ?? null,
+      byteLength: job.driveSource?.byteLength ?? job.byteLength ?? null,
+    }, originalText);
+  }
+  throw Error('invalid_existing_source_job');
+}
+
 // A readiness observation can cover one idle poll. Never keep the browser profile
 // open between polls; every actual job reopens the profile and rechecks both owners.
-export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings),onPhase=()=>{},shouldStop=()=>false}={}) {
+export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings),drive=null,onPhase=()=>{},shouldStop=()=>false}={}) {
   let observed=-Infinity;
   return async ()=>{
     if(shouldStop())return {status:'stopped'};
@@ -231,10 +369,20 @@ export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=
         }
       }
     };
+    const runReuse=async(job,originalText)=>{
+      for (let attempt=0; ;attempt++) {
+        try {
+          return await visit((notebook,gemini)=>executeReuseJob(notebook,gemini,settings,job,originalText,drive));
+        } catch(error) {
+          if (error.message!=='profile_busy' || attempt>=5) throw error;
+          await delay(20000);
+        }
+      }
+    };
     // Only after a verified work_available observation may the original
     // claim/receipt protocol run. Unknown claim or completion never retries
     // as new work. Preserve the existing identical-receipt retry.
-    return runOne({settings,post,ready:async()=>{},run,extract,onPhase,shouldStop});
+    return runOne({settings,post,ready:async()=>{},run,runReuse,extract,onPhase,shouldStop});
   };
 }
 
@@ -255,13 +403,13 @@ export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>rea
   const sleeping=new AbortController();
   let state='created',phase='startup',lastOutcome=null,reason=null,stopRequested=false;
   let running=null,checking=null,needsReconciliation=false;
-  let driveReadiness={ownerVerified:false,receiverReady:false,observedAt:0};
+  let driveReadiness={ownerVerified:false,receiverReady:false,transport:null,observedAt:0};
   const onReadiness=value=>{
     // A delayed server ACK must not refresh the earlier Drive owner check.
     const observedAt=value.ownerVerified&&driveReadiness.ownerVerified?driveReadiness.observedAt:Date.now();
     driveReadiness={...value,observedAt};
   };
-  const workerPost=driveClientBound?bindPrivateDriveTransport({post,drive,settings,onReadiness}):post;
+  const workerPost=driveClientBound?bindPrivateDriveTransport({post,drive,settings,onReadiness,transport:REUSE_TRANSPORT}):post;
   const emit=value=>{try{log(value);}catch{}};
   const report=(status,detail=null)=>{
     try{writeWatchObservation(settings.dir,phase,status,detail);}
@@ -272,7 +420,8 @@ export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>rea
     const age=Date.now()-driveReadiness.observedAt,fresh=age>=0&&age<60000;
     return {status:state,phase,lastOutcome,reason,stopRequested,needsReconciliation,driveClientBound,
       driveOwnerVerified:fresh&&driveReadiness.ownerVerified,
-      privateDriveReceiverReady:state==='running'&&!stopRequested&&fresh&&driveReadiness.receiverReady};
+      privateDriveReceiverReady:state==='running'&&!stopRequested&&fresh&&driveReadiness.receiverReady,
+      reuseReceiverReady:state==='running'&&!stopRequested&&fresh&&driveReadiness.receiverReady&&driveReadiness.transport===REUSE_TRANSPORT};
   };
   const stopped=()=>({status:'stopped',lastOutcome,needsReconciliation});
   async function loop(){
@@ -280,7 +429,7 @@ export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>rea
     try{
       release=acquireWatchLock(settings.dir);
       state='running';report('starting');
-      const poll=watchPoll(settings,workerPost,visit,{extract,onPhase,shouldStop:()=>stopRequested});
+      const poll=watchPoll(settings,workerPost,visit,{extract,drive,onPhase,shouldStop:()=>stopRequested});
       let lastStatus,waits=0;
       while(!stopRequested){
         const result=await poll();
@@ -436,7 +585,36 @@ function readSourceDescriptorFile(filePath){
 }
 
 export async function main(command,path,extraPath) {
-  if (!['--enroll','--check','--once','--watch','--probe','--watch-status','--drive-enroll','--drive-check','--drive-source-check'].includes(command)) throw Error('invalid_settings');
+  if (!['--enroll','--check','--once','--watch','--probe','--watch-status','--drive-enroll','--drive-check','--drive-source-check','--diagnose-recovery','--read-existing'].includes(command)) throw Error('invalid_settings');
+  if (command==='--diagnose-recovery') {
+    const settings=localSettings(path,{createState:false});
+    const observation=readWatchObservation(settings.dir);
+    const oauth=diagnoseDriveOAuthHealth(settings);
+    const ledgerCount=readSourceLedger(settings.dir).length;
+    return {status:'recovery_diagnostics',readOnly:true,startsNewWork:false,observation,oauth,ledgerCount};
+  }
+  if (command==='--read-existing') {
+    const settings=localSettings(path,{createState:false});
+    checkPdfReader(settings);
+    const enrolled=hasDriveOAuth(settings.dir)?loadEnrolledDriveClient(settings):null;
+    try{
+      return await visitPages(settings,true,async notebook=>{
+        const discovery=await discoverOwnerNotebooks(notebook,{ownerEmail:settings.ownerEmail,driveClient:enrolled?.drive??null,title:settings.notebookTitle,url:settings.notebookUrl});
+        const ui=await inspectNotebookUiCompatibility(notebook);
+        const resolvedUrl=discovery.selected?.url??settings.notebookUrl;
+        await notebook.goto(resolvedUrl,{waitUntil:'domcontentloaded',timeout:25000});
+        const readback=await readExistingNotebookAnswers(notebook,{
+          ownerEmail:settings.ownerEmail,
+          expectedNotebookUrl:resolvedUrl,
+          expectedNotebookTitle:settings.notebookTitle,
+          targetSourceTitle:extraPath||null,
+          requirePrivateShare:true,
+        });
+        const notebookUi=await inspectNotebookUiCompatibility(notebook);
+        return {status:'existing_readback_verified',readOnly:true,startsNewWork:false,discovery,homeUi:ui,notebookUi,readback};
+      });
+    }finally{enrolled?.close?.();}
+  }
   if (command==='--watch') {
     const settings=localSettings(path,{createState:false});
     const host=hasDriveOAuth(settings.dir)?createEnrolledDriveWorkerHost({settingsPath:path}):createNotebookWorkerHost({settingsPath:path});
@@ -480,7 +658,8 @@ if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1]))
   try {
     const cmd=process.argv[2];
     const expectsFive=['--drive-enroll','--drive-source-check'].includes(cmd);
-    if (process.argv.length!==(expectsFive?5:4)) throw Error('invalid_settings');
+    const optionalFive=cmd==='--read-existing';
+    if (optionalFive?![4,5].includes(process.argv.length):process.argv.length!==(expectsFive?5:4)) throw Error('invalid_settings');
     const status=await main(cmd,process.argv[3],process.argv[4]);
     console.log(JSON.stringify(status));
     if (status.status==='unverified') process.exitCode=2;

@@ -76,12 +76,13 @@ export function hasDriveOAuth(dir){
 
 function validateOAuthRecord(record,expectedOwner){
   if(!record||typeof record!=='object'||Array.isArray(record))fail('drive_owner_unverified');
-  const allowed=['version','ownerEmail','clientId','clientSecret','refreshToken','scope'];
+  const allowed=['version','ownerEmail','clientId','clientSecret','refreshToken','scope','enrolledAt'];
   if(Object.keys(record).some(k=>!allowed.includes(k)))fail('drive_owner_unverified');
   if(record.version!==1||record.scope!==DRIVE_READONLY_SCOPE||
      !cleanLine(record.ownerEmail,320)||!sameOwner(record.ownerEmail,expectedOwner)||
      !cleanLine(record.clientId,256)||!cleanLine(record.refreshToken,4096)||
-     (record.clientSecret!==undefined&&record.clientSecret!==null&&!cleanLine(record.clientSecret,512)))
+     (record.clientSecret!==undefined&&record.clientSecret!==null&&!cleanLine(record.clientSecret,512))||
+     (record.enrolledAt!==undefined&&(!Number.isSafeInteger(record.enrolledAt)||record.enrolledAt<0)))
     fail('drive_owner_unverified');
   return {
     version:1,
@@ -90,6 +91,7 @@ function validateOAuthRecord(record,expectedOwner){
     ...(record.clientSecret?{clientSecret:record.clientSecret}:{}),
     refreshToken:record.refreshToken,
     scope:DRIVE_READONLY_SCOPE,
+    ...(record.enrolledAt!==undefined?{enrolledAt:record.enrolledAt}:{}),
   };
 }
 
@@ -343,6 +345,60 @@ export function loadEnrolledDriveClient(settings,{dpapi=defaultDpapi,platform=pr
   return createOfficialDriveClient({record,ownerEmail:settings.ownerEmail,http,now});
 }
 
+// Feature G: Read-only Drive OAuth health and External/Testing 7-day expiry diagnostics.
+// Never returns tokens, client secrets, client IDs, or owner emails.
+export function diagnoseDriveOAuthHealth(settings,{dpapi=defaultDpapi,platform=process.platform,now=Date.now}={}){
+  const base={
+    readOnly:true,
+    testingAppExpiryRisk:true,
+    testingAppRefreshWindowDays:7,
+    affectsLegacyAttachmentPdf:false,
+    affectsPublicWeb:false,
+    appPublishingChanged:false,
+  };
+  if(!hasDriveOAuth(settings?.dir)){
+    return {...base,enrolled:false,status:'drive_oauth_not_enrolled',estimatedDaysSinceEnroll:null,refreshLikelyExpired:false,
+      recoveryHint:'node worker.mjs --drive-enroll "<owner.local.json>" "<client_secret.json>"'};
+  }
+  try{
+    const record=readDriveOAuthRecord(settings,{dpapi,platform});
+    const st=lstatSync(join(settings.dir,DRIVE_OAUTH_FILE));
+    const enrolledAt=record.enrolledAt??Math.floor(st.mtimeMs);
+    const elapsedDays=Math.max(0,Math.floor((now()-enrolledAt)/(24*60*60*1000)));
+    const refreshLikelyExpired=elapsedDays>=7;
+    const expiryWarningSoon=elapsedDays>=5;
+    return {
+      ...base,
+      enrolled:true,
+      status:refreshLikelyExpired?'refresh_expiry_risk_high':expiryWarningSoon?'refresh_expiry_warning':'enrolled_healthy',
+      scope:DRIVE_READONLY_SCOPE,
+      estimatedDaysSinceEnroll:elapsedDays,
+      refreshLikelyExpired,
+      expiryWarningSoon,
+      recoveryHint:'node worker.mjs --drive-enroll "<owner.local.json>" "<client_secret.json>"',
+    };
+  }catch(error){
+    return {
+      ...base,
+      enrolled:true,
+      status:error?.message==='credential_protection_unavailable'?'dpapi_unavailable':'drive_oauth_unreadable',
+      estimatedDaysSinceEnroll:null,
+      refreshLikelyExpired:true,
+      recoveryHint:'node worker.mjs --drive-enroll "<owner.local.json>" "<client_secret.json>"',
+    };
+  }
+}
+
+export function classifyDriveError(error){
+  const code=error?.message??'';
+  if(code==='drive_owner_unverified')return {category:'oauth_token_expired_or_revoked',recoverableByReenroll:true,transient:false};
+  if(code==='drive_read_unavailable')return {category:'network_or_provider_transient',recoverableByReenroll:false,transient:true};
+  if(code==='drive_metadata_unverified')return {category:'drive_metadata_or_sharing_mismatch',recoverableByReenroll:false,transient:false};
+  if(code==='drive_bytes_unverified')return {category:'drive_bytes_integrity_mismatch',recoverableByReenroll:false,transient:false};
+  if(code==='drive_oauth_not_enrolled')return {category:'oauth_not_enrolled',recoverableByReenroll:true,transient:false};
+  return {category:'unknown_drive_failure',recoverableByReenroll:false,transient:false};
+}
+
 // Keep the URL out of command syntax and the launcher command line.
 export function openDriveConsent(url,{platform=process.platform,root=process.env.SystemRoot,spawn=spawnSync}={}){
   const parsed=new URL(url);
@@ -487,6 +543,7 @@ export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=op
       ...(clientSecret?{clientSecret}:{}),
       refreshToken:tokenPayload.refresh_token,
       scope:DRIVE_READONLY_SCOPE,
+      enrolledAt:Date.now(),
     },{dpapi,platform});
 
     return {status:'drive_oauth_enrolled',scope:DRIVE_READONLY_SCOPE,ownerMatched:true};
