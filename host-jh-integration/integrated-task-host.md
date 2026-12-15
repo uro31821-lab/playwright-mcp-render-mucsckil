@@ -91,3 +91,13 @@ CLI는 connector 인증 정보나 네트워크 구현을 갖지 않는다. 현�
 일반 대화에서 “금요일 모임 정산 보여줘”, “식비 합계”, “관리비 내역 보여줘”는 전용 조회 경로로 보낸다. 현재 회차 식비와 전체 관리비를 구분한다. 과거 특정 월, 정정, 납부, 혼합 요청은 이 경로로 처리하지 않는다.
 
 부모는 개인용 설정에 고정한 두 원장의 ID와 이름을 사용한다. 채팅 본문에서 파일 ID를 얻지 않는다. `ledger-chat.mjs --host-config <절대 설정 경로>`의 표준 입력에 한 줄 JSON으로 text 하나만 전달한다. LEDGER_READ 호출 한 건의 fileId가 요청한 원장과 같은지 확인하고 인증된 Library read로 해당 ID를 full 모드로 읽는다. 원본 응답의 results를 포함한 객체를 result에 넣고 callId와 함께 한 줄로 돌려준다. ready이면 title과 lines를 표시한다. unmatched이면 일반 흐름으로 돌아가며 blocked이면 원장 확인이 필요하다고 안내한다. 조회 실패나 빈 원장을 잔액 0원, 미납, 정산 완료로 바꾸지 않는다. 이 경로에는 쓰기 권한이 없다.
+
+### Durable ledger sessions
+
+개인 원장 입력·정정 시 설치된 허브 references/personal-ledger-bindings.json의 guardFileId와 원장 구성을 읽는다. 인증된 부모에서 ledger-session.mjs의 sessionConfig(bindings, context)로 현재 사용자의 원문 한 건과 업무, 대화, 원장 버전을 고정한다. 개발 요청이나 인용한 예시를 입력으로 사용하지 않는다. 금액·날짜·정정 대상·당사자가 불분명하면 임의로 채우지 않는다.
+
+runLedgerSession({config, guardStore, readCurrent, replaceCurrent})에서 guardStore는 기존 createLibraryConnectorAdapter를 해당 중복 방지 파일 하나에만 연결한다. 교체 파일은 원래 이름을 유지한다. readCurrent와 replaceCurrent는 지정한 개인 원장 한 개의 원본 응답과 버전 조건부 교체에만 연결한다. preview는 양쪽 원본을 수정하지 않는다. 확인된 쓰기 범위가 있을 때만 persist를 호출한다.
+
+교체 직전 DISPATCHING 기록을 별도로 저장하고 다시 읽는다. 응답 중단 시 기존 sourceRef, eventId, taskId, threadRef, expectedRevision, expectedStoreVersion과 원래 입력을 유지한다. 실행 점유 기간이 끝나면 reconcile로만 대조한다. 점유 중이거나 결과가 불분명하면 재전송하지 않는다. 중복 방지 파일이 없거나 손상된 경우 임의로 다시 만들지 않는다.
+
+명령행 호스트는 ledger-session-cli.mjs --bindings <설치된 개인 구성 절대경로> --host-context <현재 호스트 문맥 절대경로>를 사용한다. 문맥은 mode, action, entry, expectedStoreVersion, taskId, threadRef, workspaceDirectory, sourceRef, allowLedgerWrite로 구성한다. 표준 입력은 GUARD_READ, GUARD_CAS, LEDGER_READ, LEDGER_CAS에 대한 callId와 result 응답만 받는다. 부모는 대상과 버전을 별도로 대조하고 허용한 호출만 전달한다.
