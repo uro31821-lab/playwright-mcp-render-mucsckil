@@ -85,3 +85,9 @@ CLI는 connector 인증 정보나 네트워크 구현을 갖지 않는다. 현�
 - 인증된 부모가 ledger-parent.mjs의 createLedgerParent에 config, readCurrent, replaceCurrent, signingKey를 전달한다. readCurrent와 replaceCurrent는 인증된 원본 도구 응답을 반환한다. 각 host_call에 service(operation,args)를 호출하고 원 callId로 응답한다. 오류 시 같은 변경을 다시 보내지 않는다.
 - 설정에는 mode, ledger(name, libraryFileId, ledgerId, providerId, ownerScope), trusted(ownerScope, threadRef, taskId, ledgerBindings, sourceScope, allowLedgerWrite), participants, 기존 guardDirectory와 임시 workspaceDirectory를 둔다. 현재 한 입력의 sourceScope는 current_only와 sourceRefs 한 건이다. boundRequest는 호스트가 확인한 원 요청이다. hostPublicKey는 인증된 부모가 제공하는 Ed25519 공개키다. 개인키와 도구는 요청에서 받지 않는다. 서명은 호스트의 재조회 대조에만 해당한다.
 - 기존 중복 방지 기록을 유지한다. 결과가 불명확하면 같은 대상·원 이벤트·원 버전으로 reconcile만 수행한다. 작업 파일이나 서명된 근거가 없으면 보류한다. 완전한 파일을 읽지 못하면 부분 데이터로 갱신하지 않는다. 정정은 원래 항목 ID에 연결한다. 입금 사실은 사용자가 확인한 경우에만 별도 기록한다.
+
+### Read-only ledger chat
+
+일반 대화에서 “금요일 모임 정산 보여줘”, “식비 합계”, “관리비 내역 보여줘”는 전용 조회 경로로 보낸다. 현재 회차 식비와 전체 관리비를 구분한다. 과거 특정 월, 정정, 납부, 혼합 요청은 이 경로로 처리하지 않는다.
+
+부모는 개인용 설정에 고정한 두 원장의 ID와 이름을 사용한다. 채팅 본문에서 파일 ID를 얻지 않는다. `ledger-chat.mjs --host-config <절대 설정 경로>`의 표준 입력에 한 줄 JSON으로 text 하나만 전달한다. LEDGER_READ 호출 한 건의 fileId가 요청한 원장과 같은지 확인하고 인증된 Library read로 해당 ID를 full 모드로 읽는다. 원본 응답의 results를 포함한 객체를 result에 넣고 callId와 함께 한 줄로 돌려준다. ready이면 title과 lines를 표시한다. unmatched이면 일반 흐름으로 돌아가며 blocked이면 원장 확인이 필요하다고 안내한다. 조회 실패나 빈 원장을 잔액 0원, 미납, 정산 완료로 바꾸지 않는다. 이 경로에는 쓰기 권한이 없다.
