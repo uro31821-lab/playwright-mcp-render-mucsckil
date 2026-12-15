@@ -127,3 +127,11 @@ route=choices이면 choicesRequest를 같은 인증·대화의 jh_a2ui_choices�
 인증된 부모 호스트는 기존 Tasks 읽기와 EVIDENCE_READ_CURRENT를 사용한다. 접근 거부·삭제·철회가 원본에서 명시적으로 확인될 때에만 해당 fileId와 state(access_denied, deleted, withdrawn)를 전달한다. 실패·누락·부분 읽기는 권한 변경이나 철회로 추정하지 않는다. KMS_READ는 전용 파일만 허용한다. KMS_REPLACE_IF_VERSION은 개발 진행 기록 저장 범위에서만 kms_sync와 allowEvidenceSync=true로 사용한다. 기존 Library 어댑터의 파일명 보존, 버전 조건, 저장 후 독립 재조회를 유지한다. 응답이 불확실하면 재전송 전에 원본부터 조회한다.
 
 nextReview의 blocked는 접근·철회 검토, compare는 정정 전후 비교, verify는 원자료 확인, candidates는 검토할 출처, duplicates는 중복 참조다. 기존 중지와 미확정 결과 확인을 우선한다. 철회나 접근 거부 이후 자동 복구하지 않는다. 현재 범위는 최근 다섯 완료 단계다. 조회된 텍스트 해시와 버전만 일치해도 업무 사실을 확정하거나 원문을 자동 재사용하지 않는다.
+
+### Scoped memory handoff
+
+“이어서 개발해”, “에비서 개발 근거 확인”, “최근 개발 병합 확인”에서 현재 개발 업무와 인증 범위가 일치하면 chatgpt-task-cli.mjs의 memory_handoff를 사용한다. 전달할 표준 입력은 op 한 필드다. 허브 references/development-evidence-binding.json의 현재 taskId와 호스트 결속을 대조하고 memoryHashes, knowledgeHashes, kmsFileId, developmentTarget을 사용한다. 업무 원장의 실제 담당자와 상태를 manager.continue로 읽기 전용 확인한다. 별도 업무나 선택을 만들지 않는다.
+
+호스트는 실제 의도를 구분해 memoryInvocation에 intent=assist 또는 reference, basis=direct 또는 contextual_user_request, currentOnly=false를 넣는다. 인용·가정·부정·현재 입력만 사용하는 요청에는 기억을 연결하지 않는다. memoryStates는 같은 사용자에게 허용된 기존 상태만 공급하며 없으면 비워 둔다. 상담 원문을 전달하지 않는다.
+
+기존 KMS 읽기 호출 외에 DEVELOPMENT_PULL_READ는 현재 업무의 바로 그 단계에 연결된 지정 저장소 PR 번호에 한해 get_pr_info로 조회한다. number, url, base, merged, merge_commit_sha만 응답한다. 확인 실패 시 해당 항목만 보류한다. 파일이나 대화 속 임의 링크를 호출하지 않는다. 접근 제한·정정 검토·다른 조건은 원본 인용에서 제외한다. 참조 일치는 검토용이며 내용의 자동 채택이 아니다. GitHub 병합, 배포, 실기기 성공을 구분한다.

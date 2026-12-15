@@ -446,7 +446,12 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
       default: fail('TASK_HOST_OPERATION_UNSUPPORTED');
     }
   }
-  return Object.freeze({ run, view, recordProgress, continueTask: raw => continueTask(raw), inspectEvent,
+  async function reviewAssignment(){
+    const snapshot=await read();
+    boundTask(snapshot);
+    return continuation(snapshot,{kind:'continue'});
+  }
+  return Object.freeze({ run, view, reviewAssignment, recordProgress, continueTask: raw => continueTask(raw), inspectEvent,
     capabilities: Object.freeze({ createsTask: false, createsMenu: false, createsGoalRun: false,
       executesSelectedAction: false, declaresWorkflowComplete: false, provesPlatformAuthentication: false }) });
 }
