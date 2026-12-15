@@ -109,3 +109,13 @@ runLedgerSession({config, guardStore, readCurrent, replaceCurrent})에서 guardS
 단순 조회는 기존 읽기 경로, 과거 검산은 HISTORY_READ로 지정한 검산표 한 개의 full 응답을 사용한다. 그 밖의 호출은 기존 세션 절차를 따른다. 단순 조회 LEDGER_READ는 fileId, 입력 대조는 read 배열을 사용하며 모두 지정 ID 하나만 허용한다. 과거 표 버전·내용 변경, 중복, 정정 대상 불명은 보류한다.
 
 proposed인 경우에만 before와 after를 표시한다. hostOnly는 사용자에게 출력하지 않는다. 원래 업무에 미리보기와 원문을 유지하고 1번 저장, 2번 취소를 제시한다. 2번은 저장 없이 종료한다. 실제 현재 메뉴와 원문이 확인된 1번 선택에만 부모가 기존 fingerprint를 approvedFingerprint에 넣고 allowLedgerWrite=true, action=persist로 같은 원문을 보낸다. 이전 번호를 독립적인 쓰기 명령으로 사용하지 않는다. 원자료나 선택이 달라졌으면 다시 확인한다. 중단 시 hostOnly.context의 원래 버전과 항목으로 기존 세션의 reconcile만 사용한다. 중복 감지 자체를 성공 영수증으로 쓰지 않는다.
+
+### Resume, evidence and original menu selection
+
+“하던 일 이어가”와 “지금 선택할 항목 보여줘”는 현재 업무에 고정한 chatgpt-task-cli.mjs의 resume_view로 시작한다. 활성 업무와 원대화가 맞아야 한다. stopped와 inspect_result가 우선이다. 선택지가 없으면 기존 단계와 다음 할 일을 보여 준다. 관리용 현황 순번은 선택으로 사용하지 않는다.
+
+근거 재대조가 필요한 이어보기는 resume_evidence로 요청한다. EVIDENCE_READ_CURRENT는 현재 사용자에게 접근이 허용된 해당 업무의 최근 완료 단계에서 나온 Library 파일만 full로 조회한다. 임의의 외부 주소를 열지 않는다. 원래 응답의 results를 그대로 전달한다. 이전에 확인한 동일 업무의 evidence.rows가 있으면 호스트 설정 previousEvidence로 넣는다. review_change, unavailable, reviewRequired는 해당 항목만 재확인한다. textHash는 조회된 텍스트의 해시다. 원본 바이너리 검증 또는 업무 결과의 성공을 뜻하지 않는다.
+
+route=choices이면 choicesRequest를 같은 인증·대화의 jh_a2ui_choices에 request로 전달한다. 실제 표시한 menu는 호스트에서 displayedMenu로 유지한다. 음식·쇼핑·예약 밖의 메뉴는 기존 번호 경로를 유지한다. 메뉴가 없을 때 생성하지 않는다.
+
+같은 화면에서 실제 사용자가 전달한 jhChoiceSelection.confirmedSelection만 호스트 설정 confirmedSelection으로 보관하고 choose_confirmed를 호출한다. 호스트는 A2UI_CHOICE_RESOLVE에서 현재 요청과 선택을 같은 인증의 jh_a2ui_choice_resolve에 보내 원본 구조화 응답을 반환한다. 사용자 텍스트로 도구 결과를 대체하지 않는다. 원본 선택값, 메뉴 및 원장 개정이 맞아야 기존 SELECT 저장과 재조회가 가능하다. 충돌 시 다시 표시한다. 응답 유실은 원래 이벤트 inspect_event로 확인한다. 선택 저장은 주문·예약·결제 권한이 아니다.

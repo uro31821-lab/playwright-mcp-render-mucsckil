@@ -67,7 +67,7 @@ export function createTaskViewEnvelope(request) {
 export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScope,
   available, operationsRegistry, source = {}, clock = () => new Date().toISOString(),
   allowedTransitions = ['SELECT'], verifiedEvidenceRefs = [], priorAttempts = [], priorEvents = [],
-  onPreparedEvent = async () => {}, writesEnabled = true, taskBinding, displayedMenu,
+  onPreparedEvent = async () => {}, writesEnabled = true, taskBinding, displayedMenu, confirmedSelection, resolveChoice,
 } = {}) {
   if (!provider || ['read', 'apply', 'inspectEvent'].some(key => typeof provider[key] !== 'function'))
     fail('TASK_HOST_PROVIDER_REQUIRED');
@@ -316,6 +316,63 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
     return { ...base(menu ? 'menu_ready' : 'no_actionable_menu', snapshot), menu,
       readOnly: true, writeAttempted: false, persistentStateChanged: false };
   }
+  // Only a fresh current MENU can produce a choices envelope. No implicit
+  // defaults, task-list numbers or newly invented business tasks.
+  function choiceRequest(snapshot, task) {
+    return {domain:task.lead,source:{
+      ref:'https://chatgpt.com/library?file_id='+encodeURIComponent(snapshot.fileId)+'&account_id=personal',
+      label:projectionSource.label??'JH 업무 원장',ownerScope:scope.ownerScope,
+      threadId:scope.threadId,activeTaskId:task.id,storeRevision:snapshot.state.revision,
+      recordedAt:snapshot.state.updatedAt,observedAt:timestamp(clock())},
+      task:{id:task.id,label:task.label,lead:task.lead,threadId:task.threadId,status:task.status,
+        mode:task.mode,conditionRevision:task.conditionRevision,menu:data(task.menu),pendingEffectIds:[]}};
+  }
+  async function resumeView(input) {
+    fields(input,[]);
+    const snapshot=await read(), task=boundTask(snapshot), menu=currentMenu(snapshot);
+    const pending=Object.values(task.effects).some(e=>['unknown','pending'].includes(e.status));
+    const stopped=taskApi.selectedTaskStop(snapshot.state,task.id).stopRef!==null;
+    const route=stopped?'stopped':pending?'inspect_result':menu?
+      (['food','shopping','reservation'].includes(task.lead)?'choices':'numbered_menu'):
+      task.status==='active'?'current_step':task.status;
+    const steps=task.completedSteps.slice(-5).reverse().map(s=>({
+      id:s.id,label:s.label,evidenceRefs:[...new Set(s.evidenceRefs.filter(ref=>
+        /^https:\/\/chatgpt\.com\/library\?file_id=libfile_[A-Za-z0-9_-]+&account_id=personal$/.test(ref)||
+        /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{40})$/.test(ref)))]}));
+    return {...base('resume_view',snapshot),route,menu,readOnly:true,writeAttempted:false,
+      persistentStateChanged:false,currentStep:task.currentStep,nextStep:task.nextStep,
+      recentSteps:steps,requiresReview:task.reviewStepIds,
+      ...(route==='choices'?{choicesRequest:choiceRequest(snapshot,task)}:{})};
+  }
+  async function chooseConfirmed(input) {
+    fields(input,[]);
+    if(!priorMenu || !confirmedSelection || typeof resolveChoice!=='function')
+      fail('TASK_HOST_CONFIRMED_SELECTION_REQUIRED');
+    const snapshot=await read(), menu=currentMenu(snapshot),task=boundTask(snapshot);
+    if(!menu || !isDeepStrictEqual(menu,priorMenu)||!['food','shopping','reservation'].includes(task.lead))
+      fail('TASK_HOST_MENU_CHANGED');
+    const selection=data(confirmedSelection);
+    const index=task.menu.choices.findIndex(c=>c.id===selection.choiceId);
+    if(index<0 || selection.workflow?.storeRevision!==menu.revision ||
+       selection.workflow.taskId!==task.id || selection.workflow.menuId!==menu.menuId ||
+       selection.workflow.threadId!==scope.threadId || selection.workflow.conditionRevision!==menu.conditionRevision)
+      fail('TASK_HOST_MENU_CHANGED');
+    const response=await resolveChoice({request:choiceRequest(snapshot,task),selection:data(selection)});
+    const verified='selection_checked_against_supplied_snapshot';
+    if(response?.status!==verified || response.readOnly!==true || response.writesState!==false ||
+        response.dispatchesTools!==false || response.authorizesExecution!==false ||
+        response.resolution?.status!==verified) fail('TASK_HOST_RESOLUTION_REQUIRED');
+    const {resolverInput,status,...resolved}=response.resolution;
+    const expected={taskId:task.id,threadId:scope.threadId,menuId:menu.menuId,choiceId:selection.choiceId};
+    if(!isDeepStrictEqual(resolverInput,expected))fail('TASK_HOST_RESOLUTION_MISMATCH');
+    const original=taskApi.resolveMenuSelection(snapshot.state,expected);
+    if(!isDeepStrictEqual(original,resolved)||original.requiresResultInspection!==false||
+        original.nextAction!=='host_review'||original.authorizesExecution!==false||
+        original.externalExecutionAllowed!==false)fail('TASK_HOST_RESOLUTION_MISMATCH');
+    // Re-read after awaiting the authenticated resolver. The original reducer,
+    // journal, version guard and readback remain the only persistence path.
+    return chooseNumber({number:index+1});
+  }
   async function chooseNumber(input) {
     fields(input, ['number'], ['number']);
     if (!priorMenu || !Number.isSafeInteger(input.number) || input.number < 1)
@@ -378,6 +435,8 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
     fields(request, ['op', 'input'], ['op']);
     const input = request.input ?? {};
     switch (request.op) {
+      case 'resume_view': return resumeView(input);
+      case 'choose_confirmed': return chooseConfirmed(input);
       case 'menu_view': return menuView(input);
       case 'choose_number': return chooseNumber(input);
       case 'view': return view(input);
