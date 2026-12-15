@@ -63,6 +63,7 @@ async function fixture(t, { mode = 'meal', behavior = 'normal', attest, authorit
       control.writes.push(clone(args));
       assert.equal(args.library_file_id, fileId);
       assert.ok(isAbsolute(args.file));
+      assert.equal(args.file.split(/[\\/]/).at(-1), fileName);
       assert.equal((await lstat(args.file)).mode & 0o777, 0o600);
       const next = JSON.parse(await readFile(args.file, 'utf8'));
       assert.equal(args.expected_current_version, control.version);

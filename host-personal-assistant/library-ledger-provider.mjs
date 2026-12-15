@@ -352,7 +352,11 @@ export function createLibraryLedgerProvider({
       expectedRevision: before.state.revision, stateDigest: digest(next.state) };
     const directory = await temporary('personal-ledger-write-');
     try {
-      const path = join(directory, 'ledger.json');
+      // Native replacement inherits the basename of the uploaded file.
+      const name = before.name;
+      if (!text(name) || basename(name) !== name || /[\\/]/u.test(name) ||
+          name === '.' || name === '..') fail('library_name_required');
+      const path = join(directory, name);
       await writeFile(path, `${JSON.stringify(next.state)}\n`, { flag: 'wx', mode: 0o600 });
       const verify = verification(binding, cfg);
       const result = await runProtectedJHAction({ ...call,
@@ -360,7 +364,7 @@ export function createLibraryLedgerProvider({
         beforeDispatch: async ({ firstAttempt }) => {
           if (!firstAttempt || trusted.allowLedgerWrite !== true || existingGuard.requireSignature !== true) return false;
           const latest = await fetchCurrent(cfg, binding.mode);
-          return latest.storeVersion === before.storeVersion && latest.state.revision === before.state.revision && exact(latest.state) === exact(before.state);
+          return latest.name === before.name && latest.storeVersion === before.storeVersion && latest.state.revision === before.state.revision && exact(latest.state) === exact(before.state);
         },
         dispatchAction: async () => {
           // An integer zero is deliberately included. No create fallback,
