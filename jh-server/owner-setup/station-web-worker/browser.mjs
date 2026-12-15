@@ -91,7 +91,7 @@ function decodeBody(buffer, encoding) {
 // pinned lookup, certificate verification, byte limit and no browser cookies.
 // No HTTP redirect is forwarded to Chromium; top-level redirects are navigated
 // explicitly below after their destination is checked.
-export function publicResponse(raw, {pins, signal, budget, request = httpsRequest, headers = {}, method = 'GET'}) {
+export function publicResponse(raw, {pins, signal, budget, request = httpsRequest, headers = {}, method = 'GET', slowDocument = false}) {
   const safe = allowedUrl(raw);
   if (!safe || !['GET', 'HEAD'].includes(method)) return Promise.reject(failure('web_navigation_blocked'));
   const url = new URL(safe), address = pins.get(url.hostname);
@@ -117,7 +117,7 @@ export function publicResponse(raw, {pins, signal, budget, request = httpsReques
     try {
       req = request({protocol: 'https:', hostname: url.hostname, servername: url.hostname, port: 443,
         path: url.pathname + url.search, method, headers: outgoing, agent: false, maxHeaderSize: 16384,
-        rejectUnauthorized: true, timeout: 12000,
+        rejectUnauthorized: true, timeout: slowDocument ? 30000 : 12000,
         lookup: (host, options, callback) => {
           if (host !== url.hostname) {callback(failure('web_navigation_blocked')); return;}
           if (options?.all) callback(null, [{address, family: 4}]); else callback(null, address, 4);
@@ -194,7 +194,9 @@ function resultLink(raw, base) {
 function capturePage(page) {
   return page.evaluate(() => {
     const visible = node => !!node && !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
-    const body = document.body, root = document.querySelector('main, [role="main"]') ?? body;
+    const body = document.body;
+    const root = [...document.querySelectorAll('main, [role="main"]')].find(visible) ??
+      (document.querySelector('main, [role="main"]') || body);
     const password = [...document.querySelectorAll('input[type="password"]')].some(visible);
     const challenge = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #captcha, #recaptcha, [id="challenge-running"]')].some(visible);
     const progress = root ? [root, ...root.querySelectorAll('[aria-busy="true"], [role="progressbar"]')] : [];
@@ -205,16 +207,19 @@ function capturePage(page) {
     const contentText = String(root?.innerText ?? '').slice(0, 16000);
     const links = [...document.querySelectorAll('a[href]')].filter(visible).slice(0, 500)
       .map(node => ({title: String(node.innerText ?? '').slice(0, 240), url: String(node.href).slice(0, 4096), result: !!node.querySelector('h3')}));
-    return {title: String(document.title).slice(0, 240), text, contentText, busy, links, password, challenge};
+    const domLoading = document.readyState === 'loading';
+    const blocks = location.hostname === 'www.naver.com' && location.pathname === '/' ?
+      contentText.split(/\r?\n/u).map(line => line.trim()).filter(line => line.length >= 14 && line.length <= 240).slice(0,120) : [];
+    return {domLoading, blocks, title: String(document.title).slice(0, 240), text, contentText, busy, links, password, challenge};
   });
 }
 
 // DOMContentLoaded alone can mean only an SPA's loading shell is present.
 // Wait at most four seconds for non-loading main content to remain stable over
 // two read-only samples. Unsupported/busy pages produce an unverified outcome.
-async function readyCapture(page, signal, {settle = async () => {}, pending = () => false, sampleLimit = 16, navigationRetry = () => false} = {}) {
+async function readyCapture(page, signal, {settle = async () => {}, pending = () => false, naverHome = false, sampleLimit = 16, navigationRetry = () => false} = {}) {
   const loading = /^(?:(?:loading|fetching|searching)(?:\s+(?:data|results|flights|hotels))?|please\s+wait|just\s+a\s+moment|(?:불러오는|로딩|검색|조회|처리)\s*중(?:입니다)?|잠시만?\s*기다려\s*주세요)[\s.!…]*$/iu;
-  let previous, stable = 0;
+  let previous, stable = 0, windowKey, samples = [];
   for (let sample = 0; sample <= sampleLimit; ++sample) {
     if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
     await settle();
@@ -230,7 +235,7 @@ async function readyCapture(page, signal, {settle = async () => {}, pending = ()
       if (!navigationRetry() || !/execution context was destroyed|cannot find context with specified id/iu.test(error?.message ?? '')) throw error;
     }
     if (!captured) {
-      previous = undefined; stable = 0;
+      previous = undefined; stable = 0; samples = [];
       if (sample < sampleLimit) await pause(250, undefined, {signal});
       continue;
     }
@@ -238,10 +243,27 @@ async function readyCapture(page, signal, {settle = async () => {}, pending = ()
     if (captured.challenge || /(?:unusual traffic from your computer network|our systems have detected unusual traffic|자동입력 방지 문자를|로봇이 아닙니다)/iu.test(captured.text))
       throw failure('web_challenge_required');
     const content = normalizeText(captured.contentText ?? captured.text, 8000);
-    const ready = !pending() && page.url() === sampleUrl && !captured.busy && !!normalizeText(captured.title, 240) && !!content && !loading.test(content);
+    const ready = !captured.domLoading && !pending() && page.url() === sampleUrl && !captured.busy && !!normalizeText(captured.title, 240) && !!content && !loading.test(content);
     const signature = ready ? sampleUrl + '\n' + captured.title + '\n' + content : null;
     stable = ready && signature === previous ? stable + 1 : 0;
     if (ready && stable >= 2) return captured;
+    // A portal may rotate individual panels. Keep only whole visible lines
+    // seen on every sample from the same settled document. These are partial
+    // historical observations, never a live quote or booking.
+    if (naverHome) {
+      const key = sampleUrl + '\n' + captured.title;
+      if (!ready || !Array.isArray(captured.blocks) || key !== windowKey) samples = [];
+      windowKey = key;
+      if (ready && Array.isArray(captured.blocks)) {
+        samples.push(new Set(captured.blocks.filter(line => !loading.test(line))));
+        if (samples.length > 9) samples.shift();
+        if (samples.length === 9 && sample >= 16) {
+          const common = [...samples.at(-1)].filter(line => samples.every(set => set.has(line)));
+          if (common.length >= 3 && common.join(' ').length >= 60)
+            return {...captured, links: [], text: '[네이버 첫 화면 일부 · 고정 본문] ' + common.join(' / ')};
+        }
+      }
+    }
     previous = signature;
     if (sample < sampleLimit) await pause(250, undefined, {signal});
   }
@@ -271,6 +293,9 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
     check();
     const urls = task.kind === 'search' ? [searchUrl(task)] : task.urls;
     if (urls.some(url => !allowedUrl(url))) throw failure('web_navigation_blocked');
+    const singleRead = task.kind === 'read' && urls.length === 1;
+    const koreanAir = singleRead && new URL(urls[0]).hostname === 'www.koreanair.com';
+    const naverHome = singleRead && urls[0] === 'https://www.naver.com/';
     const pins = await Promise.race([pinsFor(urls, lookup, active), new Promise((_, reject) =>
       active.addEventListener('abort', () => reject(failure(active.reason?.message)), {once: true}))]);
     check();
@@ -311,7 +336,7 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
           expectedNavigation = target;
           pendingMain++; tracked = true;
         }
-        let response = await publicResponse(raw, {pins, signal: active, budget, request, headers: req.headers(), method: req.method()});
+        let response = await publicResponse(raw, {slowDocument: main && koreanAir, pins, signal: active, budget, request, headers: req.headers(), method: req.method()});
         if (response.redirect && main) {
           if (!acceptableNavigation(task, expectedNavigation, response.redirect)) throw failure('web_navigation_blocked');
           mainRedirect = allowedUrl(response.redirect);
@@ -339,13 +364,13 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
     page.on('dialog', dialog => {void dialog.dismiss().catch(() => {});});
     const pages = [];
     // Slow single reads share the same 60s hard stop. Never replay navigation.
-    const singleRead = task.kind === 'read' && urls.length === 1;
+
     for (const requestedUrl of urls) {
       check();
       expectedNavigation = allowedUrl(requestedUrl);
       mainRedirect = null; mainRequests = 0; searchDocumentReady = false;
       const navigate = async () => {
-        try {await page.goto(expectedNavigation, {waitUntil: 'domcontentloaded', timeout: singleRead ? 30000 : PAGE_TIMEOUT});}
+        try {await page.goto(expectedNavigation, {waitUntil: koreanAir ? 'commit' : 'domcontentloaded', timeout: singleRead ? 30000 : PAGE_TIMEOUT});}
         catch (error) {
           check();
           if (!(task.kind === 'search' && mainRequests > 1 &&
@@ -363,7 +388,7 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
       // Capture only a settled document before checking the final URL. An
       // accepted client redirect can still be committing after goto is aborted;
       // transient about:blank/loading state is not itself a completed result.
-      const captured = await readyCapture(page, active, {settle, sampleLimit: singleRead ? 32 : 16, pending: () => pendingMain > 0 || !!mainRedirect,
+      const captured = await readyCapture(page, active, {settle, naverHome, sampleLimit: koreanAir ? 96 : singleRead ? 32 : 16, pending: () => pendingMain > 0 || !!mainRedirect,
         navigationRetry: () => task.kind === 'search' && mainRequests > 1});
       check();
       if (!acceptableNavigation(task, requestedUrl, page.url())) throw failure(userStep(page.url()) ?? 'web_navigation_blocked');
