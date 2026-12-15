@@ -383,3 +383,24 @@ test('a challenge appearing after the original settle window still stops the rea
     {message:'web_challenge_required'});
   assert.equal(state.navigations.length,1);
 });
+
+test('one Korean Air main document uses the navigation budget and waits for interactive DOM after commit', async () => {
+  const seen=[],{chromium,state}=fakeChromium();
+  const page=[...Array(4).fill(fixturePage({domLoading:true,text:'still loading'})),fixturePage({domLoading:false,text:'항공편 운항 안내'})];
+  const result=await executePublicWeb({kind:'read',urls:[pageUrl]},{chromium,lookup,request:httpStub(new Map([[pageUrl,{page}]]),seen)});
+  assert.equal(result.pages[0].text,'항공편 운항 안내');
+  assert.equal(state.navigations[0].options.waitUntil,'commit');
+  assert.equal(seen[0].options.timeout,30000);
+  assert.equal(seen.length,1);
+});
+
+test('Naver homepage reports only stable public blocks if rotating panels prevent full settlement',async()=>{
+  const url='https://www.naver.com/',{chromium}=fakeChromium();
+  const blocks=['제주 지역 뉴스와 생활 정보를 한눈에 확인하세요','전국 지역별 주요 소식과 오늘의 행사 안내','항공편 출발 시각 및 노선별 운항 현황 확인'];
+  const page=Array.from({length:45},(_,i)=>fixturePage({title:'NAVER',text:'화면 '+i,contentText:'내용 '+i,blocks:[...blocks,'변동하는 내용은 결과에서 제외합니다 '+i]}));
+  const result=await executePublicWeb({kind:'read',urls:[url]},{chromium,lookup,request:httpStub(new Map([[url,{page}]]))});
+  assert.match(result.pages[0].text,/일부/);
+  assert.ok(blocks.every(x=>result.pages[0].text.includes(x)));
+  assert.doesNotMatch(result.pages[0].text,/변동하는/);
+  assert.deepEqual(result.pages[0].links,[]);
+});
