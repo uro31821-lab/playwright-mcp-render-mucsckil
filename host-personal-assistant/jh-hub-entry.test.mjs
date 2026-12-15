@@ -47,7 +47,10 @@ test('Korean reporting date and an unread task store remain distinct from confir
   assert.equal(p.personalAssistant.delivery.displayed, false);
   assert.equal(p.personalAssistant.delivery.replyChecked, false);
   assert.equal(p.personalAssistant.effects.persisted, false);
-  assert.equal(p.personalAssistant.integration.installed, false);
+  assert.equal(p.personalAssistant.integration.kind, 'read_only_host_module');
+  assert.equal(p.personalAssistant.integration.mutatingOperations, false);
+  assert.equal(p.personalAssistant.integration.liveVerified, false);
+  assert.equal(Object.hasOwn(p.personalAssistant.integration, 'installed'), false);
   for (const key of Object.keys(plan)) assert.deepEqual(p[key], plan[key]);
 });
 
