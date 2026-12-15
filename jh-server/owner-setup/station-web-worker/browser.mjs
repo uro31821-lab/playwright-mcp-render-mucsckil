@@ -212,10 +212,10 @@ function capturePage(page) {
 // DOMContentLoaded alone can mean only an SPA's loading shell is present.
 // Wait at most four seconds for non-loading main content to remain stable over
 // two read-only samples. Unsupported/busy pages produce an unverified outcome.
-async function readyCapture(page, signal, {settle = async () => {}, pending = () => false, navigationRetry = () => false} = {}) {
+async function readyCapture(page, signal, {settle = async () => {}, pending = () => false, sampleLimit = 16, navigationRetry = () => false} = {}) {
   const loading = /^(?:(?:loading|fetching|searching)(?:\s+(?:data|results|flights|hotels))?|please\s+wait|just\s+a\s+moment|(?:불러오는|로딩|검색|조회|처리)\s*중(?:입니다)?|잠시만?\s*기다려\s*주세요)[\s.!…]*$/iu;
   let previous, stable = 0;
-  for (let sample = 0; sample <= 16; ++sample) {
+  for (let sample = 0; sample <= sampleLimit; ++sample) {
     if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
     await settle();
     if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
@@ -226,12 +226,12 @@ async function readyCapture(page, signal, {settle = async () => {}, pending = ()
       if (signal.aborted) throw failure(signal.reason?.message ?? 'web_cancelled');
       // A permitted same-query search navigation may replace the execution
       // context between samples. Retry only this known navigation race within
-      // the existing four-second budget, never a policy or arbitrary error.
+      // the existing search budget, never a policy or arbitrary error.
       if (!navigationRetry() || !/execution context was destroyed|cannot find context with specified id/iu.test(error?.message ?? '')) throw error;
     }
     if (!captured) {
       previous = undefined; stable = 0;
-      if (sample < 16) await pause(250, undefined, {signal});
+      if (sample < sampleLimit) await pause(250, undefined, {signal});
       continue;
     }
     if (captured.password) throw failure('web_authentication_required');
@@ -243,7 +243,7 @@ async function readyCapture(page, signal, {settle = async () => {}, pending = ()
     stable = ready && signature === previous ? stable + 1 : 0;
     if (ready && stable >= 2) return captured;
     previous = signature;
-    if (sample < 16) await pause(250, undefined, {signal});
+    if (sample < sampleLimit) await pause(250, undefined, {signal});
   }
   throw failure('web_result_unverified');
 }
@@ -338,12 +338,14 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
     page.on('download', download => {void download.cancel().catch(() => {}); stop('web_navigation_blocked');});
     page.on('dialog', dialog => {void dialog.dismiss().catch(() => {});});
     const pages = [];
+    // Slow single reads share the same 60s hard stop. Never replay navigation.
+    const singleRead = task.kind === 'read' && urls.length === 1;
     for (const requestedUrl of urls) {
       check();
       expectedNavigation = allowedUrl(requestedUrl);
       mainRedirect = null; mainRequests = 0; searchDocumentReady = false;
       const navigate = async () => {
-        try {await page.goto(expectedNavigation, {waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT});}
+        try {await page.goto(expectedNavigation, {waitUntil: 'domcontentloaded', timeout: singleRead ? 30000 : PAGE_TIMEOUT});}
         catch (error) {
           check();
           if (!(task.kind === 'search' && mainRequests > 1 &&
@@ -361,7 +363,7 @@ export async function executePublicWeb(rawTask, {chromium, settings = {}, signal
       // Capture only a settled document before checking the final URL. An
       // accepted client redirect can still be committing after goto is aborted;
       // transient about:blank/loading state is not itself a completed result.
-      const captured = await readyCapture(page, active, {settle, pending: () => pendingMain > 0 || !!mainRedirect,
+      const captured = await readyCapture(page, active, {settle, sampleLimit: singleRead ? 32 : 16, pending: () => pendingMain > 0 || !!mainRedirect,
         navigationRetry: () => task.kind === 'search' && mainRequests > 1});
       check();
       if (!acceptableNavigation(task, requestedUrl, page.url())) throw failure(userStep(page.url()) ?? 'web_navigation_blocked');
