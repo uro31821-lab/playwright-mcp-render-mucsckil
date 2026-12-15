@@ -151,7 +151,7 @@ export async function runTaskCli(input, output, config) {
         rpc.notify('prepared_event', prepared);
       },
     });
-    if(request.op==='kms_review'||request.op==='kms_sync'){
+    if(['kms_review','kms_sync','memory_handoff'].includes(request.op)){
       const sync=request.op==='kms_sync';
       const id=config.kmsFileId;
       if(Object.keys(request).length!==1||!id||[config.fileId,config.taskJournalRecordFileId].includes(id)||
@@ -164,9 +164,20 @@ export async function runTaskCli(input, output, config) {
         if(!hashes?.[part])fail('KMS_PIN_REQUIRED');
         Object.assign(api,await originalModule(resolve(root,'knowledge-'+part+'.mjs'),hashes[part]));
       }
-      const result=await reviewKms({host,scope:config.trustedScope,api,id,sync,
+      const options={host,scope:config.trustedScope,api,id,sync,
         readCurrent:args=>rpc.call('EVIDENCE_READ_CURRENT',args),
-        store:{read:args=>rpc.call('KMS_READ',args),replace:args=>rpc.call('KMS_REPLACE_IF_VERSION',args)}});
+        store:{read:args=>rpc.call('KMS_READ',args),replace:args=>rpc.call('KMS_REPLACE_IF_VERSION',args)}};
+      let result;
+      if(request.op==='memory_handoff'){
+        const root=resolve(config.tasksModule,'../../../jh-ebiseo-assist/scripts');
+        if(!config.memoryHashes?.context||!config.memoryHashes?.runtime)fail('MEMORY_PIN_REQUIRED');
+        await originalModule(resolve(root,'context.mjs'),config.memoryHashes.context);
+        const ebiseo=await originalModule(resolve(root,'installed-runtime.mjs'),config.memoryHashes.runtime);
+        const {memoryHandoff}=await import('./memory-handoff.mjs');
+        result=await memoryHandoff({host,scope:config.trustedScope,invocation:config.memoryInvocation,
+          ebiseo,states:config.memoryStates,manager:host.reviewAssignment,kmsOptions:options,
+          target:config.developmentTarget,getPull:args=>rpc.call('DEVELOPMENT_PULL_READ',args)});
+      }else result=await reviewKms(options);
       rpc.sendResult({ok:true,...result});
       return result;
     }

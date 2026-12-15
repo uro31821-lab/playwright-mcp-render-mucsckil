@@ -41,7 +41,7 @@ export function nextReview(route,rows){
     groups.candidates.length?'review_candidates':'no_evidence';
   return {action,groups,authorizesExecution:false};
 }
-export async function reviewKms({host,readCurrent,store,id,scope,api,sync=false}){
+export async function reviewKms({host,readCurrent,store,id,scope,api,sync=false,includeReferences=false}){
   check(scope.ownerScope==='personal-jh'&&typeof id==='string'&&id.length>0);
   const projectRef=projectFor(scope), startedAt=new Date().toISOString();
   const read=async()=>checked(await store.read({fileId:id}),id,projectRef,api);
@@ -83,7 +83,11 @@ export async function reviewKms({host,readCurrent,store,id,scope,api,sync=false}
         status=old?'correction_pending':'new_candidate';
       }
     }
-    rows.push({stepId:r.stepId,status});
+    const row={stepId:r.stepId,status};
+    if(includeReferences&&status==='matched_candidate'&&last.origin.taskId===scope.taskId&&
+        last.origin.threadRef===scope.threadId&&last.origin.conditionRevision===view.conditionRevision)
+      row.reference={ref:r.ref,version:r.version,textHash:r.textHash};
+    rows.push(row);
   }
   const changed=!same(next,before);
   let durable=before,recovered=false;
