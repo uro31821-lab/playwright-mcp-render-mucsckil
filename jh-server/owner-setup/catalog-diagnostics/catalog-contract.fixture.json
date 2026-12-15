@@ -13,6 +13,7 @@
     "jh_gemini_media_status",
     "jh_gemini_media_submit",
     "jh_notebooklm_status",
+    "jh_notebooklm_submit_drive_pdf",
     "jh_notebooklm_submit_pdf",
     "jh_return_peer",
     "jh_station_checkout_prepare",

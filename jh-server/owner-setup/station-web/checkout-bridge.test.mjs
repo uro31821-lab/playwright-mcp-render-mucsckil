@@ -171,6 +171,18 @@ test('legacy NotebookLM readiness uses only the original owner/chat status handl
   const old=await run(request);
   assert.equal(old.status,'notebook_health_unavailable');assert.equal(old.readOnly,true);
   assert.equal(old.startsNewWork,false);assert.equal(old.jobId,undefined);
+  // Additive capability is safe only when its value is boolean and a
+  // connected receiver is observed; legacy hosts can still omit the field.
+  for(const privateDriveReceiverReady of [true,false]){
+    answer={...safe,privateDriveReceiverReady,privateResult:'PRIVATE_RESULT'};
+    assert.deepEqual(await run(request),{...safe,privateDriveReceiverReady});
+  }
+  answer={...safe,status:'worker_not_connected',recentPollObserved:false,privateDriveReceiverReady:false};
+  assert.deepEqual(await run(request),answer);
+  for(const invalid of [{...answer,privateDriveReceiverReady:true},
+    {...safe,privateDriveReceiverReady:'true'},{...safe,privateDriveReceiverReady:null}]){
+    answer=invalid;assert.deepEqual(await run(request),{status:'service_unavailable'});
+  }
   answer={...safe,providerAccountVerified:true};
   assert.deepEqual(await run(request),{status:'service_unavailable'});
   const before=calls;

@@ -15,9 +15,15 @@ Antigravity는 허용된 실제 로컬 작업 세션의 일회성 설치/유지�
 
 1. PR의 정확한 최종 커밋 및 모든 CI, 현장 반영 승인 확인 전에는 실행하지 않는다. 현재 사용자의 기존 `%LOCALAPPDATA%\JH-STATION\notebooklm\`에서 `worker.mjs`와 `owner.local.json`을 포함한 단일 후보만 확인한다. 후보 0개/복수 또는 정책 거절이면 중단한다.
 2. 기존 Node 실행 경로와 설치 폴더를 확인한다. 실제 실행 중인 NotebookLM 작업/프로세스가 있거나 읽기 불가능하면 중단한다. 기존 공개 웹 수신기나 다른 브라우저를 종료하지 않는다.
-3. #330 서버가 LIVE인지 확인한다. 현장 승인 범위에서 기존 4개 실행기 소스만 백업하고 검토된 정확한 LF 바이트로 대조/교체한다(고정 SHA-256은 `auto-start.mjs` 참고). 새 자동 시작 모듈을 같은 기존 폴더에 둔다. 설정 JSON, DPAPI 파일, 노트북, 기존 처리 기록, 라이브러리, Node 및 기존 브라우저 프로필은 변경하지 않는다. 전체 재설치, 재등록, 무결성 불일치 허용, 실행 정책 변경 금지.
+3. 호환 서버가 LIVE인지 확인한다. 현장 승인 범위에서 변경할 파일을 백업하고 검토된 정확한 LF 바이트로 대조/교체한다(고정 SHA-256은 `auto-start.mjs` 참고). 이번 후보의 고정 실행기 목록은 `worker.mjs`, `local.mjs`, `session.mjs`, `pdf-reader.mjs`, `drive-handoff.mjs`, `drive-oauth.mjs`, `watch-lock.mjs` 일곱 개이며 해당 목록을 담은 `auto-start.mjs`도 함께 대조한다. 신규 의존성을 빠뜨리고 `worker.mjs`만 교체하지 않는다. 설정 JSON, DPAPI 파일, 노트북, 기존 처리 기록, 라이브러리, Node 및 기존 브라우저 프로필은 변경하지 않는다. 전체 재설치, 재등록, 무결성 불일치 허용, 실행 정책 변경 금지.
 4. 같은 사용자/기존 Node에서 `node auto-start.mjs --inspect`를 실행한다. 기존 예약 작업과 불일치할 경우 덮어쓰지 않는다. 승인된 활성화에는 같은 경로에서 `node auto-start.mjs --enable`을 정확히 한 번 실행한다. 기존 작업이 대기 중일 수 있으므로 이 활성화는 정상 기존 수신기를 시작하는 작업임을 명확히 한다. `auto_start_requested`를 작업 성공으로 해석하지 않는다.
 5. 예약 작업의 동일 정의를 읽어 검증하고 서버의 NotebookLM 사전 진단 `recentPollObserved=true`를 확인한다. 필요 시 사용자가 정상 Google 계정/노트북 인증을 직접 진행한다. 실제 PC 사용자 재로그인 후 자동 시작과 중복 방지 시험은 업무 중단 없이 별도 승인 아래 수행한다. 테스트 PDF 자동 제출 금지.
+
+## 내부 Drive 연결의 현재 범위
+
+이번 소스의 내부 Drive 호스트는 `worker.mjs`에서 `createNotebookWorkerHost({settingsPath,drive})`로 구성한다. 이는 신뢰된 로컬 프로세스의 기존 공식 Drive API 클라이언트 객체를 받는 개발 연결이며, 예약 작업의 기존 `--watch` 명령은 이 객체를 공급하지 않는다. 실제 PC의 클라이언트 공급·인증 바인딩, 구판 실행기 교체와 원 대화 결과 회수는 아직 확인되지 않았다. 이 문서는 Drive 인증을 만들거나 ChatGPT 연결의 토큰을 이전하는 설치 절차를 추가하지 않는다.
+
+`check()`는 작업을 받지 않는 사전 확인이고 `start()`에서만 반복 실행한다. `stop()`은 새 claim을 차단하고 이미 받은 작업의 원 영수증 처리를 마친 뒤 종료한다. 같은 호스트 객체의 중복 start나 불확실한 결과 이후의 자동 재실행을 통해 기존 중복 방지 경계를 넘지 않는다. Windows의 기존 IgnoreNew와 RestartCount=0 정책은 그대로 유지한다.
 
 ## 복구
 

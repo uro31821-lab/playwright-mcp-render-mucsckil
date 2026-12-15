@@ -7,6 +7,9 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {credential, checkProfile, digest, localSettings, MAX_PDF, pdfText, reserve, validJob} from './local.mjs';
 import {checkPdfReader, readPdf} from './pdf-reader.mjs';
 import {executeOnNotebook, verifyOwnerPages} from './session.mjs';
+import {bindPrivateDriveTransport,createPrivateDriveReader,validSource} from './drive-handoff.mjs';
+import {enrollDriveOAuth,hasDriveOAuth,loadEnrolledDriveClient} from './drive-oauth.mjs';
+import {acquireWatchLock} from './watch-lock.mjs';
 
 const require=createRequire(import.meta.url);
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -17,13 +20,15 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'google_account_selection_required','google_sign_in_required','notebook_home','other_provider_page',
   'profile_busy','worker_response_unavailable','pdf_reader_unavailable','unsafe_worker_state',
   'worker_probe_rejected','worker_probe_unverified','worker_poll_rejected','worker_poll_unverified',
-  'worker_claim_reconciliation_required','provider_timeout','verification_incomplete']);
+  'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
+  'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable',
+  'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 
 // Local last observation, not a process-liveness assertion. Store only fixed
 // codes and time, never job IDs, browser content, settings or credentials.
 const phases=new Set(['startup','probe','owner_check','ready_poll','claim','job','receipt']);
-const watchStates=new Set(['starting','working','idle','server_waiting','provider_waiting','profile_busy','completed','unverified','worker_unavailable']);
+const watchStates=new Set(['starting','working','idle','server_waiting','provider_waiting','profile_busy','completed','unverified','worker_unavailable','stopping']);
 function watchFile(dir){
   const st=lstatSync(dir);
   if(!st.isDirectory()||st.isSymbolicLink()||realpathSync(dir)!==resolve(dir)||
@@ -122,10 +127,13 @@ export async function observeWorkerReady(post){
   return value.status;
 }
 
-export async function runOne({settings, post, ready, run, extract=pdfText, claim=reserve,onPhase=()=>{}}) {
+export async function runOne({settings, post, ready, run, extract=pdfText, claim=reserve,onPhase=()=>{},shouldStop=()=>false}) {
   // Only an authenticated, owner-verified session advertises readiness.
   onPhase('owner_check');await ready();
-  onPhase('claim');const job=await post({operation:'claim'});
+  if(shouldStop())return {status:'stopped'};
+  onPhase('claim');
+  if(shouldStop())return {status:'stopped'};
+  const job=await post({operation:'claim'});
   if (job?.status==='idle') return {status:'idle'};
   if (job?.status!=='claimed' || !uuid.test(job.jobId) || !/^[a-f0-9]{64}$/.test(job.lease)) throw Error('worker_response_unavailable');
   onPhase('job');
@@ -170,9 +178,10 @@ async function openPages(settings,background=false) {
 
 // A readiness observation can cover one idle poll. Never keep the browser profile
 // open between polls; every actual job reopens the profile and rechecks both owners.
-export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings),onPhase=()=>{}}={}) {
+export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=bytes=>readPdf(bytes,settings),onPhase=()=>{},shouldStop=()=>false}={}) {
   let observed=-Infinity;
   return async ()=>{
+    if(shouldStop())return {status:'stopped'};
     // Recover only before any claim has been sent. Once a claim or receipt
     // becomes uncertain, retain the old stop/identical-receipt retry boundary.
     onPhase('probe');
@@ -182,6 +191,7 @@ export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=
       if(error.message!=='worker_response_unavailable')throw error;
       return {status:'server_waiting',reason:'worker_response_unavailable'};
     }
+    if(shouldStop())return {status:'stopped'};
     const ready=async()=>{
       if (now()-observed>=40000 || now()<observed) {
         await visit((notebook,gemini)=>verifyOwnerPages(notebook,gemini,settings));
@@ -198,6 +208,7 @@ export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=
       if(error?.name==='TimeoutError')return {status:'provider_waiting',reason:'provider_timeout'};
       throw error;
     }
+    if(shouldStop())return {status:'stopped'};
     onPhase('ready_poll');
     let availability;
     try{availability=await observeWorkerReady(post);}
@@ -206,6 +217,7 @@ export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=
       if(error?.message==='worker_response_unavailable')return {status:'server_waiting',reason:'worker_response_unavailable'};
       throw error;
     }
+    if(shouldStop())return {status:'stopped'};
     if(availability==='idle')return {status:'idle'};
     const run=async(job,bytes,text)=>{
       for (let attempt=0; ;attempt++) {
@@ -222,7 +234,7 @@ export function watchPoll(settings,post,visit,{now=Date.now,delay=pause,extract=
     // Only after a verified work_available observation may the original
     // claim/receipt protocol run. Unknown claim or completion never retries
     // as new work. Preserve the existing identical-receipt retry.
-    return runOne({settings,post,ready:async()=>{},run,extract,onPhase});
+    return runOne({settings,post,ready:async()=>{},run,extract,onPhase,shouldStop});
   };
 }
 
@@ -232,8 +244,222 @@ async function visitPages(settings,background,use) {
   finally {await context.close();}
 }
 
-export async function main(command,path) {
-  if (!['--enroll','--check','--once','--watch','--probe','--watch-status'].includes(command)) throw Error('invalid_settings');
+// One lifecycle for the CLI and a reviewed in-process host. Dependencies here
+// are trusted code objects, never values deserialized from an MCP request.
+// A stopped or failed instance cannot start a new loop. After a claim is sent,
+// stop drains its original receipt; it never aborts or replays provider actions.
+export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>readPdf(bytes,settings),log=value=>console.log(JSON.stringify(value))}){
+  if(!settings||typeof post!=='function'||typeof visit!=='function'||typeof log!=='function')throw Error('invalid_settings');
+  const driveClientBound=drive!==undefined;
+  const reader=driveClientBound?createPrivateDriveReader(drive,settings.ownerEmail):null;
+  const sleeping=new AbortController();
+  let state='created',phase='startup',lastOutcome=null,reason=null,stopRequested=false;
+  let running=null,checking=null,needsReconciliation=false;
+  let driveReadiness={ownerVerified:false,receiverReady:false,observedAt:0};
+  const onReadiness=value=>{
+    // A delayed server ACK must not refresh the earlier Drive owner check.
+    const observedAt=value.ownerVerified&&driveReadiness.ownerVerified?driveReadiness.observedAt:Date.now();
+    driveReadiness={...value,observedAt};
+  };
+  const workerPost=driveClientBound?bindPrivateDriveTransport({post,drive,settings,onReadiness}):post;
+  const emit=value=>{try{log(value);}catch{}};
+  const report=(status,detail=null)=>{
+    try{writeWatchObservation(settings.dir,phase,status,detail);}
+    catch{emit({status:'watch_observation_write_failed'});}
+  };
+  const onPhase=value=>{phase=value;if(['claim','job','receipt'].includes(value))report('working');};
+  const status=()=>{
+    const age=Date.now()-driveReadiness.observedAt,fresh=age>=0&&age<60000;
+    return {status:state,phase,lastOutcome,reason,stopRequested,needsReconciliation,driveClientBound,
+      driveOwnerVerified:fresh&&driveReadiness.ownerVerified,
+      privateDriveReceiverReady:state==='running'&&!stopRequested&&fresh&&driveReadiness.receiverReady};
+  };
+  const stopped=()=>({status:'stopped',lastOutcome,needsReconciliation});
+  async function loop(){
+    let release,failed;
+    try{
+      release=acquireWatchLock(settings.dir);
+      state='running';report('starting');
+      const poll=watchPoll(settings,workerPost,visit,{extract,onPhase,shouldStop:()=>stopRequested});
+      let lastStatus,waits=0;
+      while(!stopRequested){
+        const result=await poll();
+        if(result.status==='stopped')break;
+        lastOutcome=result.status;report(result.status,result.reason??null);
+        if(result.status!==lastStatus||!['idle','profile_busy','server_waiting','provider_waiting'].includes(result.status))emit(result);
+        lastStatus=result.status;
+        waits=['server_waiting','provider_waiting','profile_busy'].includes(result.status)?Math.min(waits+1,3):0;
+        if(stopRequested)break;
+        try{await pause(waits?Math.min(60000,20000*2**(waits-1)):20000,undefined,{signal:sleeping.signal});}
+        catch(error){if(!stopRequested||error?.name!=='AbortError')throw error;}
+      }
+    }catch(error){
+      failed=Error(safeReason(error));reason=failed.message;
+      needsReconciliation=['claim','job','receipt'].includes(phase)||reason==='worker_claim_reconciliation_required';
+    }finally{
+      onReadiness({ownerVerified:false,receiverReady:false});
+      state=failed?'failed':'stopped';
+      // This last disk observation precedes lock release, so it cannot certify
+      // cleanup success. Never overwrite a subsequent owner's observation.
+      if(release)report(failed?'worker_unavailable':'stopping',failed?reason:null);
+      try{release?.();}catch(error){
+        failed??=Error(safeReason(error));reason=failed.message;state='failed';
+        emit({status:'worker_unavailable',reason});
+      }
+    }
+    if(failed)throw failed;
+    return stopped();
+  }
+  const host={
+    status,
+    check(source){
+      // Distinct source requests must never share a successful check result.
+      if(checking)return Promise.reject(Error('worker_already_running'));
+      if(source!==undefined){
+        if(!reader)return Promise.reject(Error('drive_owner_unverified'));
+        source=Object.freeze({...source});
+        if(!validSource(source))return Promise.reject(Error('drive_claim_unverified'));
+      }
+      if(running||stopRequested)return Promise.reject(Error('worker_already_running'));
+
+      checking=(async()=>{
+        state='checking';onReadiness({ownerVerified:false,receiverReady:false});
+        try{
+          phase='probe';
+          await probeServer(post);
+          if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
+          phase='owner_check';
+          const titleObservation=await visit(async(notebook,gemini)=>{
+            await verifyOwnerPages(notebook,gemini,settings);
+            if(!source||stopRequested)return;
+            const count=await notebook.getByRole('button',{name:source.fileName,exact:true}).count();
+            if(count!==0)throw Error('existing_source_identity_unverified');
+            return 'no_exact_title_observed';
+          });
+          if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
+          if(source){
+            if(titleObservation!=='no_exact_title_observed')throw Error('verification_incomplete');
+            const bytes=await reader.read(source);
+            try{
+              if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
+              onReadiness({ownerVerified:true,receiverReady:false});
+              if(!(await extract(bytes,settings.pdfTextExecutable))?.trim())throw Error('original_text_unavailable');
+            }finally{bytes.fill(0);}
+          }else if(reader){await reader.verifyAccount();onReadiness({ownerVerified:true,receiverReady:false});}
+          if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
+          reason=null;
+          return {status:source?'source_check_verified':'host_check_verified',readOnly:true,startsNewWork:false,
+            ...(source?{originalBytesVerified:true,textReadable:true,titleObservation,importVerified:false}:{}),
+            providerOwnerVerified:true,driveClientBound,driveOwnerVerified:!!reader,privateDriveReceiverReady:false};
+        }catch(error){reason=safeReason(error);throw Error(reason);}
+        finally{
+          state=stopRequested?'stopped':'created';checking=null;
+          if(stopRequested)onReadiness({ownerVerified:false,receiverReady:false});
+        }
+      })();
+      return checking;
+    },
+    start(){
+      if(running)return running;
+      if(checking)return Promise.reject(Error('worker_already_running'));
+      if(stopRequested)return Promise.resolve(stopped());
+      running=loop();return running;
+    },
+    stop(){
+      stopRequested=true;sleeping.abort();
+      if(running)return running;
+      if(checking)return checking.then(stopped,stopped);
+      state='stopped';onReadiness({ownerVerified:false,receiverReady:false});
+      return Promise.resolve(stopped());
+    }
+  };
+  return Object.freeze(host);
+}
+
+// This is the only convenience entry point for an existing authorized local
+// Drive host. No dynamic module path, credential, OAuth or SDK installation is
+// accepted. Initialization requires the already-enrolled private worker state.
+export function createNotebookWorkerHost(options){
+  if(!options||typeof options!=='object'||Array.isArray(options)||
+      Object.keys(options).some(key=>!['settingsPath','drive'].includes(key))||
+      typeof options.settingsPath!=='string')throw Error('invalid_settings');
+  const {settingsPath,drive}=options;
+  let runtime,stopped=false;
+  const get=()=>{
+    if(!runtime){
+      const settings=localSettings(settingsPath,{createState:false});
+      checkPdfReader(settings);
+      runtime=createWatchRuntime({settings,post:transport(settings,credential(settings)),
+        visit:use=>visitPages(settings,true,use),...(drive===undefined?{}:{drive})});
+    }
+    return runtime;
+  };
+  return Object.freeze({
+    status:()=>runtime?runtime.status():{status:stopped?'stopped':'created',phase:'startup',lastOutcome:null,
+      reason:null,stopRequested:stopped,needsReconciliation:false,driveClientBound:drive!==undefined,
+      driveOwnerVerified:false,privateDriveReceiverReady:false},
+    check:async source=>{if(stopped)throw Error('worker_already_running');return get().check(source);},
+    start:async()=>runtime?runtime.start():stopped?{status:'stopped',lastOutcome:null,needsReconciliation:false}:get().start(),
+    stop:()=>{stopped=true;return runtime?runtime.stop():Promise.resolve({status:'stopped',lastOutcome:null,needsReconciliation:false});}
+  });
+}
+
+export function createEnrolledDriveWorkerHost(options,{loadClient=loadEnrolledDriveClient,createHost=createNotebookWorkerHost}={}){
+  if(!options||typeof options!=='object'||Array.isArray(options)||
+      Object.keys(options).some(key=>key!=='settingsPath')||
+      typeof options.settingsPath!=='string')throw Error('invalid_settings');
+  const {settingsPath}=options;
+  const settings=localSettings(settingsPath,{createState:false});
+  const enrolled=loadClient(settings);
+  if(!enrolled?.drive)throw Error('drive_oauth_not_enrolled');
+  const inner=createHost({settingsPath,drive:enrolled.drive});
+  let closed=false;
+  const closeClient=()=>{if(!closed){closed=true;try{enrolled.close?.();}catch{}}};
+  return Object.freeze({
+    status:()=>inner.status(),
+    check:source=>inner.check(source),
+    start:()=>inner.start().finally(closeClient),
+    stop:()=>inner.stop().finally(closeClient),
+  });
+}
+
+function readSourceDescriptorFile(filePath){
+  if(typeof filePath!=='string'||!resolve(filePath)||filePath!==resolve(filePath))throw Error('drive_claim_unverified');
+  const st=lstatSync(filePath,{throwIfNoEntry:false});
+  if(!st?.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>4096||realpathSync(filePath)!==resolve(filePath))
+    throw Error('drive_claim_unverified');
+  let raw;
+  try{raw=JSON.parse(readFileSync(filePath,'utf8').replace(/^\uFEFF/u,''));}
+  catch{throw Error('drive_claim_unverified');}
+  if(!validSource(raw))throw Error('drive_claim_unverified');
+  return Object.freeze({...raw});
+}
+
+export async function main(command,path,extraPath) {
+  if (!['--enroll','--check','--once','--watch','--probe','--watch-status','--drive-enroll','--drive-check','--drive-source-check'].includes(command)) throw Error('invalid_settings');
+  if (command==='--watch') {
+    const settings=localSettings(path,{createState:false});
+    const host=hasDriveOAuth(settings.dir)?createEnrolledDriveWorkerHost({settingsPath:path}):createNotebookWorkerHost({settingsPath:path});
+    const onStop=()=>{host.stop().catch(()=>{});};
+    process.once('SIGINT',onStop);process.once('SIGTERM',onStop);
+    try{return await host.start();}
+    finally{process.removeListener('SIGINT',onStop);process.removeListener('SIGTERM',onStop);}
+  }
+  if (command==='--drive-enroll') {
+    if (typeof extraPath!=='string'||!extraPath) throw Error('invalid_drive_oauth_config');
+    const settings=localSettings(path,{createState:false});
+    return enrollDriveOAuth({settings,clientConfigPath:extraPath});
+  }
+  if (command==='--drive-check') {
+    const host=createEnrolledDriveWorkerHost({settingsPath:path});
+    try{return await host.check();}finally{await host.stop();}
+  }
+  if (command==='--drive-source-check') {
+    if (typeof extraPath!=='string'||!extraPath) throw Error('drive_claim_unverified');
+    const source=readSourceDescriptorFile(extraPath);
+    const host=createEnrolledDriveWorkerHost({settingsPath:path});
+    try{return await host.check(source);}finally{await host.stop();}
+  }
   const settings=localSettings(path,{createState:!['--probe','--watch-status'].includes(command)});
   if(command==='--watch-status')return readWatchObservation(settings.dir);
   if (command==='--enroll') return {status:'credential_enrolled',sha256:digest(credential(settings,true))};
@@ -248,34 +474,14 @@ export async function main(command,path) {
     settings,post,ready:()=>verifyOwnerPages(notebook,gemini,settings),extract:bytes=>readPdf(bytes,settings),
     run:(job,bytes,text)=>executeOnNotebook(notebook,gemini,settings,job,bytes,text)
   }));
-  let phase='startup',lastStatus,waits=0;
-  const report=(status,reason=null)=>{
-    try{writeWatchObservation(settings.dir,phase,status,reason);}
-    catch{console.error(JSON.stringify({status:'watch_observation_write_failed'}));}
-  };
-  const onPhase=value=>{
-    phase=value;
-    if(['claim','job','receipt'].includes(value))report('working');
-  };
-  report('starting');
-  const poll=watchPoll(settings,post,use=>visitPages(settings,true,use),{onPhase});
-  try{
-    for (;;) {
-      const result=await poll();
-      report(result.status,result.reason??null);
-      if (result.status!==lastStatus || !['idle','profile_busy','server_waiting','provider_waiting'].includes(result.status))
-        console.log(JSON.stringify(result));
-      lastStatus=result.status;
-      waits=['server_waiting','provider_waiting','profile_busy'].includes(result.status)?Math.min(waits+1,3):0;
-      await pause(waits?Math.min(60000,20000*2**(waits-1)):20000);
-    }
-  }catch(error){report('worker_unavailable',safeReason(error));throw error;}
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    if (process.argv.length!==4) throw Error('invalid_settings');
-    const status=await main(process.argv[2],process.argv[3]);
+    const cmd=process.argv[2];
+    const expectsFive=['--drive-enroll','--drive-source-check'].includes(cmd);
+    if (process.argv.length!==(expectsFive?5:4)) throw Error('invalid_settings');
+    const status=await main(cmd,process.argv[3],process.argv[4]);
     console.log(JSON.stringify(status));
     if (status.status==='unverified') process.exitCode=2;
   } catch(error) {console.error(JSON.stringify({status:'worker_unavailable',reason:safeReason(error)}));process.exitCode=1;}

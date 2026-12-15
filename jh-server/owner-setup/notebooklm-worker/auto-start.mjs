@@ -8,10 +8,13 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 // No new credentials, remote commands, downloads or generic task runner.
 export const TASK_NAME='JHStation-NotebookLM';
 export const REVIEWED_WORKER=Object.freeze({
-  "worker.mjs": "8907abc7b71e737ad82c17cacd48cf84f6801ba895436302080198b188b7c6b9",
+  "worker.mjs": "ce9bfef6306e00818c416684ef3195d7d7e820efe849cbd705f28ea305094b31",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
   "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
-  "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac"
+  "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac",
+  "drive-handoff.mjs": "951692385e9c9912b8948c1564748e7e9a4292cded862a7ca14888df25908b4e",
+  "drive-oauth.mjs": "7ff4a8d8b7e6d055422e5b2862f8f76b48898ccf7c7958241486b5d34df8a4ba",
+  "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b"
 });
 const fixedStatuses=new Set(['auto_start_not_registered','auto_start_registered','auto_start_requested',
   'auto_start_running','task_conflict','worker_already_running','process_state_unverified',
