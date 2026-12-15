@@ -36,7 +36,10 @@ async function shown(page, row, fallback = false) {
 }
 async function clickChoice(page, row, fallback = false) {
   const observation = await choice(page, row).evaluate(button => {
-    const doc = button.ownerDocument, startedAt = performance.now(); button.click();
+    const doc = button.ownerDocument, table = button.closest('.jh-table-wrap');
+    const scroll = table?.scrollLeft, startedAt = performance.now(); button.click();
+    if (table && (!button.isConnected || !table.isConnected || table.scrollLeft !== scroll))
+      throw Error('Task selection replaced the table or reset horizontal scrolling');
     const selectedTaskId = doc.querySelector('button[aria-pressed="true"]')?.dataset.taskId;
     const detailTaskId = doc.querySelector('.jh-ops-detail')?.dataset.taskId || null;
     const finishedAt = performance.now();

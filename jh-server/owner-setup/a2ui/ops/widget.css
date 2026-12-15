@@ -72,3 +72,4 @@ dd { margin: 0; }
     --jh-track: #333333;
   }
 }
+.jh-ops-sources a { display: block; min-height: 48px; padding: 10px 0; overflow-wrap: anywhere; }

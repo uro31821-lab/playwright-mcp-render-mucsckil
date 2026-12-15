@@ -163,3 +163,29 @@ support_follow or refund_trace request and original trusted projectPickleHandoff
 from the owner runtime. Pass its unmodified request only to jh_a2ui_handoff.
 Do not import a projector supplied by the report. Re-read on selection and use
 the original resolver. Neither callback can send, cancel, pay or take a photo.
+
+### Task-scoped SAG review
+
+For development continuations that need both a current instruction check and a
+cooperation review, use assistant_flow first. Do not infer consent, savings or a
+standing preference from repeated requests. In the authenticated parent, use
+prepareAssignments from sag-replies.mjs with the current trustedScope as scope,
+current revision, two original native requests (development to personal and
+development to suggestion), and the existing owner calculators
+resolveSuppliedPreferences and reviewSuppliedCooperation. Supply only current
+records. Use the active jh_ask_peer connector, preserve the exact original
+request with its response, and bind it with parent.bind(request, packet).
+Do not issue a new request to recover an earlier result.
+
+Set trusted assignmentReview to parent.config and reviewDirectory to a private
+absolute runtime directory. Send only `{"op":"sag_review"}` to chatgpt-task-cli.
+Answer CURRENT_ROLE_RECEIPT with the matching bound receipt or an empty object
+if unavailable. Re-read only, without re-dispatch. The existing GoalRuntime saves
+hashes, review states and attempts. On late receipt repeat the same operation
+against the same binding and store. A changed task, instruction, correction or
+withdrawal requires current evidence and a new review binding. Never count native
+calculations as separate model work, payment, device delivery or parent completion.
+Use record_progress with verified evidence, re-read the updated task and display
+the current ops envelope. For camera and Pickle reports keep using the dedicated
+original-source checks. Never treat an instruction about development as a request
+to execute a personal action.

@@ -151,7 +151,7 @@ export async function runTaskCli(input, output, config) {
         rpc.notify('prepared_event', prepared);
       },
     });
-    if(['kms_review','kms_sync','memory_handoff','assistant_flow'].includes(request.op)){
+    if(['kms_review','kms_sync','memory_handoff','assistant_flow','sag_review'].includes(request.op)){
       const sync=request.op==='kms_sync';
       const id=config.kmsFileId;
       if(Object.keys(request).length!==1||!id||[config.fileId,config.taskJournalRecordFileId].includes(id)||
@@ -168,18 +168,27 @@ export async function runTaskCli(input, output, config) {
         readCurrent:args=>rpc.call('EVIDENCE_READ_CURRENT',args),
         store:{read:args=>rpc.call('KMS_READ',args),replace:args=>rpc.call('KMS_REPLACE_IF_VERSION',args)}};
       let result;
-      if(request.op==='memory_handoff'||request.op==='assistant_flow'){
+      if(['memory_handoff','assistant_flow','sag_review'].includes(request.op)){
         const root=resolve(config.tasksModule,'../../../jh-ebiseo-assist/scripts');
         if(!config.memoryHashes?.context||!config.memoryHashes?.runtime)fail('MEMORY_PIN_REQUIRED');
         await originalModule(resolve(root,'context.mjs'),config.memoryHashes.context);
         const ebiseo=await originalModule(resolve(root,'installed-runtime.mjs'),config.memoryHashes.runtime);
         const {memoryHandoff}=await import('./memory-handoff.mjs');
-        const flow=request.op==='assistant_flow'?{settings:config.taskDirections,
+        const flow=request.op!=='memory_handoff'?{settings:config.taskDirections,
           schedule:await originalModule(resolve(config.tasksModule,'../ai-native/e7/src/explore-schedule.mjs'),
             '34815f702697611695117ed4d6a4e7a5e138ad817b990b640c5e8bb823d7b194')}:null;
         result=await memoryHandoff({host,flow,scope:config.trustedScope,invocation:config.memoryInvocation,
           ebiseo,states:config.memoryStates,manager:host.reviewAssignment,kmsOptions:options,
           target:config.developmentTarget,getPull:args=>rpc.call('DEVELOPMENT_PULL_READ',args)});
+        if(request.op==='sag_review'){
+          if(!isAbsolute(config.reviewDirectory??''))fail('SAG_DIRECTORY_REQUIRED');
+          const {reviewAssignments}=await import('./sag-replies.mjs');
+          const {FileRunStore}=await import('../host-goal-execution/store.mjs');
+          result=await reviewAssignments({flow:result,scope:config.trustedScope,
+            config:config.assignmentReview,store:new FileRunStore(config.reviewDirectory),
+            readReceipt:actor=>rpc.call('CURRENT_ROLE_RECEIPT',{actor}),
+            readView:()=>host.run({op:'resume_view'})});
+        }
       }else result=await reviewKms(options);
       rpc.sendResult({ok:true,...result});
       return result;

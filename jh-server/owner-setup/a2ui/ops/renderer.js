@@ -328,10 +328,20 @@ export function mountOpsWidget(win, doc, root) {
         node = element(doc, 'div', undefined, 'jh-column'); for (const child of component.children) node.append(draw(child));
       } else if (component.component === 'Text') {
         node = element(doc, component.variant === 'heading' ? 'h1' : component.variant === 'subheading' ? 'h2' : 'p', undefined, component.variant === 'caption' ? 'jh-caption' : '');
-        updates.push(() => {node.textContent = resolveBinding(component.text, state.dataModel);});
+        updates.push(selectionOnly => {if (selectionOnly) return; node.textContent = resolveBinding(component.text, state.dataModel);});
       } else {
         node = element(doc, 'section');
-        updates.push(() => {
+        updates.push(selectionOnly => {
+          // Only the selected detail, links and pressed state depend on a click.
+          // Retain the existing rows, keyboard focus and table scroll position.
+          if (selectionOnly && component.component === 'OpsTaskTable') {
+            for (const button of node.querySelectorAll('button[data-task-id]')) {
+              const pressed = String(button.dataset.taskId === state.selectedTaskId);
+              if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+            }
+            return;
+          }
+          if (selectionOnly && ['OpsSnapshot', 'OpsCounts'].includes(component.component)) return;
           if (component.component === 'OpsSnapshot') renderSnapshot(doc, resolveBinding(component.snapshot, state.dataModel), node);
           else if (component.component === 'OpsCounts') renderCounts(doc, resolveBinding(component.summary, state.dataModel), node);
           else if (component.component === 'OpsTaskTable') renderTaskTable(doc, resolveBinding(component.tasks, state.dataModel), state.selectedTaskId, node, choose, selectionSnapshot(state));
@@ -341,14 +351,14 @@ export function mountOpsWidget(win, doc, root) {
       }
       node.dataset.componentId = id; return node;
     };
-    content.replaceChildren(draw('root')); updateBindings = () => updates.forEach(update => update()); updateBindings();
+    content.replaceChildren(draw('root')); updateBindings = (selectionOnly = false) => updates.forEach(update => update(selectionOnly)); updateBindings();
   };
   const choose = (taskId, scope) => {
     if (disposed || !state || taskId === state.selectedTaskId) return;
     try {
       const focusedTaskId = doc.activeElement?.dataset?.taskId || null;
       state = selectTask(state, taskId, scope); sequence++;
-      if (updateBindings) updateBindings(); else fallback('같은 작업 기록의 문자 화면입니다.');
+      if (updateBindings) updateBindings(true); else fallback('같은 작업 기록의 문자 화면입니다.');
       if (focusedTaskId) [...content.querySelectorAll('button[data-task-id]')]
         .find(button => button.dataset.taskId === focusedTaskId)?.focus({preventScroll: true});
       live.textContent = `${state.dataModel.selected.card.title} 상세 선택됨.`;
@@ -358,7 +368,16 @@ export function mountOpsWidget(win, doc, root) {
   const accept = result => {
     if (disposed) return; win.clearTimeout(noDataTimer); noDataTimer = null;
     try {
-      state = ingestResult(state, result, bridge.getRecoveredSelection()); attach(); drawSurface();
+      const next = ingestResult(state, result, bridge.getRecoveredSelection());
+      // An identical host replay should not recreate focused controls.
+      if (state?.surface && next.surface && state.selectedTaskId === next.selectedTaskId &&
+          JSON.stringify(state.model) === JSON.stringify(next.model) &&
+          JSON.stringify(state.surface) === JSON.stringify(next.surface)) {
+        live.textContent = '현재 선택과 작업 기록을 유지했습니다.';
+        bridge.notifySize(root.scrollHeight);
+        return;
+      }
+      state = next; attach(); drawSurface();
       live.textContent = state.dataModel.selected ? `${state.dataModel.selected.card.title} · 기록된 상세` : '기록된 작업 없음';
       void persistLatest(); bridge.notifySize(root.scrollHeight);
     } catch {attach(); if (!state) fallback(''); live.textContent = '새 응답과 현재 원장 자료의 연결을 확인하지 못했습니다. 마지막 기록을 유지하며 대화에서 확인해 주세요.';}
