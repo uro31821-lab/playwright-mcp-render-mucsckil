@@ -101,3 +101,11 @@ runLedgerSession({config, guardStore, readCurrent, replaceCurrent})에서 guardS
 교체 직전 DISPATCHING 기록을 별도로 저장하고 다시 읽는다. 응답 중단 시 기존 sourceRef, eventId, taskId, threadRef, expectedRevision, expectedStoreVersion과 원래 입력을 유지한다. 실행 점유 기간이 끝나면 reconcile로만 대조한다. 점유 중이거나 결과가 불분명하면 재전송하지 않는다. 중복 방지 파일이 없거나 손상된 경우 임의로 다시 만들지 않는다.
 
 명령행 호스트는 ledger-session-cli.mjs --bindings <설치된 개인 구성 절대경로> --host-context <현재 호스트 문맥 절대경로>를 사용한다. 문맥은 mode, action, entry, expectedStoreVersion, taskId, threadRef, workspaceDirectory, sourceRef, allowLedgerWrite로 구성한다. 표준 입력은 GUARD_READ, GUARD_CAS, LEDGER_READ, LEDGER_CAS에 대한 callId와 result 응답만 받는다. 부모는 대상과 버전을 별도로 대조하고 허용한 호출만 전달한다.
+
+### Chat ledger input
+
+호스트는 ledger-input.mjs --bindings <개인 설정 절대 경로> --host-context <호스트 문맥 절대 경로>로 실행하고 표준 입력에 text 한 필드만 전달한다. 개발·시험 문장이나 인용을 실제 개인 지시로 바꾸지 않는다. 개인 문맥은 intent=personal, 날짜는 todayKst, taskId, threadRef, sourceRef, workspaceDirectory와 action=preview를 사용한다. 금액은 원 단위 숫자와 올바른 천 단위 쉼표만 받는다. “오늘”의 기준일은 최초 메시지의 한국 날짜를 고정한다. 기간과 대상을 임의로 보완하지 않는다.
+
+단순 조회는 기존 읽기 경로, 과거 검산은 HISTORY_READ로 지정한 검산표 한 개의 full 응답을 사용한다. 그 밖의 호출은 기존 세션 절차를 따른다. 단순 조회 LEDGER_READ는 fileId, 입력 대조는 read 배열을 사용하며 모두 지정 ID 하나만 허용한다. 과거 표 버전·내용 변경, 중복, 정정 대상 불명은 보류한다.
+
+proposed인 경우에만 before와 after를 표시한다. hostOnly는 사용자에게 출력하지 않는다. 원래 업무에 미리보기와 원문을 유지하고 1번 저장, 2번 취소를 제시한다. 2번은 저장 없이 종료한다. 실제 현재 메뉴와 원문이 확인된 1번 선택에만 부모가 기존 fingerprint를 approvedFingerprint에 넣고 allowLedgerWrite=true, action=persist로 같은 원문을 보낸다. 이전 번호를 독립적인 쓰기 명령으로 사용하지 않는다. 원자료나 선택이 달라졌으면 다시 확인한다. 중단 시 hostOnly.context의 원래 버전과 항목으로 기존 세션의 reconcile만 사용한다. 중복 감지 자체를 성공 영수증으로 쓰지 않는다.
