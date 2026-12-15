@@ -264,6 +264,7 @@ async function mobileTypography(page, data, scale) {
 async function sourceAction(page, source, transport = 'mcp') {
   const link = widget(page).locator('.jh-handoff-sources a[href="' + source.ref + '"]');
   assert.equal(await link.getAttribute('target'), '_blank'); assert.match(await link.getAttribute('rel'), /noopener/);
+  if (transport === 'mcp') assert(await link.evaluate(node => node.getBoundingClientRect().height >= 48), 'Accessible source link height');
   const before = (await snapshot(page)).openLinks.length; await link.click();
   const state = await poll(() => snapshot(page), value => value.openLinks.length === before + 1, 'Original source handoff missing');
   const entry = state.openLinks.at(-1); assert.equal(entry.transport, transport);

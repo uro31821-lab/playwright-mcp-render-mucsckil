@@ -151,7 +151,7 @@ export async function runTaskCli(input, output, config) {
         rpc.notify('prepared_event', prepared);
       },
     });
-    if(['kms_review','kms_sync','memory_handoff','assistant_flow','sag_review'].includes(request.op)){
+    if(['kms_review','kms_sync','memory_handoff','assistant_flow','sag_review','learning_review'].includes(request.op)){
       const sync=request.op==='kms_sync';
       const id=config.kmsFileId;
       if(Object.keys(request).length!==1||!id||[config.fileId,config.taskJournalRecordFileId].includes(id)||
@@ -168,7 +168,7 @@ export async function runTaskCli(input, output, config) {
         readCurrent:args=>rpc.call('EVIDENCE_READ_CURRENT',args),
         store:{read:args=>rpc.call('KMS_READ',args),replace:args=>rpc.call('KMS_REPLACE_IF_VERSION',args)}};
       let result;
-      if(['memory_handoff','assistant_flow','sag_review'].includes(request.op)){
+      if(['memory_handoff','assistant_flow','sag_review','learning_review'].includes(request.op)){
         const root=resolve(config.tasksModule,'../../../jh-ebiseo-assist/scripts');
         if(!config.memoryHashes?.context||!config.memoryHashes?.runtime)fail('MEMORY_PIN_REQUIRED');
         await originalModule(resolve(root,'context.mjs'),config.memoryHashes.context);
@@ -180,6 +180,13 @@ export async function runTaskCli(input, output, config) {
         result=await memoryHandoff({host,flow,scope:config.trustedScope,invocation:config.memoryInvocation,
           ebiseo,states:config.memoryStates,manager:host.reviewAssignment,kmsOptions:options,
           target:config.developmentTarget,getPull:args=>rpc.call('DEVELOPMENT_PULL_READ',args)});
+        if(request.op==='learning_review'){
+          const {reviewLearning}=await import('./learning-review.mjs');
+          result=await reviewLearning({flow:result,scope:config.trustedScope,binding:config.learningReview,
+            readTask:args=>rpc.call('LEARNING_TASK_READ',args),
+            readContext:args=>rpc.call('LEARNING_CONTEXT_READ',args),
+            readView:()=>host.run({op:'resume_view'})});
+        }
         if(request.op==='sag_review'){
           if(!isAbsolute(config.reviewDirectory??''))fail('SAG_DIRECTORY_REQUIRED');
           const {reviewAssignments}=await import('./sag-replies.mjs');

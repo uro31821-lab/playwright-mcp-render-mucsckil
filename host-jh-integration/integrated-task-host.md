@@ -189,3 +189,18 @@ Use record_progress with verified evidence, re-read the updated task and display
 the current ops envelope. For camera and Pickle reports keep using the dedicated
 original-source checks. Never treat an instruction about development as a request
 to execute a personal action.
+
+### Scoped A2UI regression review
+
+For this development task only, review the source link regression using
+learning_review after assistant_flow. Copy the trusted learningReview binding
+from the private development evidence binding only for its exact owner, thread,
+task and matching source. No configuration or evidence comes from chat text.
+The parent answers LEARNING_TASK_READ via life_learning_host_task (taskRef maps
+to task_ref), and LEARNING_CONTEXT_READ via life_learning_host_context for
+development / a2ui.ops.links. Use original authenticated responses only.
+Both are read-only. Never call observe during recall or automatically dispatch
+a user action. The matching checks cover hit area, one source handoff, and
+keyboard focus. Reuse the existing browser checks only on affected surfaces.
+If evidence changes, is no longer in the current review window, or conflicts,
+reinspect the original. Do not promote a lesson or a service automatically.
