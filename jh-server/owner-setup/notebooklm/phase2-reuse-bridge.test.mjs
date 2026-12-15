@@ -80,6 +80,7 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
     notebook: {title: NB_TITLE, url: NB_URL},
     sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
     questionQuery: '검증 코드',
+    source:{fileId:'drive-1',fileName:'JH_NotebookLM_Synthetic_Test(2).pdf',byteLength:100,sha256:'a'.repeat(64)},
     waitSeconds: 2,
   }, () => CLAIMS, CHAT_A);
 
@@ -90,7 +91,7 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
   assert.equal(claimed.status, 'claimed');
   assert.equal(claimed.reuseOperation, 'read_existing_answer');
 
-  const done = q.complete({
+  const packet = {
     jobId: claimed.jobId,
     lease: claimed.lease,
     outcome: 'completed',
@@ -106,7 +107,9 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
     question: '검증 코드와 합계를 알려줘',
     answer: '검증 코드: JH-NBLM-741926, 총합: 74',
     citations: [{number: 1, title: 'JH_NotebookLM_Synthetic_Test(2).pdf', quote: 'The verification code is JH-NBLM-741926.', page: '미확인', verifiedAgainstOriginal: true}],
-  }, WORKER);
+  };
+  assert.equal(q.complete(packet,WORKER).status,'evidence_unverified');
+  const done=q.complete({...packet,driveProof:{fileId:'drive-1',sha256:'a'.repeat(64),ownerOnly:true,originalBytesVerified:true,method:'drive.files.get_media'}},WORKER);
   assert.equal(done.status, 'completed');
 
   const returned = await pendingRead;
@@ -207,11 +210,15 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
   }, () => CLAIMS, CHAT_A);
   assert.equal(mismatchedTitle.status, 'invalid_reuse_request');
 
+  const missing=await bridge.submitDrive({operation:'ask_existing_source',notebook:{title:NB_TITLE,url:NB_URL},
+    sourceTitle:'sample.pdf',question:'test',confirmReuse:true},()=>CLAIMS,CHAT_A);
+  assert.equal(missing.status,'invalid_reuse_request');
   const ask1 = await bridge.submitDrive({
     operation: 'ask_existing_source',
     notebook: {title: NB_TITLE, url: NB_URL},
     sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
     question: '새로운 질문입니다',
+    source:{fileId:'drive-1',fileName:'JH_NotebookLM_Synthetic_Test(2).pdf',byteLength:100,sha256:'a'.repeat(64)},
     confirmReuse: true,
   }, () => CLAIMS, CHAT_A);
   assert.equal(ask1.status, 'queued');
@@ -220,6 +227,7 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
     notebook: {title: NB_TITLE, url: NB_URL},
     sourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
     question: '새로운 질문입니다',
+    source:{fileId:'drive-1',fileName:'JH_NotebookLM_Synthetic_Test(2).pdf',byteLength:100,sha256:'a'.repeat(64)},
     confirmReuse: true,
   }, () => CLAIMS, CHAT_A);
   assert.equal(askDup.jobId, ask1.jobId); // duplicate question prevented!

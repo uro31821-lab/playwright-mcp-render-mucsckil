@@ -160,6 +160,8 @@ export async function runOne({settings, post, ready, run, runReuse, extract=pdfT
       if (typeof job.pdfBase64==='string') {
         bytes=Buffer.from(job.pdfBase64,'base64');
         delete job.pdfBase64;
+        if(!validSource(job.driveSource)||bytes.length!==job.driveSource.byteLength||digest(bytes)!==job.driveSource.sha256)
+          throw Error('original_digest_unverified');
         originalText=await extract(bytes,settings.pdfTextExecutable);
       }
       if (job.reuseOperation==='ask_existing_source' && !claim(settings.dir,job.jobId)) throw Error('duplicate_job');
@@ -171,7 +173,7 @@ export async function runOne({settings, post, ready, run, runReuse, extract=pdfT
       if (!original?.trim()) throw Error('original_text_unavailable');
       if (!claim(settings.dir,job.jobId)) throw Error('duplicate_job');
       outcome=await run(job,bytes,original);
-      if (outcome?.outcome==='completed') {
+      if (outcome?.outcome==='completed' && outcome.sourceId) {
         try {
           recordSourceReceipt(settings.dir,{
             ownerEmail:settings.ownerEmail,
@@ -186,7 +188,7 @@ export async function runOne({settings, post, ready, run, runReuse, extract=pdfT
         } catch {}
       }
     }
-  } catch (error) {reason=safeReason(error);}
+  } catch (error) {reason=safeReason(error);if(job.reuseOperation)outcome={outcome:'unverified',reason};}
   finally {bytes?.fill(0);delete job.pdfBase64;}
   onPhase('receipt');
   const receipt={operation:'complete',jobId:job.jobId,lease:job.lease,...outcome};

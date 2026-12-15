@@ -80,7 +80,15 @@ function validReuseResult(input,job){
       requiresUserChoice:Boolean(input.requiresUserChoice),selected,candidates,
       totalNotebooks:Number.isSafeInteger(input.totalNotebooks)?input.totalNotebooks:candidates.length};
   }
+  const proof=input.driveProof,source=job.driveSource;
+  const verified=!!(source && proof?.ownerOnly===true && proof.originalBytesVerified===true &&
+    proof.method==='drive.files.get_media' && proof.fileId===source.fileId && proof.sha256===source.sha256);
+  if(source&&!verified)return null;
+  const id=url=>notebookUrl(url)?.split('?')[0].split('/').filter(Boolean).at(-1)?.toLowerCase();
+  if(job.notebook?.url && id(job.notebook.url)!==id(input.notebookUrl))return null;
+  if(job.notebook?.title && job.notebook.title!==input.notebookTitle)return null;
   if(op==='find_source'){
+    if(input.classification?.reuseAllowed===true && (!verified || input.classification.code!=='exact_original_verified'))return null;
     if(input.restricted!==true||!line(input.notebookTitle,240)||!notebookUrl(input.notebookUrl)||
        !input.classification||!REUSE_CLASSIFICATIONS.has(input.classification.code)||
        !line(input.classification.labelKo,64)||!Array.isArray(input.existingSources)||input.existingSources.length>100)return null;
@@ -128,7 +136,8 @@ function validReuseResult(input,job){
     const allVerifiedAgainstOriginal=citations.every(c=>c.verifiedAgainstOriginal===true);
     const originalVerified=input.originalVerified===true;
     // Never mark an uncorroborated citation readback as original-verified.
-    if(originalVerified&&!allVerifiedAgainstOriginal)return null;
+    if(originalVerified&&(!verified||!allVerifiedAgainstOriginal))return null;
+    if(!verified&&citations.some(c=>c.verifiedAgainstOriginal===true))return null;
     return {reuseOperation:op,answerOrigin:'existing_readback',readbackStatus:'verified_answer',
       readOnly:true,askedNewQuestion:false,
       originalVerified,
@@ -146,6 +155,7 @@ function validReuseResult(input,job){
     if(!citations)return null;
     const allVerifiedAgainstOriginal=citations.every(c=>c.verifiedAgainstOriginal===true);
     const originalVerified=input.originalVerified===true&&allVerifiedAgainstOriginal;
+    if(!verified||!originalVerified||job.confirmReuse!==true||input.sourceSha256!==source.sha256)return null;
     return {reuseOperation:op,answerOrigin:'newly_generated',reusedExistingSource:true,uploadedNewSource:false,
       originalVerified,
       originalVerificationStatus:originalVerified?'verified_against_original':'citation_observed_only',
@@ -300,7 +310,7 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     if(source&&sourceTitle&&source.fileName!==sourceTitle)return {status:'invalid_reuse_request'};
 
     if((op==='find_source'||op==='read_existing_answer')&&!notebook)return {status:'invalid_reuse_request'};
-    if(op==='ask_existing_source'&&(!notebook||!sourceTitle||!question||request.confirmReuse!==true))
+    if(op==='ask_existing_source'&&(!notebook?.url||!notebook.title||!source||!sourceTitle||!question||request.confirmReuse!==true))
       return {status:'invalid_reuse_request'};
 
     // Read-only queries are scoped per-session + nonce so each new conversation gets its own jobId;

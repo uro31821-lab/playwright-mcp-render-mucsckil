@@ -156,6 +156,7 @@ export function recordSourceReceipt(dir, entry) {
     e.ownerHash === normalizedEntry.ownerHash &&
     e.notebookId === normalizedEntry.notebookId &&
     e.fileName === normalizedEntry.fileName &&
+    e.driveFileId === normalizedEntry.driveFileId && e.sourceId === normalizedEntry.sourceId &&
     e.sha256 === normalizedEntry.sha256
   ));
   filtered.push(normalizedEntry);
@@ -425,7 +426,10 @@ export function classifyExistingSource({
     targetSource.sourceId && r.sourceId === targetSource.sourceId
   );
 
-  if (exactReceipt) {
+  if (exactReceipt && !conflictingReceipt && targetSource.title===candidateName &&
+      sameNameExisting.length===1 && (!candidateSourceId || candidateSourceId===targetSource.sourceId) &&
+      scopedReceipts.every(r=>r.sourceId===targetSource.sourceId && r.fileName===candidateName &&
+        (!candidateDriveId || candidateDriveId===r.driveFileId))) {
     return {
       ...SOURCE_REUSE_STATES.EXACT_ORIGINAL_VERIFIED,
       matchedSource: targetSource,
@@ -849,6 +853,11 @@ export async function askExistingNotebookSource(notebook, gemini, settings, job,
   await selectOnlySource(notebook, job.fileName);
   await verifyOwnerPages(notebook, gemini, settings);
 
+  // Source selection and sharing dialogs can re-render the list before submission.
+  const current=(await inspectNotebookSources(notebook)).filter(s=>s.title===job.fileName);
+  if(!originalText?.trim() || !job.driveSource || !classification.checks?.driveIdMatched ||
+     current.length!==1 || !current[0].checked || current[0].sourceId!==matching[0].sourceId ||
+     notebookId(notebook.url())!==observedId)fail('existing_source_identity_unverified');
   // Submit question once and track explicit submission boundary.
   const input = notebook.getByRole('textbox', {name: UI.query});
   await input.fill(job.question);

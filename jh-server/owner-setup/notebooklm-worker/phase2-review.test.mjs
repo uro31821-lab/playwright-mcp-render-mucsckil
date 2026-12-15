@@ -34,3 +34,14 @@ test('single citation readback',async()=>assert.equal(await read([fileName]),'co
 test('mixed citations',async()=>assert.equal(await read([fileName,'other.pdf']),'unverified'));
 test('incomplete evidence',async()=>assert.equal(await read([fileName,'other.pdf'],{maxCitationsPerTurn:1}),'unverified'));
 test('unmatched supplied original',async()=>assert.equal(await read([fileName],{originalText:'Original content with unrelated data.'}),'unverified'));
+
+test('conflicting receipt cannot be hidden by an exact match',()=>{
+ const x=classifyExistingSource({ownerEmail,notebookId,candidate,existingSources:[{title:fileName,sourceId:'s1'}],
+  receipts:[receipt,{...receipt,sha256:'b'.repeat(64)}],driveVerified:true});
+ assert.equal(x.reuseAllowed,false);
+});
+test('temporary DOM ids are never original source ids',async()=>{
+ const row={getAttribute:k=>k==='id'?'temp':null,querySelector:q=>q.startsWith('button')?{getAttribute:()=>fileName}:null};
+ const page={locator:()=>fixed,evaluate:fn=>{globalThis.document={querySelectorAll:()=>[row]};try{return fn()}finally{delete globalThis.document}}};
+ assert.equal((await inspectNotebookSources(page))[0].sourceId,null);
+});
