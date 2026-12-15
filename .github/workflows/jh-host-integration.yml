@@ -50,7 +50,7 @@ jobs:
           npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
       - name: Portable host composition and directly reused contracts
         run: |
-          node --test host-jh-integration/host.test.mjs \
+          node --test host-jh-integration/*.test.mjs \
             host-goal-execution/host.test.mjs \
             host-goal-execution/runtime.test.mjs \
             host-goal-execution/store.test.mjs \
