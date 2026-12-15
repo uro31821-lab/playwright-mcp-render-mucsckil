@@ -4,6 +4,8 @@ import {MAX_PDF,digest,validJob} from './local.mjs';
 import {notebookId} from './session.mjs';
 
 const TRANSPORT='private_drive_v1';
+export const REUSE_TRANSPORT='private_drive_reuse_v2';
+const REUSE_KINDS=new Set(['find_notebook','find_source','read_existing_answer','ask_existing_source']);
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const fixedOptions=Object.freeze({timeout:20000,retry:false,maxRedirects:0});
@@ -177,8 +179,9 @@ export function createPrivateDriveReader(drive,ownerEmail){
 // The shared watch runtime binds this only when its trusted in-process host
 // supplies an already-authorized client. The ordinary CLI remains legacy-only.
 // No extra worker, authentication flow, or deployment is created.
-export function bindPrivateDriveTransport({post,drive,settings,onReadiness=()=>{}}){
+export function bindPrivateDriveTransport({post,drive,settings,onReadiness=()=>{},transport=TRANSPORT}){
   if(typeof post!=='function')fail('drive_read_unavailable');
+  let activeTransport=transport===REUSE_TRANSPORT?REUSE_TRANSPORT:TRANSPORT;
   const reader=createPrivateDriveReader(drive,settings.ownerEmail);
   let advertised=false,pending=null;
   return async payload=>{
@@ -187,15 +190,42 @@ export function bindPrivateDriveTransport({post,drive,settings,onReadiness=()=>{
       onReadiness({ownerVerified:false,receiverReady:false});
       try{await reader.verifyAccount();}catch{return post(payload);}
       onReadiness({ownerVerified:true,receiverReady:false});
-      const response=await post({...payload,transport:TRANSPORT});
+      let response;
+      try{
+        response=await post({...payload,transport:activeTransport});
+      }catch(error){
+        // Graceful downgrade when a Phase 2 worker talks to an older PR #341 server.
+        if(activeTransport===REUSE_TRANSPORT&&error?.message==='worker_poll_rejected'){
+          activeTransport=TRANSPORT;
+          response=await post({...payload,transport:activeTransport});
+        }else throw error;
+      }
       advertised=!!response&&Object.keys(response).length===3&&response.claimPerformed===false&&
         response.startsNewWork===false&&['work_available','idle'].includes(response.status);
-      onReadiness({ownerVerified:true,receiverReady:advertised});
+      onReadiness({ownerVerified:true,receiverReady:advertised,transport:activeTransport});
       return response;
     }
     if(payload?.operation==='claim'){
       if(pending)fail('drive_claim_unverified');
-      const job=await post(advertised?{...payload,transport:TRANSPORT}:payload);
+      const job=await post(advertised?{...payload,transport:activeTransport}:payload);
+      if(job?.reuseOperation&&REUSE_KINDS.has(job.reuseOperation)){
+        if(!advertised||job.status!=='claimed'||!UUID.test(job.jobId??'')||!SHA.test(job.lease??''))
+          fail('drive_claim_unverified');
+        // Reuse operations may optionally attach a pinned Drive source to corroborate original bytes/text.
+        if(job.driveSource===undefined)return job;
+        pending={jobId:job.jobId,lease:job.lease,proof:null,failure:null,reuse:true};
+        let bytes;
+        try{
+          if(!validSource(job.driveSource))fail('drive_claim_unverified');
+          bytes=await reader.read(job.driveSource);
+          pending.proof={fileId:job.driveSource.fileId,sha256:job.driveSource.sha256,ownerOnly:true,originalBytesVerified:true,method:'drive.files.get_media'};
+          return {...job,pdfBase64:bytes.toString('base64')};
+        }catch(e){
+          pending.failure=safeReason(e);
+          const rejected={...job};delete rejected.pdfBase64;
+          return {...rejected,driveVerificationError:pending.failure};
+        }finally{bytes?.fill(0);}
+      }
       if(job?.driveSource===undefined)return job;
       if(!advertised||job.status!=='claimed'||!UUID.test(job.jobId??'')||!SHA.test(job.lease??''))
         fail('drive_claim_unverified');
@@ -220,8 +250,8 @@ export function bindPrivateDriveTransport({post,drive,settings,onReadiness=()=>{
       if(payload.jobId!==pending.jobId||payload.lease!==pending.lease||
          Object.hasOwn(payload,'driveProof')||Object.hasOwn(payload,'driveFailure'))
         fail('drive_claim_unverified');
-      if(payload.outcome==='completed'&&!pending.proof)fail('drive_claim_unverified');
-      const receipt=payload.outcome==='completed'?{...payload,driveProof:pending.proof}:
+      if(payload.outcome==='completed'&&!pending.proof&&!pending.reuse)fail('drive_claim_unverified');
+      const receipt=payload.outcome==='completed'?{...payload,...(pending.proof?{driveProof:pending.proof}:{})}:
         {...payload,...(pending.failure?{driveFailure:pending.failure}:{})};
       const result=await post(receipt);
       // Unknown delivery retains the same proof for runOne's identical retry.

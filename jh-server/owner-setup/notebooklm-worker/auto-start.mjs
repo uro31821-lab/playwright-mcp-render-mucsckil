@@ -8,13 +8,15 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 // No new credentials, remote commands, downloads or generic task runner.
 export const TASK_NAME='JHStation-NotebookLM';
 export const REVIEWED_WORKER=Object.freeze({
-  "worker.mjs": "ce9bfef6306e00818c416684ef3195d7d7e820efe849cbd705f28ea305094b31",
+  "worker.mjs": "a010f71b4ae066a4192b3e0463456c11d86074ae8b1c842b23c3443435929ff2",
   "local.mjs": "77c1aab4fecaad4701393604ce7bbda2d1d422cb08ff6d09d7ea6e11a0af03da",
-  "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
+  "session.mjs": "5948bc8733d4c9ed61f296ab4c98b06118afdfa0a93db38c8080d9a6afde4e18",
   "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac",
-  "drive-handoff.mjs": "951692385e9c9912b8948c1564748e7e9a4292cded862a7ca14888df25908b4e",
-  "drive-oauth.mjs": "7ff4a8d8b7e6d055422e5b2862f8f76b48898ccf7c7958241486b5d34df8a4ba",
-  "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b"
+  "drive-handoff.mjs": "3034aeeef2b542d8c14fd9f9ea1e4672f2ca1c8eb87981bbd3f9f13850175914",
+  "drive-oauth.mjs": "166dfeb6b7ead17d563a7260b96f5da3393da290ac1853e17b820376ee597adc",
+  "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b",
+  "account-resolver.mjs": "632c56f31fa65c3c040133e9731259d70f34001ac85805675118e25590cc1585",
+  "notebook-reuse.mjs": "0004af8caea1f099ea3ef8cf9f505606f0776ad67a79fdf983fdc4d28f0dd59c"
 });
 const fixedStatuses=new Set(['auto_start_not_registered','auto_start_registered','auto_start_requested',
   'auto_start_running','task_conflict','worker_already_running','process_state_unverified',
