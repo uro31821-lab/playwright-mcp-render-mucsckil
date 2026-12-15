@@ -67,7 +67,7 @@ export function createTaskViewEnvelope(request) {
 export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScope,
   available, operationsRegistry, source = {}, clock = () => new Date().toISOString(),
   allowedTransitions = ['SELECT'], verifiedEvidenceRefs = [], priorAttempts = [], priorEvents = [],
-  onPreparedEvent = async () => {}, writesEnabled = true, taskBinding,
+  onPreparedEvent = async () => {}, writesEnabled = true, taskBinding, displayedMenu,
 } = {}) {
   if (!provider || ['read', 'apply', 'inspectEvent'].some(key => typeof provider[key] !== 'function'))
     fail('TASK_HOST_PROVIDER_REQUIRED');
@@ -87,6 +87,7 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
         !Number.isSafeInteger(binding.stopEpoch) || binding.stopEpoch < 0 ||
         !['explain', 'assist', 'execute'].includes(binding.mode)) fail('TASK_HOST_TASK_BINDING_INVALID');
   }
+  const priorMenu = displayedMenu == null ? null : freeze(data(displayedMenu));
   const visibility = available === undefined ? undefined : freeze(data(available));
   const registry = operationsRegistry === undefined ? undefined : freeze(data(operationsRegistry));
   const projectionSource = freeze(data(source));
@@ -295,13 +296,45 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
     const event = prepare(snapshot, 'CHECKPOINT', payload);
     return event ? apply(snapshot, event) : inspectEvent(id);
   }
-  async function continueTask(raw = {}) {
+  // Only the original task menu can be numbered. Management list numbers
+  // belong to a different surface and must never be converted into SELECT.
+  function currentMenu(snapshot) {
+    const task = boundTask(snapshot);
+    const menu = task.menu;
+    if (!menu || task.status !== 'awaiting_user' || menu.threadId !== scope.threadId ||
+        taskApi.selectedTaskStop(snapshot.state, task.id).stopRef !== null ||
+        Object.values(task.effects).some(e => ['unknown', 'pending'].includes(e.status))) return null;
+    return { schema: 'jh.task-numbered-menu.v1', ...summary(snapshot),
+      ownerScope: scope.ownerScope, threadId: scope.threadId, taskId: task.id,
+      conditionRevision: task.conditionRevision, mode: task.mode, menuId: menu.id,
+      digest: fingerprint(menu), options: menu.choices.map(({label}, i) => ({number: i + 1, label})) };
+  }
+  async function menuView(input) {
+    fields(input, []);
+    const snapshot = await read();
+    const menu = currentMenu(snapshot);
+    return { ...base(menu ? 'menu_ready' : 'no_actionable_menu', snapshot), menu,
+      readOnly: true, writeAttempted: false, persistentStateChanged: false };
+  }
+  async function chooseNumber(input) {
+    fields(input, ['number'], ['number']);
+    if (!priorMenu || !Number.isSafeInteger(input.number) || input.number < 1)
+      fail('TASK_HOST_DISPLAYED_CHOICE_REQUIRED');
+    const snapshot = await read();
+    const current = currentMenu(snapshot);
+    if (!current || !isDeepStrictEqual(current, priorMenu)) fail('TASK_HOST_MENU_CHANGED');
+    const choice = boundTask(snapshot).menu.choices[input.number - 1];
+    if (!choice) fail('TASK_HOST_CHOICE_OUT_OF_RANGE');
+    return continueTask({ intent: { kind: 'select', taskId: scope.taskId, explicit: true,
+      menuId: current.menuId, conditionRevision: current.conditionRevision, choiceId: choice.id } }, snapshot);
+  }
+  async function continueTask(raw = {}, pinned) {
     const input = data(raw);
     fields(input, ['intent', 'excludedCapabilities']);
     const intent = input.intent ?? { kind: 'continue' };
     fields(intent, ['kind', 'taskId', 'explicit', 'conditionRevision', 'menuId', 'choiceId'], ['kind']);
     if (intent.taskId !== undefined && intent.taskId !== scope.taskId) fail('TASK_HOST_SCOPE_OVERRIDE');
-    const snapshot = await read();
+    const snapshot = pinned ?? await read();
     // A successfully consumed menu is absent on an exact retry. Recover the
     // original SELECT receipt before asking the original manager to resolve a
     // new live selection. Changed menu/choice data produces a different ID and
@@ -323,6 +356,8 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
     if (!plan.eventDraft) return { ...base('continuation_observed', snapshot), continuation: data(plan),
       readOnly: true, writeAttempted: false, persistentStateChanged: false, a2ui: await projection(snapshot) };
     const draft = plan.eventDraft;
+    if (pinned && (draft.type !== 'SELECT' || draft.payload?.menuId !== intent.menuId ||
+        draft.payload?.choiceId !== intent.choiceId)) fail('TASK_HOST_DRAFT_MISMATCH');
     if (!['SELECT', 'ACTIVATE', 'RESUME'].includes(draft.type) ||
         scopeKeys.some(key => draft[key] !== scope[key]) || draft.expectedRevision !== snapshot.state.revision ||
         plan.preconditions?.storeRevision !== snapshot.state.revision ||
@@ -343,6 +378,8 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
     fields(request, ['op', 'input'], ['op']);
     const input = request.input ?? {};
     switch (request.op) {
+      case 'menu_view': return menuView(input);
+      case 'choose_number': return chooseNumber(input);
       case 'view': return view(input);
       case 'record_progress': return recordProgress(input);
       case 'continue': return continueTask(input);
@@ -350,7 +387,7 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
       default: fail('TASK_HOST_OPERATION_UNSUPPORTED');
     }
   }
-  return Object.freeze({ run, view, recordProgress, continueTask, inspectEvent,
+  return Object.freeze({ run, view, recordProgress, continueTask: raw => continueTask(raw), inspectEvent,
     capabilities: Object.freeze({ createsTask: false, createsMenu: false, createsGoalRun: false,
       executesSelectedAction: false, declaresWorkflowComplete: false, provesPlatformAuthentication: false }) });
 }

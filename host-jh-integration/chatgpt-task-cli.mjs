@@ -104,6 +104,13 @@ export async function runTaskCli(input, output, config) {
     // Read the conversation request before a journal constructor can emit RPC.
     // Otherwise that first JSON line could be consumed as a Library response.
     const request = await rpc.receive();
+    if (request.op === 'review_meals') {
+      if (Object.keys(request).length !== 1 || !config.mealStatement) fail('HOST_MEAL_STATEMENT_REQUIRED');
+      const { reviewMeals } = await import('./meal-review.mjs');
+      const result = { ok: true, status: 'statement_reviewed', review: reviewMeals(config.mealStatement) };
+      rpc.sendResult(result);
+      return result;
+    }
     const [taskApi, hub, providerModule, hostModule] = await Promise.all([
       originalModule(config.tasksModule, config.tasksModuleSha256),
       originalModule(config.hubModule, config.hubModuleSha256),
@@ -116,7 +123,7 @@ export async function runTaskCli(input, output, config) {
       replace: args => rpc.call('LIBRARY_REPLACE_IF_VERSION', args),
     });
     let journal = null;
-    if (config.taskJournalRecordFileId && ['record_progress', 'continue', 'inspect_event'].includes(request.op)) {
+    if (config.taskJournalRecordFileId && ['record_progress', 'continue', 'choose_number', 'inspect_event'].includes(request.op)) {
       const { createJournaledTaskLibrary } = await import('./library-task-journal.mjs');
       journal = await createJournaledTaskLibrary({ library: rawLibrary, taskFileId: config.fileId,
         recordFileId: config.taskJournalRecordFileId, trustedScope: config.trustedScope });
@@ -134,7 +141,7 @@ export async function runTaskCli(input, output, config) {
       source: config.source, allowedTransitions: config.allowedTransitions,
       verifiedEvidenceRefs: config.verifiedEvidenceRefs,
       priorAttempts, priorEvents: config.priorEvents, writesEnabled: journal !== null,
-      taskBinding: journal?.taskBinding,
+      taskBinding: journal?.taskBinding, displayedMenu: config.displayedMenu,
       onPreparedEvent: prepared => {
         // An already recorded event is validated by the original reducer as a
         // duplicate. It must not allocate a new journal entry or native write.

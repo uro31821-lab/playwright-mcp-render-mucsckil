@@ -31,6 +31,16 @@ CLI는 connector 인증 정보나 네트워크 구현을 갖지 않는다. 현�
 
 부모는 `createLibraryConnectorAdapter`에 실제 `tools`, 읽기·쓰기 허용 file ID, 후보 파일 생성과 반환 xattrs 적용 콜백을 제공한다. 페이지 중간에 버전이 달라지면 섞인 JSON을 사용하지 말고 현재 원본을 다시 읽는다. 완전한 원문·현재 버전이 확인되기 전에는 쓰기 후보를 만들지 않는다. 후보 파일 생성이나 조건부 저장 응답만으로 원파일 재조회를 생략하지 않는다.
 
+## 현재 번호 선택과 같은 업무 이어가기
+
+실제 업무 선택지는 업무 CLI의 `{"op":"menu_view"}`로 읽는다. menu_ready일 때 반환된 menu.options의 번호와 문구를 순서대로 보여주고 그때의 menu 전체를 대화 호스트가 보관한다. no_actionable_menu면 기존 업무의 진행과 다음 단계를 안내한다. 현황 목록의 번호는 상세 조회에만 사용한다.
+
+실제 사용자가 그 선택지에 답하면 당시 menu를 호스트 설정 displayedMenu에 그대로 넣고 새 응답의 sourceRef를 사용한다. 원 요청은 `{"op":"choose_number","input":{"number":2}}`처럼 선택한 번호만 전달한다. 여러 목록이 모호하면 먼저 구분한다. 원자료가 달라지면 이전 번호는 폐기하고 새 목록을 읽는다. 기록 후 selectionPersisted와 재조회 결과를 확인하고 continuation의 같은 업무·현재 조건·중지·결과 확인 여부를 따라 진행한다. 응답 유실 시 원 이벤트 inspect_event를 사용한다. 선택 기록만으로 외부 동작을 승인하지 않는다.
+
+## 식사 정산표 읽기 검산
+
+기존 검산표의 분담 인원과 원본 버전을 확인한다. 원본에서 읽은 sourceRef, participants, opening(이전 요약과 end), rows(날짜별 date와 직접 입력 direct 또는 간접 자료 indirect인 basis), subtotal, cumulative를 호스트 설정 mealStatement에 넣는다. 각 금액 행은 count, meals, coffee, total, share를 원 단위 정수로 제공한다. 업무 CLI의 `{"op":"review_meals"}`로 계산한다. 날짜나 근거가 없거나 나머지 배분이 필요한 표는 이 경로로 확정하지 않는다. 검산일·기초 요약·직접 입력·간접 근거를 나눠 표시하고 과거 누계를 현재 미납액으로 쓰지 않는다.
+
 ## 조회와 진행 기록
 
 `view`는 원장을 조회하고 기존 허브의 관리 화면 결과를 만든다. 조회 때문에 `CHECKPOINT`, 메뉴, 효과 기록 또는 완료 이벤트를 저장하지 않는다. 저장된 `nextStep`이 있다는 이유만으로 지금 실행 가능한 단계로 표시하지 않는다.
