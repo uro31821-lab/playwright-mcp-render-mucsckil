@@ -1,3 +1,4 @@
+import {exerciseReturn} from './source-return.mjs';
 /** Synthetic same-task handoff only. Passing runs emit JSON, never images. */
 import assert from 'node:assert/strict';
 import {mkdirSync, writeFileSync} from 'node:fs';
@@ -265,11 +266,12 @@ async function sourceAction(page, source, transport = 'mcp') {
   const link = widget(page).locator('.jh-handoff-sources a[href="' + source.ref + '"]');
   assert.equal(await link.getAttribute('target'), '_blank'); assert.match(await link.getAttribute('rel'), /noopener/);
   if (transport === 'mcp') assert(await link.evaluate(node => node.getBoundingClientRect().height >= 48), 'Accessible source link height');
-  const before = (await snapshot(page)).openLinks.length; await link.click();
+  const before = (await snapshot(page)).openLinks.length;
+  const returnVerified = await exerciseReturn(page, widget(page), link, snapshot, before);
   const state = await poll(() => snapshot(page), value => value.openLinks.length === before + 1, 'Original source handoff missing');
   const entry = state.openLinks.at(-1); assert.equal(entry.transport, transport);
   assert.equal(transport === 'mcp' ? entry.params.url : entry.options.href, source.ref);
-  return {destination: source.ref, transport, actualNavigation: false};
+  return {destination: source.ref, transport, returnVerified, actualNavigation: false};
 }
 function checkMessage(entry, data, item, preview) {
   assert.equal(entry.params.role, 'user'); assert.deepEqual(entry.params.content, [{type: 'text', text: preview}]);

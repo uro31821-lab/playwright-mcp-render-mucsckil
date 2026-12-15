@@ -1,3 +1,4 @@
+import {exerciseReturn} from './source-return.mjs';
 /** Synthetic manager-view DOM checks. Passing runs write JSON, no screenshots. */
 import assert from 'node:assert/strict';
 import {mkdirSync, writeFileSync} from 'node:fs';
@@ -136,11 +137,12 @@ async function sourceAction(page, transport, destination) {
   const link = widget(page).locator('.jh-ops-sources a[href="' + destination + '"]');
   const attributes = await link.evaluate(node => ({href: node.href, target: node.target, rel: node.rel}));
   assert.equal(attributes.target, '_blank'); assert(attributes.rel.includes('noopener')); assert(attributes.rel.includes('noreferrer'));
-  const before = (await snapshot(page)).openLinks.length; await link.click();
+  const before = (await snapshot(page)).openLinks.length;
+  const returnVerified = await exerciseReturn(page, widget(page), link, snapshot, before);
   const host = await poll(() => snapshot(page), value => value.openLinks.length === before + 1, 'Selected evidence source handoff missing');
   const action = host.openLinks.at(-1); assert.equal(action.transport, transport);
   assert.equal(transport === 'mcp' ? action.params.url : action.options.href, destination);
-  return {destination, transport, hostDeliveries: 1, actualNavigation: false};
+  return {destination, transport, hostDeliveries: 1, returnVerified, actualNavigation: false};
 }
 
 const cases = [

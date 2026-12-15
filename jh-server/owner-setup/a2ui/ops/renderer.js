@@ -283,7 +283,7 @@ function renderSources(doc, sources, target, openSource) {
     const row = element(doc, 'li'), href = safeSourceHref(source.ref);
     if (href) {
       const link = element(doc, 'a', source.label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-      link.addEventListener('click', event => {event.preventDefault(); void openSource(href);}); row.append(link);
+      link.addEventListener('click', event => {event.preventDefault(); void openSource(href, link);}); row.append(link);
     } else row.textContent = `${source.label} · ${source.ref}`;
     list.append(row);
   }
@@ -296,7 +296,7 @@ export function mountOpsWidget(win, doc, root) {
   const content = element(doc, 'div'), live = element(doc, 'p', '', 'jh-live'), recovery = element(doc, 'p', '', 'jh-caption');
   live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const attach = () => {if (!root.contains(content)) root.replaceChildren(content, live, recovery);};
-  const openSource = async href => {if (!await bridge.openSource(href) && !disposed) live.textContent = `출처를 열지 못했습니다. 링크 주소를 복사해 확인해 주세요. ${href}`;};
+  const openSource = async (href, link) => {if (!await bridge.openSourceFrom(link, href) && !disposed) live.textContent = `출처를 열지 못했습니다. 링크 주소를 복사해 확인해 주세요. ${href}`;};
   const persistLatest = async () => {
     if (disposed || !state) return;
     recovery.textContent = bridge.saveWidgetState(selectionSnapshot(state)) ? '' : '현재 화면의 상세 선택만 유지됩니다. 다시 열면 선택한 작업을 확인해 주세요.';

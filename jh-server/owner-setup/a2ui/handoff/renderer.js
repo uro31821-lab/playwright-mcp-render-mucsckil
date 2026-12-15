@@ -414,7 +414,7 @@ export function mountHandoffApp(win, doc, root) {
       const row = element(doc, 'li'), href = safeSourceHref(source.ref);
       if (href) {
         const link = element(doc, 'a', source.label); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-        link.addEventListener('click', event => {event.preventDefault(); void bridge.openSource(href).then(opened => {
+        link.addEventListener('click', event => {event.preventDefault(); void (domain === 'pickle' ? bridge.openSourceFrom(link, href) : bridge.openSource(href)).then(opened => {
           if (!opened && !disposed) live.textContent = `출처를 열지 못했습니다. 링크 주소를 복사해 확인해 주세요. ${href}`;
         });}); row.append(link);
       } else row.textContent = source.label;
