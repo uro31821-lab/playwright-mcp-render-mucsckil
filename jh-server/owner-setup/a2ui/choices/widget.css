@@ -42,3 +42,4 @@ dt { font-weight:650; } dd { margin:0; }
 @media (prefers-color-scheme:dark) {
   :root { --jh-bg:#171717; --jh-ink:#f1f1f1; --jh-muted:#bfbfbf; --jh-line:#777777; --jh-selected:#383838; }
 }
+.jh-choice-sources a { display:block; min-height:48px; padding:10px 0; box-sizing:border-box; overflow-wrap:anywhere; }

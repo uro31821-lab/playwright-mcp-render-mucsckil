@@ -406,7 +406,9 @@ export function mountHandoffApp(win, doc, root) {
   live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const attach = () => {if (!root.contains(content)) root.replaceChildren(content, live, recovery);};
   const focus = selector => content.querySelector(selector)?.focus();
-  const renderSources = (sources, target) => {
+  const renderSources = (sources, target, domain) => {
+    if (domain === 'pickle') target.dataset.picker = 'pickle';
+    else delete target.dataset.picker;
     target.className = 'jh-handoff-sources'; const list = element(doc, 'ul');
     for (const source of sources) {
       const row = element(doc, 'li'), href = safeSourceHref(source.ref);
@@ -563,7 +565,7 @@ export function mountHandoffApp(win, doc, root) {
       detail = element(doc, 'section'), reviewPanel = element(doc, 'section'), sources = element(doc, 'section');
     content.append(element(doc, 'p', [reason, prose].filter(Boolean).join('\n'), 'jh-fallback'), snapshot, records, actions, detail, reviewPanel, sources);
     renderSnapshot(state, snapshot); renderRecords(state, records); renderActions(state, actions);
-    renderDetail(state, detail); renderReview(state, reviewPanel); renderSources(state.dataModel.sources, sources);
+    renderDetail(state, detail); renderReview(state, reviewPanel); renderSources(state.dataModel.sources, sources, state.model.domain);
   };
   const draw = state => {
     renderedSurfaceId = state.surface?.surfaceId || null;
@@ -582,7 +584,7 @@ export function mountHandoffApp(win, doc, root) {
           else if (component.component === 'HandoffActions') renderActions(current, node);
           else if (component.component === 'HandoffDetail') renderDetail(current, node);
           else if (component.component === 'HandoffReview') renderReview(current, node);
-          else renderSources(resolveBinding(component.links, current.dataModel), node);
+          else renderSources(resolveBinding(component.links, current.dataModel), node, current.model.domain);
         });
       }
       node.dataset.componentId = id; return node;

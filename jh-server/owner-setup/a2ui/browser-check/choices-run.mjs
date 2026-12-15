@@ -91,6 +91,7 @@ async function layout(page, data) {
 async function sourceAction(page, choice) {
   const destination = choice.sources[0].ref, link = widget(page).locator('.jh-choice-sources a[href="' + destination + '"]');
   assert.equal(await link.getAttribute('target'), '_blank'); assert.match(await link.getAttribute('rel'), /noopener/);
+  assert(await link.evaluate(node => node.getBoundingClientRect().height >= 48), 'Accessible source link height');
   const before = (await snapshot(page)).openLinks.length; await link.click();
   const state = await poll(() => snapshot(page), value => value.openLinks.length === before + 1, 'Evidence source handoff missing');
   const entry = state.openLinks.at(-1); assert.equal(entry.params.url, destination);
