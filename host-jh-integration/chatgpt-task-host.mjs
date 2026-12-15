@@ -341,7 +341,7 @@ export function createChatGPTTaskHost({ provider, taskApi, dispatch, trustedScop
         /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[0-9a-f]{40})$/.test(ref)))]}));
     return {...base('resume_view',snapshot),route,menu,readOnly:true,writeAttempted:false,
       persistentStateChanged:false,currentStep:task.currentStep,nextStep:task.nextStep,
-      recentSteps:steps,requiresReview:task.reviewStepIds,
+      conditionRevision:task.conditionRevision,recentSteps:steps,requiresReview:task.reviewStepIds,
       ...(route==='choices'?{choicesRequest:choiceRequest(snapshot,task)}:{})};
   }
   async function chooseConfirmed(input) {

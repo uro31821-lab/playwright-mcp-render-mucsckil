@@ -119,3 +119,11 @@ proposed인 경우에만 before와 after를 표시한다. hostOnly는 사용자�
 route=choices이면 choicesRequest를 같은 인증·대화의 jh_a2ui_choices에 request로 전달한다. 실제 표시한 menu는 호스트에서 displayedMenu로 유지한다. 음식·쇼핑·예약 밖의 메뉴는 기존 번호 경로를 유지한다. 메뉴가 없을 때 생성하지 않는다.
 
 같은 화면에서 실제 사용자가 전달한 jhChoiceSelection.confirmedSelection만 호스트 설정 confirmedSelection으로 보관하고 choose_confirmed를 호출한다. 호스트는 A2UI_CHOICE_RESOLVE에서 현재 요청과 선택을 같은 인증의 jh_a2ui_choice_resolve에 보내 원본 구조화 응답을 반환한다. 사용자 텍스트로 도구 결과를 대체하지 않는다. 원본 선택값, 메뉴 및 원장 개정이 맞아야 기존 SELECT 저장과 재조회가 가능하다. 충돌 시 다시 표시한다. 응답 유실은 원래 이벤트 inspect_event로 확인한다. 선택 저장은 주문·예약·결제 권한이 아니다.
+
+### Development evidence KMS
+
+“개발 근거 점검”, “바뀐 자료 확인”은 현재 개발 업무의 chatgpt-task-cli.mjs에서 kms_review를 사용한다. 현재 사용자와 업무·대화 결속이 확인된 전용 설정에서만 kmsFileId와 knowledgeHashes를 가져온다. 기존 KMS contract, ingest, query, maintenance 모듈의 고정 해시를 검증한다. 별도 계정이나 다른 업무의 자료는 연결하지 않는다. 업무가 달라지면 같은 색인을 재사용하지 않는다.
+
+인증된 부모 호스트는 기존 Tasks 읽기와 EVIDENCE_READ_CURRENT를 사용한다. 접근 거부·삭제·철회가 원본에서 명시적으로 확인될 때에만 해당 fileId와 state(access_denied, deleted, withdrawn)를 전달한다. 실패·누락·부분 읽기는 권한 변경이나 철회로 추정하지 않는다. KMS_READ는 전용 파일만 허용한다. KMS_REPLACE_IF_VERSION은 개발 진행 기록 저장 범위에서만 kms_sync와 allowEvidenceSync=true로 사용한다. 기존 Library 어댑터의 파일명 보존, 버전 조건, 저장 후 독립 재조회를 유지한다. 응답이 불확실하면 재전송 전에 원본부터 조회한다.
+
+nextReview의 blocked는 접근·철회 검토, compare는 정정 전후 비교, verify는 원자료 확인, candidates는 검토할 출처, duplicates는 중복 참조다. 기존 중지와 미확정 결과 확인을 우선한다. 철회나 접근 거부 이후 자동 복구하지 않는다. 현재 범위는 최근 다섯 완료 단계다. 조회된 텍스트 해시와 버전만 일치해도 업무 사실을 확정하거나 원문을 자동 재사용하지 않는다.

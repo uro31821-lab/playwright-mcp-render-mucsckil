@@ -15,7 +15,7 @@ test('deduplicate reads and flag changed source and retained review',async()=>{
 test('no inference from partial, missing or redirected documents',async()=>{
  for(const patch of [{has_more:true},{library_file_id:'other'},{content:[]}]){
    const r=await read();Object.assign(r.results[0],patch);
-   assert.equal((await inspectEvidence(view,()=>r)).rows[0].status,'unavailable');
+   assert.equal((await inspectEvidence(view,()=>r)).rows[0].status,patch.has_more?'partial':'unavailable');
  }
 });
 test('reject mixed task revisions',async()=>{

@@ -151,6 +151,25 @@ export async function runTaskCli(input, output, config) {
         rpc.notify('prepared_event', prepared);
       },
     });
+    if(request.op==='kms_review'||request.op==='kms_sync'){
+      const sync=request.op==='kms_sync';
+      const id=config.kmsFileId;
+      if(Object.keys(request).length!==1||!id||[config.fileId,config.taskJournalRecordFileId].includes(id)||
+        (sync&&config.allowEvidenceSync!==true))fail('KMS_HOST_CONTEXT_REQUIRED');
+      const {reviewKms}=await import('./kms-resume.mjs');
+      const api={};
+      const hashes=config.knowledgeHashes;
+      const root=resolve(config.tasksModule,'../ai-native/e7/references/kms/skills/jh-operational-learning/scripts');
+      for(const part of ['contract','ingest','query','maintenance']){
+        if(!hashes?.[part])fail('KMS_PIN_REQUIRED');
+        Object.assign(api,await originalModule(resolve(root,'knowledge-'+part+'.mjs'),hashes[part]));
+      }
+      const result=await reviewKms({host,scope:config.trustedScope,api,id,sync,
+        readCurrent:args=>rpc.call('EVIDENCE_READ_CURRENT',args),
+        store:{read:args=>rpc.call('KMS_READ',args),replace:args=>rpc.call('KMS_REPLACE_IF_VERSION',args)}});
+      rpc.sendResult({ok:true,...result});
+      return result;
+    }
     if(request.op==='resume_evidence'){
       if(Object.keys(request).length!==1)fail('RESUME_INPUT_INVALID');
       const {reviewResume}=await import('./resume-evidence.mjs');

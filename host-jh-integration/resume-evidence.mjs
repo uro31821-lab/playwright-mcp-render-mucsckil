@@ -20,7 +20,10 @@ export async function inspectEvidence(view,readCurrent,previous=[]){
         try{
           const result=await readCurrent({fileId:id});
           const source=result?.results?.[0];
-          if(result.results.length===1&&source.library_file_id===id&&source.has_more===false&&
+          if(result?.fileId===id&&['withdrawn','access_denied','deleted','missing','read_failed'].includes(result.state))
+            item={status:result.state};
+          else if(source?.library_file_id===id&&source.has_more===true)item={status:'partial'};
+          else if(result?.results?.length===1&&source.library_file_id===id&&source.has_more===false&&
             typeof source.name==='string'&&/^(0|[1-9]\d*)$/.test(String(source.version_id))&&
             Array.isArray(source.content)&&source.content.every(s=>typeof s==='string')&&source.content.join('').trim()){
             item={name:source.name,version:String(source.version_id),status:'read_current',
