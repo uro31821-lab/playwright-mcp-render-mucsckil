@@ -28,8 +28,8 @@ function stopStream(stream,reader,iterator){
 // Bound the entire owner/metadata/media/recheck read locally, including a stalled
 // raw stream or an SDK promise that ignores cancellation. This fixed limit is
 // neither an MCP argument nor an owner configuration setting.
-function readDeadline(stop){
-  const controller=new AbortController(),until=performance.now()+READ_DEADLINE_MS;
+function readDeadline(stop,limit=READ_DEADLINE_MS){
+  const controller=new AbortController(),until=performance.now()+limit;
   let active=true,expired=false,pendingReject=null;
   const expire=()=>{
     if(!active||expired)return;
@@ -39,7 +39,7 @@ function readDeadline(stop){
     const reject=pendingReject;pendingReject=null;
     reject?.(Error('drive_read_unavailable'));
   };
-  const timer=setTimeout(expire,READ_DEADLINE_MS);
+  const timer=setTimeout(expire,limit);
   const check=()=>{
     if(active&&!expired&&performance.now()>=until)expire();
     if(!active||expired)fail('drive_read_unavailable');
@@ -64,7 +64,7 @@ function readDeadline(stop){
   };
 }
 
-function validSource(s){
+export function validSource(s){
   return !!s&&typeof s==='object'&&!Array.isArray(s)&&Object.keys(s).length===4&&
     Object.keys(s).every(k=>sourceKeys.includes(k))&&
     typeof s.fileId==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(s.fileId)&&
@@ -100,7 +100,13 @@ export function createPrivateDriveReader(drive,ownerEmail){
     const result=await (boundary?boundary.run(request):request());
     if(result?.data?.user?.me!==true||!sameOwner(result.data.user.emailAddress,ownerEmail))fail('drive_owner_unverified');
   }
-  const verifyAccount=()=>readAccount();
+  // The client may stall during authorization before the HTTP timer starts.
+  async function verifyAccount(){
+    const boundary=readDeadline(()=>{},fixedOptions.timeout);
+    try{await readAccount(boundary);boundary.check();}
+    catch(error){fail(safeReason(error));}
+    finally{boundary.close();}
+  }
   async function metadata(source,boundary){
     const result=await boundary.run(()=>drive.files.get({fileId:source.fileId,fields:'id,name,mimeType,size,sha256Checksum,md5Checksum,version,trashed,shared,ownedByMe,driveId,owners(emailAddress,me),capabilities(canDownload)',supportsAllDrives:true},{...fixedOptions,signal:boundary.signal}));
     const f=result?.data;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as pause} from 'node:timers/promises';
+import {createWatchRuntime} from './worker.mjs';
 import {verifyOwnerPages} from './session.mjs';
 
 const owner='owner@example.test';
@@ -56,6 +57,21 @@ test('NotebookLM waits for delayed exact visible title and share control, preser
       share:(recipient=owner,restricted=true)=>notebook.evaluate(([recipient,restricted])=>window.mountShare(recipient,restricted),[recipient,restricted]),
       clicks:()=>notebook.evaluate(()=>window.shareClicks)};
   }
+  await t.test('a matching source blocks the no-work check before a Drive read',async()=>{
+    const f=await fixture();
+    try{
+      await f.title();await f.share();
+      await f.notebook.evaluate(()=>{const b=document.createElement('button');b.textContent='Already.pdf';document.body.append(b);});
+      const calls=[];
+      const read=()=>{calls.push('unexpected');throw Error('unexpected');};
+      const host=createWatchRuntime({settings,drive:{about:{get:read},files:{get:read},permissions:{list:read}},
+        post:async msg=>{calls.push(msg.operation);return {status:'server_reachable',readOnly:true,startsNewWork:false};},
+        visit:use=>use(f.notebook,f.gemini)});
+      await assert.rejects(host.check({fileId:'fixture',fileName:'Already.pdf',sha256:'a'.repeat(64),byteLength:12}),
+        /existing_source_identity_unverified/);
+      assert.deepEqual(calls,['probe']);
+    }finally{await f.context.close();}
+  });
   await t.test('initial empty body and hidden title are not enough; waits until title then share becomes visible',async()=>{
     const f=await fixture();
     try{

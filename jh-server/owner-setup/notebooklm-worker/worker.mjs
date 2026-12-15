@@ -7,7 +7,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {credential, checkProfile, digest, localSettings, MAX_PDF, pdfText, reserve, validJob} from './local.mjs';
 import {checkPdfReader, readPdf} from './pdf-reader.mjs';
 import {executeOnNotebook, verifyOwnerPages} from './session.mjs';
-import {bindPrivateDriveTransport,createPrivateDriveReader} from './drive-handoff.mjs';
+import {bindPrivateDriveTransport,createPrivateDriveReader,validSource} from './drive-handoff.mjs';
 import {acquireWatchLock} from './watch-lock.mjs';
 
 const require=createRequire(import.meta.url);
@@ -20,7 +20,7 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'profile_busy','worker_response_unavailable','pdf_reader_unavailable','unsafe_worker_state',
   'worker_probe_rejected','worker_probe_unverified','worker_poll_rejected','worker_poll_unverified',
   'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
-  'worker_already_running','worker_lock_unverified','drive_owner_unverified','drive_read_unavailable']);
+  'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
 
 // Local last observation, not a process-liveness assertion. Store only fixed
@@ -310,9 +310,16 @@ export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>rea
   }
   const host={
     status,
-    check(){
+    check(source){
+      // Distinct source requests must never share a successful check result.
+      if(checking)return Promise.reject(Error('worker_already_running'));
+      if(source!==undefined){
+        if(!reader)return Promise.reject(Error('drive_owner_unverified'));
+        source=Object.freeze({...source});
+        if(!validSource(source))return Promise.reject(Error('drive_claim_unverified'));
+      }
       if(running||stopRequested)return Promise.reject(Error('worker_already_running'));
-      if(checking)return checking;
+
       checking=(async()=>{
         state='checking';onReadiness({ownerVerified:false,receiverReady:false});
         try{
@@ -320,12 +327,27 @@ export function createWatchRuntime({settings,post,visit,drive,extract=bytes=>rea
           await probeServer(post);
           if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
           phase='owner_check';
-          await visit((notebook,gemini)=>verifyOwnerPages(notebook,gemini,settings));
+          const titleObservation=await visit(async(notebook,gemini)=>{
+            await verifyOwnerPages(notebook,gemini,settings);
+            if(!source||stopRequested)return;
+            const count=await notebook.getByRole('button',{name:source.fileName,exact:true}).count();
+            if(count!==0)throw Error('existing_source_identity_unverified');
+            return 'no_exact_title_observed';
+          });
           if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
-          if(reader){await reader.verifyAccount();onReadiness({ownerVerified:true,receiverReady:false});}
+          if(source){
+            if(titleObservation!=='no_exact_title_observed')throw Error('verification_incomplete');
+            const bytes=await reader.read(source);
+            try{
+              if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
+              onReadiness({ownerVerified:true,receiverReady:false});
+              if(!(await extract(bytes,settings.pdfTextExecutable))?.trim())throw Error('original_text_unavailable');
+            }finally{bytes.fill(0);}
+          }else if(reader){await reader.verifyAccount();onReadiness({ownerVerified:true,receiverReady:false});}
           if(stopRequested)return {status:'stopped',readOnly:true,startsNewWork:false};
           reason=null;
-          return {status:'host_check_verified',readOnly:true,startsNewWork:false,
+          return {status:source?'source_check_verified':'host_check_verified',readOnly:true,startsNewWork:false,
+            ...(source?{originalBytesVerified:true,textReadable:true,titleObservation,importVerified:false}:{}),
             providerOwnerVerified:true,driveClientBound,driveOwnerVerified:!!reader,privateDriveReceiverReady:false};
         }catch(error){reason=safeReason(error);throw Error(reason);}
         finally{
@@ -374,7 +396,7 @@ export function createNotebookWorkerHost(options){
     status:()=>runtime?runtime.status():{status:stopped?'stopped':'created',phase:'startup',lastOutcome:null,
       reason:null,stopRequested:stopped,needsReconciliation:false,driveClientBound:drive!==undefined,
       driveOwnerVerified:false,privateDriveReceiverReady:false},
-    check:async()=>{if(stopped)throw Error('worker_already_running');return get().check();},
+    check:async source=>{if(stopped)throw Error('worker_already_running');return get().check(source);},
     start:async()=>runtime?runtime.start():stopped?{status:'stopped',lastOutcome:null,needsReconciliation:false}:get().start(),
     stop:()=>{stopped=true;return runtime?runtime.stop():Promise.resolve({status:'stopped',lastOutcome:null,needsReconciliation:false});}
   });

@@ -132,7 +132,7 @@ jobs:
         run: |
           # The real encrypted server queue enforces POSIX file permissions;
           # its full host/Drive integration suite runs in the Linux job above.
-          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm-worker/auto-start.test.mjs jh-server/owner-setup/notebooklm-worker/watch-lock.test.mjs
+          node --test --test-concurrency=1 jh-server/owner-setup/notebooklm-worker/auto-start.test.mjs jh-server/owner-setup/notebooklm-worker/watch-lock.test.mjs jh-server/owner-setup/notebooklm-worker/station-check.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build the existing-Node update delivery from reviewed Git inputs
         shell: powershell
