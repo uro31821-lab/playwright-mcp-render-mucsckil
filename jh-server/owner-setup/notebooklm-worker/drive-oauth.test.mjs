@@ -289,7 +289,7 @@ test('loopback PKCE S256 OAuth enrollment verifies exact owner before persisting
 test('createEnrolledDriveWorkerHost requires enrolled OAuth and closes client on stop',async t=>{
   const stateDir=tempDir(t);
   const workerDir=join(stateDir,'notebooklm-worker');
-  mkdirSync(workerDir,{recursive:true});
+  mkdirSync(workerDir,{recursive:true,mode:0o700});
   const cfgPath=join(stateDir,'owner.local.json');
   writeFileSync(cfgPath,JSON.stringify({
     stateDirectory:stateDir,
