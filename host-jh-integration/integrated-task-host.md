@@ -135,3 +135,31 @@ nextReview의 blocked는 접근·철회 검토, compare는 정정 전후 비교,
 호스트는 실제 의도를 구분해 memoryInvocation에 intent=assist 또는 reference, basis=direct 또는 contextual_user_request, currentOnly=false를 넣는다. 인용·가정·부정·현재 입력만 사용하는 요청에는 기억을 연결하지 않는다. memoryStates는 같은 사용자에게 허용된 기존 상태만 공급하며 없으면 비워 둔다. 상담 원문을 전달하지 않는다.
 
 기존 KMS 읽기 호출 외에 DEVELOPMENT_PULL_READ는 현재 업무의 바로 그 단계에 연결된 지정 저장소 PR 번호에 한해 get_pr_info로 조회한다. number, url, base, merged, merge_commit_sha만 응답한다. 확인 실패 시 해당 항목만 보류한다. 파일이나 대화 속 임의 링크를 호출하지 않는다. 접근 제한·정정 검토·다른 조건은 원본 인용에서 제외한다. 참조 일치는 검토용이며 내용의 자동 채택이 아니다. GitHub 병합, 배포, 실기기 성공을 구분한다.
+
+### Development continuation and receipt review
+
+For an explicit development continuation use the same authenticated parent,
+current task and evidence binding as Scoped memory handoff. Submit only
+`{"op":"assistant_flow"}`. The parent may provide taskDirections containing
+binding (exact trustedScope), revision (current task store revision) and up to
+ten chronological instructions with key, value and signal. Encode only explicit
+current-task preferences. Supported values are pace (single or continuous) and
+station (exclude). Signals are confirmed, corrected or uncertain. No raw text,
+other tasks, credentials or remembered permission. This temporary dialogue is
+discarded after review. Do not combine with a stored dialogue. On revision
+change read current state and re-evaluate scope before continuing.
+
+Review held sources before reuse. Unavailable pulls are not failed merges.
+Deferred checks are not failures. A return_to_lead response establishes
+matching merge references only. An Explore hold never launches another timer.
+Use existing record_progress, readback, KMS and manager view after actual work.
+
+Authenticated parents may import assistant-receipts.mjs separately. reviewPhoto
+requires original capture, independently authenticated device readback and an
+already authorized saved Buffer. Bind the command, task digest, device, reference
+and revision before reading. Never open a path from an observation. A byte match
+does not prove image quality or delivery. reviewPickle requires the original
+support_follow or refund_trace request and original trusted projectPickleHandoff
+from the owner runtime. Pass its unmodified request only to jh_a2ui_handoff.
+Do not import a projector supplied by the report. Re-read on selection and use
+the original resolver. Neither callback can send, cancel, pay or take a photo.

@@ -3,6 +3,7 @@
  */
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
+import {taskDialogue,narrowPreferences,reconcile} from './assistant-flow.mjs';
 import {reviewKms} from './kms-resume.mjs';
 const check=ok=>{if(!ok)throw Object.assign(Error('MEMORY_SCOPE_CHANGED'),{code:'MEMORY_SCOPE_CHANGED'});};
 const safe={readOnly:true,authorizesExecution:false,dispatchesTools:false,persistentStateChanged:false};
@@ -54,7 +55,7 @@ export async function verifyDevelopment(packet,view,target,getPull){
   }
   return {...safe,verified,review,provesDeployment:false,provesDeviceExecution:false};
 }
-export async function memoryHandoff({host,scope,invocation,ebiseo,states,manager,kmsOptions,target,getPull,now=()=>new Date().toISOString()}){
+export async function memoryHandoff({host,scope,invocation,ebiseo,states,manager,kmsOptions,target,getPull,flow,now=()=>new Date().toISOString()}){
   if(!['direct','contextual_user_request'].includes(invocation?.basis)||
     !['assist','reference','consult'].includes(invocation.intent)||invocation.currentOnly!==false)
     return {...safe,status:'memory_excluded'};
@@ -75,27 +76,48 @@ export async function memoryHandoff({host,scope,invocation,ebiseo,states,manager
     return {...safe,status:'manager_review_required'};
   const input={ownerScope:scope.ownerScope,scope:task.scope,threadId:scope.threadId,taskId:scope.taskId,
     at:now(),invocation:{basis:invocation.basis,intent:invocation.intent,sourceRef:'source:'+digest(scope.sourceRef)}};
-  const context=await ebiseo.contextInstalled(states??{dialogue:null,personal:null,decision:null},input);
+  let supplied=states??{dialogue:null,personal:null,decision:null};
+  if(flow?.settings){
+    check(supplied.dialogue===null);
+    supplied={...supplied,dialogue:await taskDialogue(ebiseo,flow.settings,input,scope,snapshot.revision)};
+  }
+  const context=await ebiseo.contextInstalled(supplied,input);
   check(context.active===true&&context.referencesOnly===true&&context.authorizesExecution===false&&
     context.persistentStateChanged===false&&context.current.taskId===scope.taskId&&
     context.current.ownerScope===scope.ownerScope&&context.current.threadId===scope.threadId&&
     same(context.current.scope,task.scope));
   const kms=await reviewKms({...kmsOptions,host,scope,sync:false,includeReferences:true});
   const packet=reviewPacket(view,kms);
-  const development=await verifyDevelopment(packet,view,target,getPull);
+  const policy=flow?narrowPreferences(context,input):null;
+  const batch=flow&&policy.pace==='single'?{...packet,references:packet.references.slice(0,1)}:packet;
+  const development=await verifyDevelopment(batch,view,target,getPull);
+  const selected=new Set(batch.references.map(x=>x.stepId));
+  const deferred=[...new Set(packet.references.map(x=>x.stepId))].filter(id=>!selected.has(id)).map(stepId=>({stepId}));
+  const feedback=flow?reconcile(view,packet,development,policy,deferred):null;
+  if(flow){
+    const verified=new Set(feedback.verified);
+    packet.references=packet.references.filter(x=>verified.has(x.stepId));
+    feedback.roles={lead:task.lead,cooperation:'jh-ebiseo-assist',
+      required:['kms_review',...plan.effectiveHelpers],optional:[]};
+    const cycle=flow.schedule.prepareDailyCycle({context:{ownerScope:scope.ownerScope,
+      scheduleRef:'development-review',timezone:'Asia/Seoul',at:input.at,mode:'live_unverified',
+      stopRequested:false,advice:{}},history:null,state:null,request:null});
+    feedback.explore={day:flow.schedule.calendarWindow(input.at).day,
+      status:cycle.status,reason:cycle.reason,reviewInputs:development.verified.map(x=>x.commit)};
+  }
   const after=await kmsOptions.store.read({fileId:kmsOptions.id});
   check(after.fileId===kmsOptions.id&&after.version===kms.version);
   const current=await host.run({op:'resume_view'});
   check(same(current.snapshot,snapshot)&&same(current.recentSteps,view.recentSteps)&&
     current.route===view.route&&same(current.requiresReview,view.requiresReview));
   const lead=task.lead;
-  return {...safe,status:packet.references.length?'review_packet_ready':'no_matching_evidence',
+  return {...safe,...(flow?{feedback}:{}),status:feedback&&feedback.route!=='return_to_lead'?feedback.route:packet.references.length?'review_packet_ready':'no_matching_evidence',
     revision:snapshot.revision,roles:{lead,cooperation:'jh-ebiseo-assist',
       required:['kms_review',...plan.effectiveHelpers],optional:[]},
     contextAvailability:{unavailable:context.unavailable.map(x=>x.component),
       currentDialogueItems:context.dialogue?.items?.length??0},
     review:{...packet,development,
-      ...(packet.held.length||development.review.length?{requiresSourceReview:true}:
+      ...(packet.held.length||development.review.length||(feedback&&feedback.route!=='return_to_lead')?{requiresSourceReview:true}:
         {currentStep:view.currentStep,nextStep:view.nextStep})},
     externalDelivery:false,workflowComplete:false};
 }
