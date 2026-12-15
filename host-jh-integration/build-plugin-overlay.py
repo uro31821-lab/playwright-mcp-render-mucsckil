@@ -28,7 +28,7 @@ ENTRIES = (
 )
 PREFIX = PurePosixPath("skills/jh-assistant-hub/scripts/integrated-host")
 GUIDE = "skills/jh-assistant-hub/references/integrated-task-host.md"
-GUIDE_SOURCE = "host-client-plugin-overlay/" + GUIDE
+GUIDE_SOURCE = "host-jh-integration/integrated-task-host.md"
 HUB_SKILL = "skills/jh-assistant-hub/SKILL.md"
 MANIFESTS = ("plugin.json", ".codex-plugin/plugin.json")
 EXTERNAL_DYNAMIC = {

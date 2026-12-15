@@ -24,7 +24,7 @@ Library의 최초 native version `0`도 유효하다. 파일 version과 Tasks/Go
 
 현재 제공하는 목표 workflow는 **기존 실제 작업의 진행 보고**다. 보호효과는 이 workflow에 포함하지 않으며, 기존 guard·Task lease·효과 이벤트 연결이 필요한 다른 handler를 성공한 것처럼 취급하지 않는다. 보고 GoalRun 완료는 전체 부모 Task 완료를 만들지 않는다. A2UI envelope 생성도 실제 UI 표시나 사용자 선택의 확인을 대신하지 않는다.
 
-플러그인 경로와 인증된 부모 호스트의 실제 RPC 순서는 [통합 작업 호스트 연결 지침](../host-client-plugin-overlay/skills/jh-assistant-hub/references/integrated-task-host.md)에 둔다. `build-plugin-overlay.py`는 최신 플러그인의 기존 파일과 설정을 유지하면서 이 진입점의 실제 의존성을 패키지에 포함한다.
+플러그인 경로와 인증된 부모 호스트의 실제 RPC 순서는 [통합 작업 호스트 연결 지침](integrated-task-host.md)에 둔다. `build-plugin-overlay.py`는 최신 플러그인의 기존 파일과 설정을 유지하면서 이 진입점의 실제 의존성을 패키지에 포함한다.
 
 ## 파일과 책임
 
