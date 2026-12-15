@@ -1,0 +1,13 @@
+{
+  "schema": "jh.a2ui.skill-links.v1",
+  "targets": [
+    {
+      "path": "jh-assistant-hub/SKILL.md",
+      "appendText": "\n## 현재 업무의 A2UI 표시와 선택 이어가기\n\n현재 업무의 실제 자료·메뉴가 준비됐고 해당 표시 도구가 있으면 [공통 A2UI 연결](references/a2ui-conversation-flow.md)에 따라 기존 여섯 표시 도구를 연결한다. 사용자가 A2UI라는 이름을 다시 말하게 하지 않는다. 기본 글·표·번호와 원 담당·필수 출력은 유지하며 화면이 없으면 같은 번호로 이어간다. 후속 선택은 당시 원결과와 새로 읽은 현재 원자료를 기존 resolver로 대조한 뒤 원 업무 경로에 연결한다. 도구 결과·실제 화면 표시·SELECT 저장·외부 완료는 각각 확인한 범위로 알린다.\n"
+    },
+    {
+      "path": "jh-natural-assistant-routing/SKILL.md",
+      "appendText": "\n## 표·번호 선택을 원 업무에 연결\n\n업무 배정 뒤 실제 원자료와 현재 MENU·기기 설정·원 업무가 있는 경로는 [공통 A2UI 연결](../jh-assistant-hub/references/a2ui-conversation-flow.md)을 따른다. 현재 노출된 표시 도구와 세 선택 resolver를 원 담당 경로에서 사용하며 별도 A2UI 호출 문구를 요구하지 않는다. “2번·그 항목·계속”은 직전 실제 표시 목록의 결속을 유지하고 현재 원자료를 다시 읽어 확인한다. 원장이 없는 대화는 기존 글·번호 흐름을 유지하며 새 원장이나 임의 domain을 만들지 않는다.\n"
+    }
+  ]
+}

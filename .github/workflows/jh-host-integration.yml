@@ -1,0 +1,78 @@
+name: JH host integration
+
+on:
+  pull_request:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'host-jh-integration/**'
+      - 'host-goal-execution/**'
+      - 'host-personal-assistant/**'
+      - 'host-ebiseo-assist/**'
+      - 'jh-server/owner-setup/ordinary-peer/**'
+      - 'jh-server/owner-setup/deployment/jh-result-verification/**'
+      - 'jh-server/owner-setup/package*.json'
+      - '.github/workflows/jh-host-integration.yml'
+  push:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'host-jh-integration/**'
+      - 'host-goal-execution/**'
+      - 'host-personal-assistant/**'
+      - 'host-ebiseo-assist/**'
+      - 'jh-server/owner-setup/ordinary-peer/**'
+      - 'jh-server/owner-setup/deployment/jh-result-verification/**'
+      - 'jh-server/owner-setup/package*.json'
+      - '.github/workflows/jh-host-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jh-host-integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable-host-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Use Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Install existing locked JH test dependencies
+        run: |
+          npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
+      - name: Portable host composition and directly reused contracts
+        run: |
+          node --test host-jh-integration/host.test.mjs \
+            host-goal-execution/host.test.mjs \
+            host-goal-execution/runtime.test.mjs \
+            host-goal-execution/store.test.mjs \
+            host-goal-execution/verification.test.mjs \
+            host-goal-execution/jh-adapter.test.mjs \
+            host-personal-assistant/runtime.test.mjs \
+            host-personal-assistant/context-reader.test.mjs \
+            host-personal-assistant/jh-hub-entry.test.mjs \
+            host-personal-assistant/followup-host.test.mjs \
+            host-personal-assistant/host-effects.test.mjs \
+            host-personal-assistant/library-ledger-provider.test.mjs
+      - name: Record verification scope
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ## Verification scope
+          This job runs portable host composition and directly reused public-source contracts.
+          Test accounts, sessions, transport and ledgers are synthetic; file tests use temporary local files.
+
+          The 15 original installed Tasks checks in `host-jh-integration/verify-existing-tasks.mjs`
+          require a verified local `JH_BASE_SKILLS` and are **not run by this Actions job**.
+          No private Tasks/guard source is copied into this repository or fetched for this job.
+          This workflow does not verify production host registration, real owner-ledger writes,
+          deployment, phone installation, or end-user completion.
+          SUMMARY

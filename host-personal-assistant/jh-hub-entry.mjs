@@ -106,7 +106,7 @@ async function readPersonalAssistant(plan, input, host, taskApi) {
     binding: {ownerScope: scope.ownerScope, threadRef: scope.threadRef, requestRef: scope.requestRef,
       targetRef: input.material.targetRef, revision: input.material.revision, reportingDate: request.date ?? null},
     delivery: {status: 'prepared_for_existing_ordinary_reply', displayed: false, replyChecked: false},
-    integration: {kind: 'read_only_candidate', merged: false, installed: false, liveVerified: false}
+    integration: {kind: 'read_only_host_module', mutatingOperations: false, liveVerified: false}
   }};
 }
 
@@ -168,7 +168,7 @@ export async function continuePersonalAssistant(input, host, {taskApi, planRoute
     binding: {ownerScope: scope.ownerScope, threadRef: scope.threadRef, requestRef: scope.requestRef,
       targetRef: input.material.targetRef, revision: input.material.revision},
     delivery: {status: 'prepared_for_existing_ordinary_reply', displayed: false, replyChecked: false},
-    integration: {kind: 'read_only_candidate', merged: false, installed: false, liveVerified: false}} : null;
+    integration: {kind: 'read_only_host_module', mutatingOperations: false, liveVerified: false}} : null;
   return {...plan, personalAssistant: presentation, personalAssistantHost: pendingHost,
     followupHost: {...publicFollowupTransition(continued), nextQuestion}};
 }

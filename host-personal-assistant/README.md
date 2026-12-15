@@ -2,7 +2,7 @@
 
 This module implements a supplied personal-assistant operating guide as a **read-only coordinator, deterministic calculations, evidence rules, and chat presentation plan**. A detached integration candidate now connects the existing JH `ordinary.route` entry to the original task reader and the existing reply checker. An optional ledger executor separately requires an authenticated existing CAS provider. Importing the module or building the candidate does not update an installed plugin, the production router, an account, a phone, or a ledger.
 
-**Current user boundary: development, verification and preparation only; do not merge, install or deploy.** PR #342 remains a draft on the independent feature branch.
+**Current integration stage:** PR #342 was merged under integrated plan edition 30 revision 1, followed by goal-execution PR #343. The former pre-merge hold has been released. Source merge, plugin publication, actual host binding and live use are recorded separately; historical verification files describe their original runs.
 
 ## What it does
 
@@ -139,13 +139,13 @@ The module source JSDoc documents the complete financial and evidence contracts.
 - Completion: receipt options must name the exact `taskId` and `targetId`. Code verification does not imply production deployment, storage, or device success.
 - Meal/maintenance changes carry an event ID, source reference, expected revision, operation, and target entry. The function returns a proposed state only.
 
-## Development boundary and later merge
+## Development baseline and current integration
 
 Base: `jh-fix3-secure-server` at `98edbfef842fcccc30c521aea617f1aa5c3b8bce`.
 
 All feature files live under `host-personal-assistant/`; its focused CI has a separate workflow. Production startup, protected bridge code, authentication, Android packages, installed plugin versions, and existing task stores are outside this development change. Changes to the hub and natural-routing instructions are generated only in the detached candidate from the pinned source.
 
-Before any later live application, review the then-current base and source pins, use the existing authenticated source retrieval, bind the original save provider where needed, and observe the actual response path. The current instruction stops before that merge/application. These tests establish candidate behavior; they do not establish live deployment, original-template availability, or device operation. The installed `JH GPT inline visual output v3.4` describes an accepted written style: straw-hat pirate illustration, blue sea/ship, parchment or wood frames, restrained map/treasure accents, and large Korean text. That description is usable without a reference image; only a claim of exact visual reproduction requires the original asset. The current supplied guide governs this development module even where an older stored retirement note differs. No separate JHdp or Android viewer is restored.
+For live application, review the current base and source pins, use the existing authenticated source retrieval, bind the original save provider where needed, and observe the actual response path. The current integration work is tracked in `host-jh-integration/`; the detached generator still never edits the installed source. These tests establish candidate behavior; they do not establish live deployment, original-template availability, or device operation. The installed `JH GPT inline visual output v3.4` describes an accepted written style: straw-hat pirate illustration, blue sea/ship, parchment or wood frames, restrained map/treasure accents, and large Korean text. That description is usable without a reference image; only a claim of exact visual reproduction requires the original asset. The current supplied guide governs this development module even where an older stored retirement note differs. No separate JHdp or Android viewer is restored.
 
 ## Verification scope
 

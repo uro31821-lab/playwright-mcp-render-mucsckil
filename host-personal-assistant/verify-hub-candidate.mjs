@@ -64,7 +64,10 @@ await check('actual ordinary.route CLI reads the original task store and uses th
   assert.equal(p.result.date, '2030-01-08');
   assert.deepEqual(p.result.actions.map(row => row.id), ['synthetic-task']);
   assert.equal(p.effects.persisted, false);
-  assert.equal(p.integration.merged, false);
+  assert.equal(p.integration.kind, 'read_only_host_module');
+  assert.equal(p.integration.mutatingOperations, false);
+  assert.equal(p.integration.liveVerified, false);
+  assert.equal(Object.hasOwn(p.integration, 'merged'), false);
   assert.equal(p.delivery.displayed, false);
   assert.ok(p.sourceLinks.some(link => link.url === 'https://example.org/task-source'));
 });
