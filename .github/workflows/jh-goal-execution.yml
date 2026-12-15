@@ -1,0 +1,47 @@
+name: JH goal execution
+
+on:
+  pull_request:
+    branches: ['jh-fix3-secure-server']
+    paths:
+      - 'host-goal-execution/**'
+      - 'host-ebiseo-assist/**'
+      - 'jh-server/owner-setup/ordinary-peer/**'
+      - 'jh-server/owner-setup/deployment/jh-result-verification/**'
+      - 'jh-server/owner-setup/package*.json'
+      - 'jh-server/owner-setup/owner-enrollment/package*.json'
+      - '.github/workflows/jh-goal-execution.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jh-goal-execution-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Install existing locked JH test dependencies
+        run: |
+          npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
+          npm ci --prefix jh-server/owner-setup/owner-enrollment --ignore-scripts --no-audit --no-fund
+      - name: Goal workflow and existing JH integration regressions
+        run: |
+          node --test host-goal-execution/*.test.mjs \
+            host-ebiseo-assist/*.test.mjs \
+            jh-server/owner-setup/ordinary-peer/role-network.test.mjs \
+            jh-server/owner-setup/ordinary-peer/peer-pair.test.mjs \
+            jh-server/owner-setup/ordinary-peer/cooperation-review.test.mjs \
+            jh-server/owner-setup/jh168-mobile-unification/mobile13-integrated-contract.test.mjs
+      - name: Real local-file execution through the public CLI
+        run: node host-goal-execution/cli.mjs demo --directory "$RUNNER_TEMP/jh-goal-demo"
