@@ -527,6 +527,7 @@ export async function readExistingNotebookAnswers(notebook, {
   originalText = null,
   questionQuery = null,
   selectedTurnIndex = null,
+  expectedQuestion = null,
   requirePrivateShare = true,
   maxCitationsPerTurn = 15,
 } = {}) {
@@ -598,10 +599,20 @@ export async function readExistingNotebookAnswers(notebook, {
   }
 
   const normQuery = normalized(questionQuery).toLowerCase();
+  const normExpectedQuestion = normalized(expectedQuestion);
   let candidatePairs = pairs;
   let isPartialMultiMatch = false;
+  let selectionStale = false;
   if (Number.isSafeInteger(selectedTurnIndex)) {
-    candidatePairs = pairs.filter(p => p.pairIndex === selectedTurnIndex);
+    const exactTurn = pairs.find(p => p.pairIndex === selectedTurnIndex);
+    if (!exactTurn ||
+        (normExpectedQuestion && normalized(exactTurn.question) !== normExpectedQuestion) ||
+        (normQuery && !exactTurn.question.toLowerCase().includes(normQuery))) {
+      candidatePairs = [];
+      selectionStale = true;
+    } else {
+      candidatePairs = [exactTurn];
+    }
   } else if (normQuery) {
     const exactMatches = pairs.filter(p => p.question.toLowerCase() === normQuery);
     const partialMatches = pairs.filter(p => p.question.toLowerCase().includes(normQuery));
@@ -616,7 +627,8 @@ export async function readExistingNotebookAnswers(notebook, {
   if (!candidatePairs.length) {
     return {
       outcome: 'unverified',
-      reason: 'existing_answer_not_found',
+      reason: selectionStale ? 'candidate_selection_stale' : 'existing_answer_not_found',
+      ...(selectionStale ? {requiresReselection: true} : {}),
       readOnly: true,
       askedNewQuestion: false,
       answerOrigin: 'existing_readback',
@@ -713,6 +725,17 @@ export async function readExistingNotebookAnswers(notebook, {
     });
   }
 
+  // Missing citation evidence cannot prove that the latest answer is unrelated.
+  // Do not silently substitute an older turn when the newest source is unknown.
+  const newest = evaluated.at(-1);
+  if (targetSourceTitle && newest && !newest.sourceTitles.length &&
+      evaluated.some(item => item.mentionsTargetSource && item.verified)) {
+    return {
+      outcome: 'unverified', reason: 'latest_answer_unverified',
+      readOnly: true, askedNewQuestion: false, answerOrigin: 'existing_readback',
+      notebookId: observedId, notebookTitle: visibleTitle, sources,
+    };
+  }
   const relevant = evaluated.filter(e => e.mentionsTargetSource);
   if (!relevant.length) {
     return {

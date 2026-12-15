@@ -174,6 +174,33 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
   const candStatus = bridge.status({jobId: qCand.jobId}, () => CLAIMS, CHAT_A);
   assert.equal(candStatus.readbackStatus, 'candidates_found');
   assert.equal(candStatus.mobileText.stageLabel, '사용자 확인 필요');
+  assert.ok(candStatus.mobileText.lines.some(l => l.includes('선택번호 1') && l.includes('turnIndex=0')));
+
+  // Bare selectedTurnIndex without expectedQuestion is rejected to prevent list-order drift / number vs turnIndex confusion.
+  const bareIndex = await bridge.submitDrive({
+    operation: 'read_existing_answer',
+    notebook: {title: NB_TITLE, url: NB_URL},
+    selectedTurnIndex: 0,
+  }, () => CLAIMS, CHAT_A);
+  assert.equal(bareIndex.status, 'invalid_reuse_request');
+
+  // Selected candidate with expectedQuestion passes queue validation; stale selection produces Korean reselection guidance.
+  const pinnedPick = await bridge.submitDrive({
+    operation: 'read_existing_answer',
+    notebook: {title: NB_TITLE, url: NB_URL},
+    selectedTurnIndex: 1,
+    expectedQuestion: '워크숍 코드?',
+  }, () => CLAIMS, CHAT_A);
+  assert.equal(pinnedPick.status, 'queued');
+  const claimedPick = q.claim(WORKER, REUSE_TRANSPORT);
+  assert.equal(claimedPick.selectedTurnIndex, 1);
+  assert.equal(claimedPick.expectedQuestion, '워크숍 코드?');
+  assert.equal(q.complete({jobId: claimedPick.jobId, lease: claimedPick.lease, outcome: 'unverified', reason: 'candidate_selection_stale'}, WORKER).status, 'unverified');
+  const staleStatus = bridge.status({jobId: pinnedPick.jobId}, () => CLAIMS, CHAT_A);
+  assert.equal(staleStatus.status, 'unverified');
+  assert.equal(staleStatus.reason, 'candidate_selection_stale');
+  assert.equal(staleStatus.mobileText.stageLabel, '사용자 확인 필요');
+  assert.match(staleStatus.mobileText.lines[0], /다시 조회한 뒤 선택/);
 
   // Cross-chat isolation: Chat B CANNOT read or resume Chat A's jobId!
   assert.equal(bridge.status({jobId: returned.jobId}, () => CLAIMS, CHAT_B).status, 'job_unavailable');
@@ -183,7 +210,7 @@ test('Phase 2 reuse queue enforces transport boundary, per-chat isolation, same-
   // Chat A CAN list and resume its own recent jobs!
   const listA = bridge.status({operation: 'resume'}, () => CLAIMS, CHAT_A);
   assert.equal(listA.status, 'session_jobs_listed');
-  assert.equal(listA.jobs.length, 3);
+  assert.equal(listA.jobs.length, 4);
   assert.ok(listA.jobs.some(j => j.jobId === returned.jobId && j.answerOrigin === 'existing_readback'));
 
   const resumedA = bridge.status({operation: 'resume', jobId: returned.jobId}, () => CLAIMS, CHAT_A);

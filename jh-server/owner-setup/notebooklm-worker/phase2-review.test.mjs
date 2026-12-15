@@ -22,7 +22,8 @@ async function read(titles,opts={}){
  const buttons={count:async()=>titles.length,nth:i=>({...btn,click:async()=>{current=i}})};
  let current=0;
  const response={...node,first(){return this},getByRole:()=>buttons,innerText:async()=> 'test answer'};
- const messages={count:async()=>2,nth:i=>({locator:()=>i?response:node})};
+ const last={...response,getByRole:()=>({count:async()=>0})};
+ const messages={count:async()=>opts.uncitedLatest?4:2,nth:i=>({locator:()=>i===3?last:i%2?response:node})};
  const panel={...fixed,locator:q=>({innerText:async()=>q.endsWith('title')?titles[current]:'different citation text'})};
  let count=0;
  const page={url:()=> 'https://notebook.google.com/notebook/'+notebookId,getByRole:()=>fixed,
@@ -44,4 +45,14 @@ test('temporary DOM ids are never original source ids',async()=>{
  const row={getAttribute:k=>k==='id'?'temp':null,querySelector:q=>q.startsWith('button')?{getAttribute:()=>fileName}:null};
  const page={locator:()=>fixed,evaluate:fn=>{globalThis.document={querySelectorAll:()=>[row]};try{return fn()}finally{delete globalThis.document}}};
  assert.equal((await inspectNotebookSources(page))[0].sourceId,null);
+});
+
+test('selected index must still match requested question',async()=>{
+ assert.equal(await read([fileName],{selectedTurnIndex:0,questionQuery:'another question'}),'unverified');
+});
+test('selected index matching partial query works',async()=>{
+ assert.equal(await read([fileName],{selectedTurnIndex:0,questionQuery:'test'}),'completed');
+});
+test('uncited latest must not silently return earlier answer',async()=>{
+ assert.equal(await read([fileName],{uncitedLatest:true}),'unverified');
 });

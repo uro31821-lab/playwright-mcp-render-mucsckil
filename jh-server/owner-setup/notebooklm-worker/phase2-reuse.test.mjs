@@ -432,7 +432,7 @@ test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (hap
       assert.equal(multiMatch.candidates.length, 2);
       assert.deepEqual(multiMatch.candidates.map(c => c.number), [1, 2]);
 
-      // §2.3 read_existing_answer: selecting turn 0 checks MIXED citation button formats (aria-label + citation-marker) without duplicates!
+      // §2.3 read_existing_answer: selecting turn 0 with exact expectedQuestion checks MIXED citation button formats without duplicates!
       const turn0WithOriginal = await readExistingNotebookAnswers(page, {
         ownerEmail: OWNER,
         expectedNotebookUrl: discovery.selected.url,
@@ -440,12 +440,65 @@ test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (hap
         targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
         originalText: 'The verification code is JH-NBLM-741926. Total 74.',
         selectedTurnIndex: 0,
+        expectedQuestion: '워크숍 검증 코드와 합계를 알려줘',
       });
       assert.equal(turn0WithOriginal.outcome, 'completed');
       assert.equal(turn0WithOriginal.readbackStatus, 'verified_answer');
       assert.equal(turn0WithOriginal.originalVerified, true);
       assert.equal(turn0WithOriginal.originalVerificationStatus, 'verified_against_original');
       assert.equal(turn0WithOriginal.citations.length, 2, 'both labeled and citation-marker citations must be verified');
+
+      // §3 Final review Chromium DOM gates:
+      // (a) Candidate selection mismatch (confusing display number 1 with turnIndex 1, or shifted list) -> candidate_selection_stale + requiresReselection
+      const staleExpected = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+        selectedTurnIndex: 1,
+        expectedQuestion: '워크숍 검증 코드와 합계를 알려줘',
+      });
+      assert.equal(staleExpected.outcome, 'unverified');
+      assert.equal(staleExpected.reason, 'candidate_selection_stale');
+      assert.equal(staleExpected.requiresReselection, true);
+      assert.equal(staleExpected.askedNewQuestion, false);
+
+      // (b) Selected index conflicting with questionQuery -> unverified (candidate_selection_stale)
+      const staleQuery = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+        selectedTurnIndex: 0,
+        questionQuery: '시작 시각',
+      });
+      assert.equal(staleQuery.outcome, 'unverified');
+      assert.equal(staleQuery.reason, 'candidate_selection_stale');
+      assert.equal(staleQuery.requiresReselection, true);
+
+      // (c) Latest answer with ZERO citations in real Chromium DOM MUST NOT silently return earlier cited answer!
+      await page.evaluate(() => {
+        const chat = document.getElementById('chat');
+        const u = document.createElement('chat-message');
+        u.setAttribute('data-temp-uncited', '1');
+        u.innerHTML = '<div class="from-user-message-inner-content"><div role="heading">인용 없는 최신 질문</div></div>';
+        const a = document.createElement('chat-message');
+        a.setAttribute('data-temp-uncited', '1');
+        a.innerHTML = '<div class="to-user-message-inner-content"><div class="message-text-content"><labs-tailwind-doc-viewer>인용이 전혀 없는 최신 답변입니다.</labs-tailwind-doc-viewer></div></div>';
+        chat.append(u, a);
+      });
+      const uncitedLatestDom = await readExistingNotebookAnswers(page, {
+        ownerEmail: OWNER,
+        expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2',
+        targetSourceTitle: 'JH_NotebookLM_Synthetic_Test(2).pdf',
+      });
+      assert.equal(uncitedLatestDom.outcome, 'unverified');
+      assert.equal(uncitedLatestDom.reason, 'latest_answer_unverified');
+      assert.equal(uncitedLatestDom.askedNewQuestion, false);
+      assert.equal(await page.evaluate(() => window.__submitCount), 0, 'all readback checks must perform 0 submissions');
+      assert.equal((await inspectNotebookSources(page)).length, 2, 'all readback checks must perform 0 uploads');
+      await page.evaluate(() => { document.querySelectorAll('[data-temp-uncited="1"]').forEach(el => el.remove()); });
 
       // §2.3 read_existing_answer: without originalText -> originalVerified MUST be false (citation_observed_only)!
       const turn0NoOriginal = await readExistingNotebookAnswers(page, {

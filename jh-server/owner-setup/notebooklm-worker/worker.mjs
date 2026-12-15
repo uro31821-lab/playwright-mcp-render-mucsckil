@@ -34,7 +34,7 @@ const publicReasons=new Set(['owner_profile_not_initialized','credential_unavail
   'worker_claim_reconciliation_required','provider_timeout','verification_incomplete',
   'worker_already_running','worker_lock_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_claim_unverified','drive_owner_unverified','drive_read_unavailable',
   'drive_oauth_not_enrolled','invalid_drive_oauth_config','drive_oauth_cancelled',
-  'existing_source_not_found','existing_answer_not_found','latest_answer_unverified','duplicate_question_detected',
+  'existing_source_not_found','existing_answer_not_found','latest_answer_unverified','candidate_selection_stale','duplicate_question_detected',
   'question_submission_failed','question_submission_unverified','answer_generation_timeout',
   'notebooklm_ui_changed','invalid_existing_source_job']);
 const safeReason=error=>publicReasons.has(error?.message)?error.message:'verification_incomplete';
@@ -288,6 +288,7 @@ export async function executeReuseJob(notebook, gemini, settings, job, originalT
       originalText,
       questionQuery: job.questionQuery ?? null,
       selectedTurnIndex: Number.isSafeInteger(job.selectedTurnIndex) ? job.selectedTurnIndex : null,
+      expectedQuestion: job.expectedQuestion ?? null,
       requirePrivateShare: true,
     });
   }

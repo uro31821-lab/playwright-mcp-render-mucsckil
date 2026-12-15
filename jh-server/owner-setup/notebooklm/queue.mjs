@@ -16,7 +16,7 @@ const REUSE_CLASSIFICATIONS=new Set([
 const publicState=state=>(state==='drive_queued'||state==='reuse_queued')?'queued':state;
 const driveFailures=new Set([
   'drive_owner_unverified','drive_metadata_unverified','drive_bytes_unverified','drive_read_unavailable','drive_claim_unverified',
-  'existing_source_not_found','existing_source_identity_unverified','existing_answer_not_found','latest_answer_unverified',
+  'existing_source_not_found','existing_source_identity_unverified','existing_answer_not_found','latest_answer_unverified','candidate_selection_stale',
   'duplicate_question_detected','question_submission_failed','question_submission_unverified','answer_generation_timeout',
   'notebooklm_ui_changed','owner_account_unverified','google_sign_in_required','google_account_selection_required',
   'sharing_unverified','private_owner_unverified','notebook_title_unverified','other_provider_page'
@@ -307,6 +307,11 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
     const selectedTurnIndex=request.selectedTurnIndex!==undefined?request.selectedTurnIndex:null;
     if(selectedTurnIndex!==null&&(!Number.isSafeInteger(selectedTurnIndex)||selectedTurnIndex<0||selectedTurnIndex>50))
       return {status:'invalid_reuse_request'};
+    const expectedQuestion=request.expectedQuestion!==undefined?(block(request.expectedQuestion,2000)?request.expectedQuestion:null):null;
+    if(request.expectedQuestion!==undefined&&!expectedQuestion)return {status:'invalid_reuse_request'};
+    // Selecting a candidate by index must pin the originally shown candidate question
+    // so list-order drift or display-number vs turnIndex confusion can never return the wrong answer.
+    if(selectedTurnIndex!==null&&!expectedQuestion)return {status:'invalid_reuse_request'};
     if(source&&sourceTitle&&source.fileName!==sourceTitle)return {status:'invalid_reuse_request'};
 
     if((op==='find_source'||op==='read_existing_answer')&&!notebook)return {status:'invalid_reuse_request'};
@@ -339,6 +344,7 @@ export function openNotebookQueue(config,key,{clock=Date.now}={}){
         ...(query?{query}:{}),
         ...(questionQuery?{questionQuery}:{}),
         ...(selectedTurnIndex!==null?{selectedTurnIndex}:{}),
+        ...(expectedQuestion?{expectedQuestion}:{}),
         ...(question?{question}:{}),
         ...(request.confirmReuse===true?{confirmReuse:true}:{}),
       };
