@@ -174,9 +174,7 @@ function combineSignal(options){
 }
 
 function scopeIncludesReadonly(scopeValue){
-  if(scopeValue==null)return true;
-  if(typeof scopeValue!=='string')return false;
-  return scopeValue.trim().split(/\s+/u).includes(DRIVE_READONLY_SCOPE);
+  return typeof scopeValue==='string'&&scopeValue.trim()===DRIVE_READONLY_SCOPE;
 }
 
 // Official Google Drive API v3 read-only client implementing exactly the three
@@ -345,16 +343,20 @@ export function loadEnrolledDriveClient(settings,{dpapi=defaultDpapi,platform=pr
   return createOfficialDriveClient({record,ownerEmail:settings.ownerEmail,http,now});
 }
 
-function defaultOpenBrowser(url){
-  if(process.platform==='win32'){
-    const root=process.env.SystemRoot;
-    if(root&&isAbsolute(root)){
-      spawnSync(join(root,'System32','cmd.exe'),['/c','start','',url],{windowsHide:true,shell:false,timeout:5000});
-    }
-  }
+// Keep the URL out of command syntax and the launcher command line.
+export function openDriveConsent(url,{platform=process.platform,root=process.env.SystemRoot,spawn=spawnSync}={}){
+  const parsed=new URL(url);
+  if(platform!=='win32'||!root||!isAbsolute(root)||parsed.origin+parsed.pathname!==GOOGLE_AUTH_URL||
+     parsed.username||parsed.password||parsed.hash)fail('drive_read_unavailable');
+  const script="$ErrorActionPreference='Stop'; $p=New-Object System.Diagnostics.ProcessStartInfo; "+
+    "$p.UseShellExecute=$true; $p.FileName=[Console]::In.ReadToEnd(); [void][Diagnostics.Process]::Start($p)";
+  const result=spawn(join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-Command',script],
+    {input:parsed.href,encoding:'utf8',windowsHide:true,shell:false,timeout:10000,maxBuffer:16384});
+  if(result.error||result.status!==0)fail('drive_read_unavailable');
 }
 
-export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=defaultOpenBrowser,http=fetch,dpapi=defaultDpapi,
+export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=openDriveConsent,http=fetch,dpapi=defaultDpapi,
   platform=process.platform,timeoutMs=180000,signal}={}){
   checkedDir(settings?.dir);
   const {clientId,clientSecret}=parseDesktopClientConfig(clientConfigPath);
@@ -402,6 +404,8 @@ export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=de
     }
   });
 
+  // A caller may cancel before the browser has started.
+  callbackPromise.catch(()=>{});
   try{
     await new Promise((ok,bad)=>{
       if(server.listening)return ok();
@@ -423,6 +427,7 @@ export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=de
     authUrl.searchParams.set('code_challenge_method','S256');
     authUrl.searchParams.set('state',expectedState);
 
+    if(signal?.aborted)fail('drive_oauth_cancelled');
     await openBrowser(authUrl.href);
     const code=await callbackPromise;
 
@@ -450,7 +455,8 @@ export async function enrollDriveOAuth({settings,clientConfigPath,openBrowser=de
       fail(tokenRes?.status===400||tokenRes?.status===401||tokenRes?.status===403?'drive_owner_unverified':'drive_read_unavailable');
     }
     const tokenPayload=await readBoundedJson(tokenRes,32768);
-    if(!cleanLine(tokenPayload?.access_token,4096)||
+    if(String(tokenPayload?.token_type??'').toLowerCase()!=='bearer'||
+       !cleanLine(tokenPayload?.access_token,4096)||
        !cleanLine(tokenPayload?.refresh_token,4096)||
        !scopeIncludesReadonly(tokenPayload?.scope))
       fail('drive_owner_unverified');

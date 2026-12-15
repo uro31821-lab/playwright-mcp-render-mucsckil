@@ -11,9 +11,9 @@ const pins={
   "session.mjs": "cbbb131f3adbee3e11851a5026498168c2207f2369c000a03f62090d79e1754f",
   "pdf-reader.mjs": "969cc6da2f1ff9db350bb64058b2b66c2e432af8b7babf0a46ed739167207dac",
   "drive-handoff.mjs": "951692385e9c9912b8948c1564748e7e9a4292cded862a7ca14888df25908b4e",
-  "drive-oauth.mjs": "0162549ca1a3f3ee8970ce72ac0712cfe0416e3a85ae8a5f5516c5018695c7a3",
+  "drive-oauth.mjs": "7ff4a8d8b7e6d055422e5b2862f8f76b48898ccf7c7958241486b5d34df8a4ba",
   "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b",
-  "auto-start.mjs": "8dff433df6557330a630cda58bd23b228b4207c575fb39d7c89404800ecfcba7"
+  "auto-start.mjs": "fc97b780698650c59e325a497c9e5d8447b121538c058e6526925dd342aa6521"
 };
 function plain(path,dir=false){
   const st=lstatSync(path,{throwIfNoEntry:false});

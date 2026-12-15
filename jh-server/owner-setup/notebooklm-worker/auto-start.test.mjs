@@ -33,7 +33,7 @@ function fixture(t,synthetic=false){
   writeFileSync(join(dir,'owner.local.json'),'{}');
   return {app,root,dir,pins,layout:()=>reviewedLayout(dir,app,node,synthetic?pins:REVIEWED_WORKER)};
 }
-test('auto-start accepts only the existing expected layout and all six pinned reviewed modules',t=>{
+test('auto-start accepts only the existing expected layout and all seven pinned reviewed modules',t=>{
   const f=fixture(t);
   assert.deepEqual(f.pins,REVIEWED_WORKER);
   const layout=f.layout();
