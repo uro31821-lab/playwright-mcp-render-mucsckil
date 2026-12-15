@@ -76,3 +76,12 @@ CLI는 connector 인증 정보나 네트워크 구현을 갖지 않는다. 현�
 실제 원장에서 나온 관리 결과만 기존 A2UI 계약에 전달한다. 화면 표시 성공, 현재 메뉴 선택, 원장 저장, 업무 재개, 외부 효과 완료는 각각 확인한다. 가상 업무·가상 메뉴·예시 HTML을 실제 현황으로 표시하지 않는다.
 
 사용자에게는 이번 요청에서 실제로 확인·저장한 결과와 이어갈 단계만 설명한다. 실제 파일이나 저장 결과가 있으면 그 원결과를 연결한다. 연결이 빠진 곳은 해당 제공자·자료·상태를 정확히 남기고 실행 가능한 독립 작업은 계속한다. 패키지 생성·플러그인 게시와 해당 사용자 업무의 실제 완료를 구분한다.
+
+## 식사·관리비 원장 실행
+
+식사·커피와 관리비는 기존 소유자가 지정한 서로 다른 JSON 원장을 사용한다. 현재 업무의 원장에 한정한다. TEST_ONLY 파일·검산표·HTML·과거 대화 요약을 현행 장부로 채택하지 않는다. 현행 원장을 찾지 못하면 입력의 계산·검산까지만 보고하고 저장 여부를 구분한다.
+
+- 호스트는 `scripts/integrated-host/host-jh-integration/ledger-cli.mjs --host-config <절대경로>`에 업무 CLI와 동일한 NDJSON 형식으로 요청을 보낸다. `mode`는 meal 또는 maintenance이고 `action`은 summary, preview, persist, reconcile 중 하나다. 입력과 정정은 finance.mjs의 기존 input.entry 규약을 사용한다. 원본 버전 expectedStoreVersion과 entry.expectedRevision을 따로 고정한다.
+- 인증된 부모가 ledger-parent.mjs의 createLedgerParent에 config, readCurrent, replaceCurrent, signingKey를 전달한다. readCurrent와 replaceCurrent는 인증된 원본 도구 응답을 반환한다. 각 host_call에 service(operation,args)를 호출하고 원 callId로 응답한다. 오류 시 같은 변경을 다시 보내지 않는다.
+- 설정에는 mode, ledger(name, libraryFileId, ledgerId, providerId, ownerScope), trusted(ownerScope, threadRef, taskId, ledgerBindings, sourceScope, allowLedgerWrite), participants, 기존 guardDirectory와 임시 workspaceDirectory를 둔다. 현재 한 입력의 sourceScope는 current_only와 sourceRefs 한 건이다. boundRequest는 호스트가 확인한 원 요청이다. hostPublicKey는 인증된 부모가 제공하는 Ed25519 공개키다. 개인키와 도구는 요청에서 받지 않는다. 서명은 호스트의 재조회 대조에만 해당한다.
+- 기존 중복 방지 기록을 유지한다. 결과가 불명확하면 같은 대상·원 이벤트·원 버전으로 reconcile만 수행한다. 작업 파일이나 서명된 근거가 없으면 보류한다. 완전한 파일을 읽지 못하면 부분 데이터로 갱신하지 않는다. 정정은 원래 항목 ID에 연결한다. 입금 사실은 사용자가 확인한 경우에만 별도 기록한다.

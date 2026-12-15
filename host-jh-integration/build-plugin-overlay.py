@@ -25,6 +25,8 @@ ENTRIES = (
     "host-jh-integration/chatgpt-goal-cli.mjs",
     # Authenticated parent callback: deliberately not imported by either CLI.
     "host-jh-integration/library-connector-adapter.mjs",
+    "host-jh-integration/ledger-cli.mjs",
+    "host-jh-integration/ledger-parent.mjs",
 )
 PREFIX = PurePosixPath("skills/jh-assistant-hub/scripts/integrated-host")
 GUIDE = "skills/jh-assistant-hub/references/integrated-task-host.md"
@@ -245,6 +247,10 @@ def build(repo: Path, plugin_base: Path, output: Path, new_version: str) -> dict
         files[HUB_SKILL] = original_skill
     else:
         files[HUB_SKILL] = original_skill + APPENDIX
+    if b"<!-- JH_LEDGER_HOST_V1 -->" not in files[HUB_SKILL]:
+        files[HUB_SKILL] += ("\n<!-- JH_LEDGER_HOST_V1 -->\n식사·커피 정산과 관리비 원장 조회·기록·정정 시 "
+            "[실제 원장 연결](references/integrated-task-host.md)을 읽고 원장과 현재 입력 범위를 확인한다. "
+            "검증용 파일은 개인 원장으로 사용하지 않는다.\n").encode()
     require(files[HUB_SKILL].startswith(original_skill) and len(files[HUB_SKILL]) <= 1024 * 1024,
             "HUB_SOURCE_PRESERVATION_FAILED")
     guide_path = source_file(repo, GUIDE_SOURCE)
