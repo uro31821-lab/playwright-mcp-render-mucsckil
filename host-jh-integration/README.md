@@ -2,7 +2,29 @@
 
 개인비서 확장 PR342와 목표 수행 확장 PR343을 같은 기존 JH 업무에 연결하는 모듈이다. 두 구현을 다시 만들지 않고, 원래 Tasks 검사·실행 저장 계층·결과 guard·독립 검수 함수를 호스트가 제공하는 방식으로 조합한다.
 
-이 디렉터리를 가져오거나 시험한 사실은 운영 호스트 등록·개인 원장 저장·배포·휴대폰 실증 완료를 뜻하지 않는다. 실제 호스트 의존성이 없으면 해당 동작을 차단한다. 기존 Tasks 스키마와 원장은 변경하지 않으며 새 Tasks 파일, 기억 DB, 실행 저장소, 계정, 승인 또는 스케줄러를 생성하지 않는다.
+이 디렉터리를 가져오거나 시험한 사실은 운영 호스트 등록·개인 원장 저장·배포·휴대폰 실증 완료를 뜻하지 않는다. 실제 호스트 의존성이 없으면 해당 동작을 차단한다. 기존 Tasks 스키마·파일 ID를 유지하고, 허용된 진행·선택 이벤트만 원 API로 기록한다. 원래 조합 모듈은 저장소를 생성하지 않으며, 아래 ChatGPT 연결은 인증된 호스트가 명시적으로 저장·확인한 기존 Library 업무 기록 파일에 GoalRun을 결속한다. 새 Tasks 원장·기억 DB·계정·승인·스케줄러를 만들지 않는다.
+
+## ChatGPT의 실제 작업·목표 실행 진입점
+
+`chatgpt-task-cli.mjs`는 원본 설치 Tasks API와 `manager.view`를 실제 Library RPC에 연결한다. `chatgpt-goal-cli.mjs`는 같은 원작업의 진행 보고를 만들고, 기존 GoalRuntime으로 진행과 결과를 저장한 다음 실제 원장과 저장된 현재 시도를 독립적으로 다시 읽는다. 호스트가 실제 인증된 도구를 호출해야 하며, Node 프로세스에 도구 이름을 넘긴 것만으로 연결되지는 않는다.
+
+| 구성 | 실제 책임 |
+| --- | --- |
+| `library-connector-adapter.mjs` | 인증된 Library 도구를 제공자 계약으로 변환. 전체 페이지의 동일 버전·원본 파일을 대조하고 실제 native CAS·파일 메타데이터 보존을 연결 |
+| `library-task-provider.mjs` | 기존 파일 ID·소유 범위·원 API를 고정하고 native version CAS 후 같은 이벤트와 실제 저장 상태를 확인 |
+| `chatgpt-task-host.mjs`·`chatgpt-task-cli.mjs` | 실제 진행 기록·원 메뉴 선택과 읽기 전용 현황을 구분하고 최신 원장의 A2UI 요청을 생성 |
+| `library-task-journal.mjs` | 실제 Tasks 변경 전 기존 업무 기록에 원 이벤트와 CAS 시도를 저장·재조회. 재시작 후 원 결과 조회만 허용 |
+| `library-run-store.mjs` | 호스트가 실제 생성·확인한 한 업무 파일의 GoalRun·고정 binding·CAS·영속 lease 관리. 새 파일을 자동 생성하거나 임시 FileRunStore로 대체하지 않음 |
+| `library-managed-task.mjs` | 원 Tasks API와 영속 binding을 대조. STOP 후 옛 요청·worker의 자동 재결속을 차단 |
+| `task-progress-workflow.mjs`·`chatgpt-goal-cli.mjs` | 현재 실제 작업의 진행 보고 생성 → runtime 저장 → 원자료와 현재 시도의 별도 재조회·검수 |
+
+Library의 최초 native version `0`도 유효하다. 파일 version과 Tasks/GoalRun의 body revision은 서로 다른 값이다. GoalRun 실행 잠금은 같은 업무 파일에 저장되며, 시간이 흘렀다는 이유만으로 다른 worker가 가져가지 않는다. 연결이 끊겨 잠금이 남으면 같은 원기록과 실제 실행 상태부터 확인한다.
+
+업무 파일의 `taskWriteAttempts`는 원 Tasks를 바꾸기 전에 보존한 전송 의도다. `unknown` 표시는 재시작 때 원 Tasks receipt를 조회하게 하는 보수적 기록이며, 그 필드만으로 실제 실패나 성공을 판정하지 않는다. 실제 성공은 같은 원 이벤트의 fingerprint와 저장 상태 재조회가 결정한다. 한 호출은 한 원장 이벤트만 변경한다.
+
+현재 제공하는 목표 workflow는 **기존 실제 작업의 진행 보고**다. 보호효과는 이 workflow에 포함하지 않으며, 기존 guard·Task lease·효과 이벤트 연결이 필요한 다른 handler를 성공한 것처럼 취급하지 않는다. 보고 GoalRun 완료는 전체 부모 Task 완료를 만들지 않는다. A2UI envelope 생성도 실제 UI 표시나 사용자 선택의 확인을 대신하지 않는다.
+
+플러그인 경로와 인증된 부모 호스트의 실제 RPC 순서는 [통합 작업 호스트 연결 지침](../host-client-plugin-overlay/skills/jh-assistant-hub/references/integrated-task-host.md)에 둔다. `build-plugin-overlay.py`는 최신 플러그인의 기존 파일과 설정을 유지하면서 이 진입점의 실제 의존성을 패키지에 포함한다.
 
 ## 파일과 책임
 
@@ -116,7 +138,7 @@ M03은 개인비서와 목표 수행을 같은 실제 JH 업무에 연결하고,
 
 ```sh
 npm ci --prefix jh-server/owner-setup --ignore-scripts --no-audit --no-fund
-node --test host-jh-integration/host.test.mjs \
+node --test host-jh-integration/*.test.mjs \
   host-goal-execution/host.test.mjs \
   host-goal-execution/runtime.test.mjs \
   host-goal-execution/store.test.mjs \

@@ -1,0 +1,68 @@
+# 기존 업무의 실제 저장·진행 보고 연결
+
+현재 사용자가 업무 현황 조회, 실제 진행 기록 또는 개발 진행 보고를 요청했을 때 이 경로를 사용한다. 기존 요청·자료·유효한 허용 범위를 이어받고, 일반 질문마다 새 업무를 만들지 않는다. 사용자에게 내부 원장 ID·모듈 경로를 다시 입력하게 하지 않는다.
+
+## 설치된 진입점
+
+| 진입점 | 현재 수행 범위 |
+| --- | --- |
+| [업무 CLI](../scripts/integrated-host/host-jh-integration/chatgpt-task-cli.mjs) | 현재 원장을 읽는 `view`, 허용된 기존 업무의 `record_progress`, 현재 업무의 `continue`, 원 이벤트의 `inspect_event`를 실제 호스트에 연결한다. |
+| [목표 CLI](../scripts/integrated-host/host-jh-integration/chatgpt-goal-cli.mjs) | `workflow: task-progress-report`의 `start`·`status`·`continue`. 원업무를 읽어 진행 보고를 만들고 별도의 실제 실행 기록에 보존·재조회한다. |
+| [Library 연결 어댑터](../scripts/integrated-host/host-jh-integration/library-connector-adapter.mjs) | 인증된 부모가 실제 도구 함수를 주입해 완전한 원문 읽기와 native 조건부 저장을 제공한다. CLI 안에서 인증이나 도구를 새로 만들지 않는다. |
+
+실행 파일은 `scripts/integrated-host/` 아래에 저장소 상대 경로를 유지한다. 원래 `scripts/tasks.mjs`와 `scripts/cli.mjs`는 기존 설치본을 그대로 사용한다. 통합 실행 폴더에 원 Tasks·허브를 복제하거나 새 빈 원장을 만들어 대체하지 않는다.
+
+## 인증된 대화 호스트에 연결
+
+CLI는 connector 인증 정보나 네트워크 구현을 갖지 않는다. 현재 인증된 ChatGPT 호스트의 `functions` 실행이 부모로서 실제 Library 도구를 호출하고 결과를 돌려준다. 프로세스를 실행했다는 사실이나 JSON의 `verified` 필드는 인증·저장 성공의 근거가 아니다.
+
+1. 현재 사용자 요청과 실제 기존 원장을 확인한다. 원장 파일·owner·현재 task·논리 thread·출처를 현재 호스트 문맥에 고정한다. 논리 thread는 프로젝트 참조이며 ChatGPT 채팅 ID나 인증 토큰으로 취급하지 않는다.
+2. 설치된 원 Tasks·허브의 실제 경로와 파일 해시를 확인해 호스트 설정에 넣는다. 업무 CLI의 `tasksModule`·`hubModule` 및 지원되는 해시 필드를 사용하고, 목표 CLI의 `taskApiModule`도 같은 원 Tasks를 가리키게 한다.
+3. 호스트 설정을 요청 JSON과 분리해 전달한다. 업무 CLI는 FD 3 또는 `--host-config`를 사용한다. 쓰기에는 같은 실제 업무의 `taskJournalRecordFileId`와 그 기록에 저장된 원 `taskBinding`이 필요하다. 목표 CLI는 호스트가 준비한 `--host-config` 또는 호출 함수의 설정을 사용한다. 대화 요청에서 모듈 경로·file ID·owner·허용 목록을 덮어쓰지 않는다.
+4. 아래 두 RPC만 실제 connector에 대응한다. 허용 파일을 설정에 고정하고 요청마다 같은 파일인지 확인한다. GoalRun의 쓰기는 설정된 실행 기록 파일에만 허용한다.
+5. `prepared_event`·`prepared_goal_write`와 원 요청·응답·callId·native CAS 기준을 실제 실행 기록에 보존한다. 원격 쓰기 의도를 기록한 뒤 실제 도구를 호출하고, 같은 callId의 응답만 프로세스로 돌려준다.
+
+| RPC 이름 | 부모 호스트가 제공할 실제 동작 |
+| --- | --- |
+| `LIBRARY_READ_CURRENT` | 고정된 기존 파일을 현재 인증으로 읽고 `{fileId, version, state}`를 반환한다. 연결 어댑터는 한 번에 최대 1,000행을 읽고 `has_more`·`next_start_line`으로 이어 읽는다. 모든 페이지의 file ID·native version·backing file이 같아야 한 원문으로 합친다. |
+| `LIBRARY_REPLACE_IF_VERSION` | `{fileId, expectedVersion, state, reason}`를 같은 파일의 native 조건부 저장에 연결한다. 응답 후 독립적으로 원파일을 재조회한다. |
+
+위 RPC 이름은 이 프로세스의 호출 규약이다. 같은 이름의 MCP 도구가 존재한다고 가정하지 말고, 현재 제공된 Library 도구의 실제 인자·native version 계약에 맞춰 부모가 연결한다. 원장 내부 `state.revision`과 Library `version`을 서로 바꾸어 쓰지 않는다. native version `0`도 유효하다.
+
+부모는 `createLibraryConnectorAdapter`에 실제 `tools`, 읽기·쓰기 허용 file ID, 후보 파일 생성과 반환 xattrs 적용 콜백을 제공한다. 페이지 중간에 버전이 달라지면 섞인 JSON을 사용하지 말고 현재 원본을 다시 읽는다. 완전한 원문·현재 버전이 확인되기 전에는 쓰기 후보를 만들지 않는다. 후보 파일 생성이나 조건부 저장 응답만으로 원파일 재조회를 생략하지 않는다.
+
+## 조회와 진행 기록
+
+`view`는 원장을 조회하고 기존 허브의 관리 화면 결과를 만든다. 조회 때문에 `CHECKPOINT`, 메뉴, 효과 기록 또는 완료 이벤트를 저장하지 않는다. 저장된 `nextStep`이 있다는 이유만으로 지금 실행 가능한 단계로 표시하지 않는다.
+
+업무 CLI 요청 형식은 `{op, input?}`이며 `operation`·`action` 별칭은 없다. `view` 입력은 `limit`·`selectedTaskId`, `inspect_event` 입력은 `eventId`만 사용한다. 설정에 `source`를 넣을 때는 실제 출처의 `ref`·`label`과 확인된 `externalResultsCheckedAt`만 전달하고 원문·권한으로 대체하지 않는다.
+
+`record_progress`는 호스트의 `recordProgress()`로 연결된다. 입력은 실제 `currentStep`·`nextStep`·`completedSteps`·`status`이고, status는 `active` 또는 `verifying`만 허용한다. 완료 단계의 evidenceRefs는 부모가 독립 확인한 `verifiedEvidenceRefs`에 있어야 한다. 현재 요청의 진척과 확인된 근거만 원 Tasks의 `applyTaskEvent`로 계산하고, 같은 file ID의 native CAS 저장과 receipt·내용 재조회가 확인되어야 저장 성공으로 보고한다.
+
+`continue`는 현재 메뉴·조건의 선택/재개 계획을 원 허브로 검증한다. 입력의 `intent.kind`는 `continue`·`resume`·`select`이고 해당 원계약의 taskId·explicit·conditionRevision·menuId·choiceId와 필요한 excludedCapabilities만 전달한다. 호스트의 `allowedTransitions` 기본값은 `['SELECT']`다. 실제 요청 범위에 필요한 경우에만 `ACTIVATE`·`RESUME`를 공급한다. 선택 기록은 선택된 외부 동작의 실행 허가나 완료가 아니다.
+
+원 Tasks의 중지·일시정지·현재 선택·조건 개정·미확정 효과·완료 의미를 유지한다. 진행 기록을 위해 미답 메뉴를 임의로 없애거나 과거 작업을 재개하지 않는다. 이미 시작한 효과의 결과 보존은 원 API가 허용하는 별도 경로로 처리한다. 이 진척 경로가 외부 작업의 실행 승인을 만들어 주지는 않는다.
+
+## 응답 유실·중복·재개
+
+- 원 event 전체, eventId, fingerprint, 최초 시각과 CAS 기준을 보존한다. 같은 이벤트를 새 시각으로 다시 만들어 보내지 않는다.
+- 쓰기 응답이 없거나 충돌하면 같은 이벤트의 receipt와 원결과부터 조회한다. 조회에 아직 나타나지 않아도 미실행이라고 단정하거나 자동 재전송하지 않는다.
+- 프로세스 재시작 시 같은 파일·owner·thread·task의 영속 기록에서 `priorEvents`와 `priorAttempts`를 복원한다. provider의 `priorAttempts` 형식은 `{eventId, eventFingerprint, status: 'unknown'}`이다. 다른 업무의 기록을 섞지 않는다.
+- 원 receipt만 관찰한 `observed`, 원 이벤트 fingerprint까지 맞춘 결과, 전체 저장 후보와 같은 내용의 재조회를 구분한다. 도구 접수 응답을 내용 검증으로 올리지 않는다.
+- GoalRun은 실제 실행 기록의 원 task binding과 lease를 재사용한다. 중지 뒤 새 실행 시각이나 새 디렉터리로 오래된 실행을 되살리지 않는다. 불명확한 원격 결과나 점유 중인 lease는 원결과 확인 경로로 남긴다.
+
+## 목표 진행 보고와 원개발 업무를 구분
+
+목표 CLI 설정은 `workflow: task-progress-report`, 실제 `taskLibraryFileId`, 별도의 실제 `runLibraryFileId`, 현재 `trustedScope`를 사용한다. 두 파일 ID는 달라야 한다. 존재·귀속을 확인하지 않은 빈 파일이나 시험용 provider를 운영 저장소로 넣지 않는다.
+
+이 목표의 담당 동작은 현재 `development.progress.report` 하나이며 `effect: 'none'`의 조회·계산 범위다. 실제 원 Tasks를 읽고 원업무와 실행 기록의 binding을 대조한다. 보고 결과와 검수 근거는 실제 실행 기록에 저장하고 다시 읽는다. GoalRun의 영속 저장은 실제 저장 작업이므로 부모 호스트의 현재 인증과 조건부 쓰기를 그대로 사용한다.
+
+진행 보고 목표가 완료되어도 원개발 업무를 `COMPLETE`로 바꾸지 않는다. 결과의 `parentTaskCompleted: false`, `parentTaskChanged: false`, `protectedEffectsDispatched: false`를 유지한다. 전체 기능 개발 완료, 개인 원장 갱신, 휴대폰 설치 또는 배포를 이 보고의 성공에 합산하지 않는다.
+
+보호효과·실제 기기 조작·외부 업무 실행을 확대할 때는 해당 기존 handler, 현재 권한, 원래 guard, 같은 Task의 실행 잠금, 실제 결과 재조회를 연결한다. 현재 진행 보고 경로에 이름만 추가해 지원되는 동작으로 표시하지 않는다.
+
+## 화면과 사용자 결과
+
+실제 원장에서 나온 관리 결과만 기존 A2UI 계약에 전달한다. 화면 표시 성공, 현재 메뉴 선택, 원장 저장, 업무 재개, 외부 효과 완료는 각각 확인한다. 가상 업무·가상 메뉴·예시 HTML을 실제 현황으로 표시하지 않는다.
+
+사용자에게는 이번 요청에서 실제로 확인·저장한 결과와 이어갈 단계만 설명한다. 실제 파일이나 저장 결과가 있으면 그 원결과를 연결한다. 연결이 빠진 곳은 해당 제공자·자료·상태를 정확히 남기고 실행 가능한 독립 작업은 계속한다. 패키지 생성·플러그인 게시와 해당 사용자 업무의 실제 완료를 구분한다.

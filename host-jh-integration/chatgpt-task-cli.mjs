@@ -1,0 +1,162 @@
+/**
+ * ChatGPT host bridge. The process has no connector credentials or network
+ * implementation. Its authenticated parent services the allowlisted Library
+ * RPCs and preserves prepared_event plus native CAS attempts before writes.
+ * Host configuration is supplied separately on FD 3 or --host-config, never
+ * merged from the conversation request on stdin. A logical thread is a host
+ * reference, not proof of a platform authentication session.
+ */
+import { createInterface } from 'node:readline';
+import { randomUUID, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const fail = code => { throw Object.assign(new Error(code), { code }); };
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const codeOf = error => /^[A-Z][A-Z0-9_]{0,95}$/.test(error?.code ?? '') ? error.code : 'HOST_RPC_ERROR';
+
+/**
+ * Read the initial request with receive() once, then use call() for RPCs.
+ * Calls are serialized so a concurrent planner cannot consume another call's
+ * response. The parent replies with {callId,result} or {callId,error:{code}}.
+ * This is a transport, not an authenticated tool or an authorization grant.
+ */
+export function createRpc(input, output, { maxLineBytes = 16 * 1024 * 1024 } = {}) {
+  if (!input || !output || !Number.isSafeInteger(maxLineBytes) || maxLineBytes < 1)
+    fail('HOST_RPC_STREAM_REQUIRED');
+  const reader = createInterface({ input, crlfDelay: Infinity });
+  const rows = reader[Symbol.asyncIterator]();
+  let queue = Promise.resolve();
+  let closed = false;
+  const send = message => {
+    if (closed) fail('HOST_RPC_CLOSED');
+    output.write(JSON.stringify(message) + '\n');
+  };
+  async function receive() {
+    if (closed) fail('HOST_RPC_CLOSED');
+    const row = await rows.next();
+    if (row.done || Buffer.byteLength(row.value, 'utf8') > maxLineBytes) fail('HOST_RPC_INPUT_MISSING');
+    let value;
+    try { value = JSON.parse(row.value); } catch { fail('HOST_RPC_INVALID_JSON'); }
+    if (!record(value)) fail('HOST_RPC_OBJECT_REQUIRED');
+    return value;
+  }
+  function call(operation, args) {
+    const next = queue.then(async () => {
+      if (typeof operation !== 'string' || !operation.trim() || !record(args)) fail('HOST_RPC_CALL_INVALID');
+      const callId = randomUUID();
+      send({ type: 'host_call', callId, operation, args });
+      const reply = await receive();
+      if (reply.callId !== callId) fail('HOST_RPC_REPLY_MISMATCH');
+      if (Object.hasOwn(reply, 'error')) {
+        const code = codeOf(reply.error);
+        const error = Object.assign(new Error(code), { code });
+        if (Number.isInteger(reply.error?.status)) error.status = reply.error.status;
+        throw error;
+      }
+      if (!Object.hasOwn(reply, 'result')) fail('HOST_RPC_REPLY_MISSING');
+      return reply.result;
+    });
+    queue = next.catch(() => {});
+    return next;
+  }
+  return Object.freeze({
+    receive, call,
+    notify(type, value = {}) {
+      if (typeof type !== 'string' || !/^[a-z][a-z_]*$/.test(type) || ['host_call', 'result'].includes(type) ||
+          !record(value) || Object.hasOwn(value, 'type')) fail('HOST_RPC_NOTICE_INVALID');
+      send({ type, ...value });
+    },
+    sendResult(result) { send({ type: 'result', result }); },
+    close() { if (!closed) { closed = true; reader.close(); } },
+  });
+}
+
+async function originalModule(path, expectedSha256) {
+  if (typeof path !== 'string' || !isAbsolute(path)) fail('ORIGINAL_MODULE_PATH_REQUIRED');
+  if (expectedSha256 !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha256) ||
+        createHash('sha256').update(readFileSync(path)).digest('hex') !== expectedSha256)
+      fail('ORIGINAL_MODULE_CHANGED');
+  }
+  return import(pathToFileURL(path).href);
+}
+
+function configuration(argv) {
+  let bytes;
+  if (argv.length === 0) bytes = readFileSync(3);
+  else {
+    if (argv.length !== 2 || argv[0] !== '--host-config' || !isAbsolute(argv[1])) fail('HOST_CONFIG_ARGUMENT_INVALID');
+    bytes = readFileSync(argv[1]);
+  }
+  if (bytes.length > 2 * 1024 * 1024) fail('HOST_CONFIG_TOO_LARGE');
+  let value;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { fail('HOST_CONFIG_INVALID'); }
+  if (!record(value)) fail('HOST_CONFIG_INVALID');
+  return value;
+}
+
+export async function runTaskCli(input, output, config) {
+  const rpc = createRpc(input, output);
+  try {
+    if (!record(config)) fail('HOST_CONFIG_REQUIRED');
+    // Read the conversation request before a journal constructor can emit RPC.
+    // Otherwise that first JSON line could be consumed as a Library response.
+    const request = await rpc.receive();
+    const [taskApi, hub, providerModule, hostModule] = await Promise.all([
+      originalModule(config.tasksModule, config.tasksModuleSha256),
+      originalModule(config.hubModule, config.hubModuleSha256),
+      import('./library-task-provider.mjs'),
+      import('./chatgpt-task-host.mjs'),
+    ]);
+    if (typeof hub.dispatch !== 'function') fail('ORIGINAL_HUB_DISPATCH_REQUIRED');
+    const rawLibrary = Object.freeze({
+      read: args => rpc.call('LIBRARY_READ_CURRENT', args),
+      replace: args => rpc.call('LIBRARY_REPLACE_IF_VERSION', args),
+    });
+    let journal = null;
+    if (config.taskJournalRecordFileId && ['record_progress', 'continue', 'inspect_event'].includes(request.op)) {
+      const { createJournaledTaskLibrary } = await import('./library-task-journal.mjs');
+      journal = await createJournaledTaskLibrary({ library: rawLibrary, taskFileId: config.fileId,
+        recordFileId: config.taskJournalRecordFileId, trustedScope: config.trustedScope });
+    }
+    const library = journal?.library ?? Object.freeze({ read: rawLibrary.read,
+      async replace() { fail('TASK_HOST_JOURNAL_REQUIRED'); } });
+    const priorAttempts = journal?.priorAttempts ?? config.priorAttempts ?? [];
+    const provider = providerModule.createLibraryTaskProvider({
+      taskApi, library, trustedScope: config.trustedScope, fileId: config.fileId,
+      priorAttempts,
+    });
+    const host = hostModule.createChatGPTTaskHost({
+      provider, taskApi, dispatch: hub.dispatch, trustedScope: config.trustedScope,
+      available: config.available, operationsRegistry: config.operationsRegistry,
+      source: config.source, allowedTransitions: config.allowedTransitions,
+      verifiedEvidenceRefs: config.verifiedEvidenceRefs,
+      priorAttempts, priorEvents: config.priorEvents, writesEnabled: journal !== null,
+      taskBinding: journal?.taskBinding,
+      onPreparedEvent: prepared => {
+        // An already recorded event is validated by the original reducer as a
+        // duplicate. It must not allocate a new journal entry or native write.
+        if (!prepared.previouslyRecorded) journal?.prepare(prepared);
+        rpc.notify('prepared_event', prepared);
+      },
+    });
+    const result = await host.run(request);
+    rpc.sendResult({ ok: true, ...result });
+    return result;
+  } catch (error) {
+    rpc.sendResult({ ok: false, error: { code: codeOf(error) } });
+    return { ok: false, error: { code: codeOf(error) } };
+  } finally { rpc.close(); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const result = await runTaskCli(process.stdin, process.stdout, configuration(process.argv.slice(2)));
+    if (result.ok === false) process.exitCode = 1;
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ type: 'result', result: { ok: false, error: { code: codeOf(error) } } }) + '\n');
+    process.exitCode = 1;
+  }
+}
