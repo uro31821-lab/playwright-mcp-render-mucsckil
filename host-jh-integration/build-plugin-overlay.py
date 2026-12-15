@@ -28,6 +28,8 @@ ENTRIES = (
     "host-jh-integration/ledger-cli.mjs",
     "host-jh-integration/ledger-parent.mjs",
     "host-jh-integration/ledger-chat.mjs",
+    "host-jh-integration/ledger-session.mjs",
+    "host-jh-integration/ledger-session-cli.mjs",
 )
 PREFIX = PurePosixPath("skills/jh-assistant-hub/scripts/integrated-host")
 GUIDE = "skills/jh-assistant-hub/references/integrated-task-host.md"
