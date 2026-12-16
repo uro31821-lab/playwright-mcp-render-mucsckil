@@ -16,6 +16,7 @@ import {
   SOURCE_REUSE_STATES,
   askExistingNotebookSource,
   classifyExistingSource,
+  classifyLiveSource,
   discoverOwnerNotebooks,
   inspectNotebookSources,
   matchNotebooks,
@@ -546,7 +547,7 @@ test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (hap
       assert.equal(latestFailed.reason, 'latest_answer_unverified');
 
       // §2.2 ask_existing_source negative gates: ALL must exit with ZERO question submissions!
-      const submitsBefore = await page.evaluate(() => window.__submitCount);
+      let submitsBefore = await page.evaluate(() => window.__submitCount);
       // (a) Manual / receipt-less source blocked for questioning (even though read_existing_answer worked!)
       await assert.rejects(
         askExistingNotebookSource(page, gemini, nbSettings, {
@@ -567,6 +568,63 @@ test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (hap
         }),
         /invalid_existing_source_job/
       );
+      // Synthetic source-bound PDF, never an external download or a fabricated ledger entry.
+      const fileName = 'JH_NotebookLM_Synthetic_Test(2).pdf';
+      const pdf = '%PDF-1.4 synthetic fixture';
+      const drive = {fileName, fileId:'drive-1', byteLength:pdf.length,
+        sha256:createHash('sha256').update(pdf).digest('hex')};
+      const inspectProof = async (receipts = []) => classifyLiveSource(page, {
+        ownerEmail:OWNER, notebookId:NB_ID, existingSources:await inspectNotebookSources(page),
+        candidate:drive, receipts, driveVerified:true,
+      });
+      assert.equal((await inspectProof()).reuseAllowed, false);
+      await page.evaluate(({pdf,fileName}) => {
+        const row = document.querySelector('#transient-dom-1');
+        const nested = row.querySelector('.single-source-container');
+        nested.dataset.sourceId = row.dataset.sourceId;
+        row.removeAttribute('data-source-id');
+        const a = document.createElement('a');
+        a.textContent = 'PDF';
+        a.download = fileName;
+        a.href = URL.createObjectURL(new Blob([pdf], {type:'application/pdf'}));
+        nested.append(a);
+      }, {pdf,fileName});
+      const proven = await inspectProof();
+      assert.equal(proven.reason, 'live_source_bytes_match_verified_drive');
+      assert.equal(proven.reuseAllowed, true);
+      assert.equal(proven.checks.receiptMatched, false);
+      assert.equal(proven.requiresUserConfirmation, true);
+      assert.equal((await inspectProof([{ownerHash:ownerDigest(OWNER),notebookId:NB_ID,
+        sourceId:'src-stable-1', fileName:'other.pdf', driveFileId:'other', sha256:SHA_B}])).reuseAllowed,false);
+      const liveJob = {fileName, driveSource:drive, question:'Synthetic byte check', confirmReuse:true};
+      await page.evaluate(() => {
+        const a = document.querySelector('a[download]');
+        window.originalLink = a.href;
+        document.querySelector('textarea').addEventListener('input', () => {
+          a.href = URL.createObjectURL(new Blob(['%PDF-1.4 synthetic fixturX'],{type:'application/pdf'}));
+        },{once:true});
+      });
+      await assert.rejects(askExistingNotebookSource(page,gemini,nbSettings,liveJob,'Batch A is 17.'),
+        /existing_source_identity_unverified/);
+      assert.equal((await inspectProof()).reason,'source_pdf_hash_mismatch');
+      assert.equal(await page.evaluate(() => window.__submitCount),submitsBefore);
+      await page.evaluate(() => {
+        const a=document.querySelector('a[download]');
+        a.href=window.originalLink;
+        document.querySelector('textarea').value='';
+      });
+      const liveAnswer = await askExistingNotebookSource(page,gemini,nbSettings,liveJob,'Batch A is 17.');
+      assert.equal(liveAnswer.outcome,'completed');
+      assert.equal(liveAnswer.uploadedNewSource,false);
+      assert.deepEqual(readSourceLedger(dir),[]);
+      assert.equal(await page.evaluate(() => window.__submitCount),submitsBefore + 1);
+      await page.evaluate(() => {
+        const row = document.querySelector('#transient-dom-1');
+        row.dataset.sourceId = 'src-stable-1';
+        row.querySelector('.single-source-container').removeAttribute('data-source-id');
+        row.querySelector('a[download]').remove();
+      });
+      submitsBefore++;
       // Record a conflicting receipt (SHA_B) -> conflicting version blocked!
       recordSourceReceipt(dir, {
         ownerEmail: OWNER, notebookId: NB_ID, sourceId: 'src-stable-1', driveFileId: 'drive-1',
