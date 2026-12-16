@@ -197,7 +197,8 @@ test('explicit Git pathspec exclusions remain narrow and do not exclude neighbor
 
 test('the exact reviewed capacity transition still rejects later source, origin, shape and excluded-verify mutations', async t => {
   const baseline = '5e10a78ab82e8f68f15b94dabdf0531442de31c5';
-  const reviewed = 'ee21f54cda54ceb431df9b3964bba6afefaa0ab8';
+  const capacityHead = 'ee21f54cda54ceb431df9b3964bba6afefaa0ab8';
+  const reviewed = '52d40e1e742960b2aa812de6a1828493040dbc61';
   const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
   const sourceRoot = execFileSync('git', ['rev-parse', '--show-toplevel'],
     { cwd: moduleDirectory, encoding: 'utf8' }).trim();
@@ -262,6 +263,20 @@ test('the exact reviewed capacity transition still rejects later source, origin,
     check(provenance); check(capacity);
     git('update-ref', BASE_REF, reviewed);
     check(provenance); check(capacity);
+  });
+  await t.test('the earlier capacity snapshot and mobile ancestry remain exact', () => {
+    restore();
+    assert.equal(git('merge-base',capacityHead,reviewed),capacityHead);
+    assert.equal(git('diff','--name-only',capacityHead,reviewed,'--',learning),'');
+    git('update-ref',BASE_REF,capacityHead);
+    check(provenance); check(capacity);
+  });
+  await t.test('an unreviewed mobile change still fails after the isolated release', () => {
+    restore();
+    const target='jh-server/owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs';
+    write(target,readFileSync(path.join(cwd,target),'utf8')+'\n// synthetic drift\n');
+    commit(target,'Synthetic mobile drift');
+    check(provenance,'HEAD_REVIEWED_TRANSITION_BLOB_CHANGED');
   });
   await t.test('a later committed learning-core edit is rejected', () => {
     restore(); write(engine, originalEngine + '\n// Synthetic unreviewed core edit.\n');

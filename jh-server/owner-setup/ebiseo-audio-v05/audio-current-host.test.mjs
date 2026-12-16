@@ -107,6 +107,21 @@ const capacityPaths=['curation.mjs','decisions.mjs','engine.mjs','host-observati
 
 test('the reviewed capacity transition reconstructs the exact prior manifest and preserves all other input pins',()=>{
   const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
+  // Replay the exact mobile transition in reverse before checking the older one.
+  const split=manifest.mobileSplitReview;
+  assert.equal(split.commit,'52d40e1e742960b2aa812de6a1828493040dbc61');
+  assert.equal(split.previousCommit,'a23ce1db354ddb3ebeeb2c11f523d7b17d27674c');
+  assert.equal(split.previousManifestSha256,'751355b1b831737791d1ced519ff0eb568079afa3b4bb9b93cc1f78eacd9b61a');
+  assert.deepEqual(Object.keys(split.files),['stage61-mobile-runtime-patch.mjs','stage61-right-pane-host-adapter.mjs']
+    .map(n=>'owner-setup/jh168-mobile-unification/'+n));
+  for(const [name,pin] of Object.entries(split.files)){
+    assert.equal(manifest.files[name],pin.reviewedSha256);
+    assert.equal(sha(readFileSync(new URL('../../'+name,import.meta.url),'utf8')),pin.reviewedSha256);
+    assert.notEqual(pin.previousSha256,pin.reviewedSha256);
+    manifest.files[name]=pin.previousSha256;
+  }
+  delete manifest.mobileSplitReview;
+  assert.equal(sha(JSON.stringify(manifest,null,2)+'\n'),split.previousManifestSha256);
   const review=manifest.learningCapacityReview;
   assert.equal(review.commit,'ee21f54cda54ceb431df9b3964bba6afefaa0ab8');
   assert.equal(review.previousCommit,'5e10a78ab82e8f68f15b94dabdf0531442de31c5');
