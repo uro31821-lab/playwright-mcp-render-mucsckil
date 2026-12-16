@@ -225,6 +225,21 @@ const REVIEWED_TRANSITIONS=Object.freeze([
      'jh-server/owner-setup/operational-learning/store.mjs':
       '87ba37f3fd95ccd1af33a99191e5b34cc14e615e'
     })
+   }),
+   Object.freeze({
+    reviewedHead:'52d40e1e742960b2aa812de6a1828493040dbc61',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/jh168-mobile-unification/same-window-review.mjs':
+      '045367091c6fef543210d5caffb8acac6c263474',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-click-contract.test.mjs':
+      '104189ce22f0613ceeb82d90ada5f9ba5ceb3459',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs':
+      'a377a00c2e1c57e9cec66cf4acb5bf3c373e0930',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs':
+      '08bfbfe34365c6c4ac3419860ee9d38ad54b9ecf',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.test.mjs':
+      '4d63e8c4585d02a1997d05c705108091f9342bf7'
+    })
    })
   ])
  })
@@ -299,7 +314,18 @@ export function assertReviewedSource({cwd, baseline,
     const isAncestor=(from,to)=>spawnSync('git',['merge-base','--is-ancestor',from,to],options).status===0;
     const reviewedInBase=isAncestor(finalReviewedHead,base);
     const baseInReviewed=isAncestor(base,finalReviewedHead);
-    assert.ok(reviewedInBase||baseInReviewed,'REVIEWED_TRANSITION_BRANCH_RELATION_INVALID');
+    // The isolated mobile release and the worker-only upstream share exactly
+    // the same protected base. Verify both sides of that one fixed fork.
+    const isolated=base==='5f47d5a83550d3f8f1b45043f7105fd10966ddc0'&&
+     finalReviewedHead==='52d40e1e742960b2aa812de6a1828493040dbc61';
+    if(isolated){
+     const fork='a23ce1db354ddb3ebeeb2c11f523d7b17d27674c';
+     assert.equal(git(['merge-base',base,finalReviewedHead]),fork,'MOBILE_FORK_CHANGED');
+     assert.equal(git(['rev-parse',finalReviewedHead+'^']),fork,'MOBILE_PARENT_CHANGED');
+     assert.equal(git(['diff','--no-ext-diff','--no-textconv','--raw','--no-abbrev',
+      '--no-renames',fork,base,'--',...paths]),'','UPSTREAM_PROTECTED_MOBILE_BASE_CHANGED');
+    }
+    assert.ok(reviewedInBase||baseInReviewed||isolated,'REVIEWED_TRANSITION_BRANCH_RELATION_INVALID');
     if(reviewedInBase){
      assert.equal(git(['diff','--no-ext-diff','--no-textconv','--raw','--no-abbrev',
       '--no-renames',finalReviewedHead,base,'--',...paths]),'',
