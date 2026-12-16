@@ -108,7 +108,7 @@ const HELPER=String.raw`
     for(const row of rows){
       if(!row||typeof row!=="object")continue;
       const ref=String(row.itemRef||"");
-      if(/^item_[a-f0-9]{16}$/.test(ref)&&row.clickable===true)refs.add(ref);
+      if(/^item_[a-f0-9]{16}$/.test(ref)&&row.clickable===true&&[row.visible,row.enabled].every(x=>x===undefined||x===true)&&[row.password,row.sensitive,row.isPassword,row.isSensitive].every(x=>x===undefined||x===false))refs.add(ref);
     }
     return refs.size?{contextId,refs,expiresAt}:null;
   }
@@ -347,6 +347,18 @@ const HELPER=String.raw`
       return {ok:false,code:plan.code||"STAGE61_ANDROID_WEB_NOT_AUTHORIZED",provider:plan.provider,automaticReplay:false};
     const phone=jhStage61Host56.phonePayload({routeToken,action:stageAction,provider:"ANDROID_WEB"});
     if(phone.ok!==true)return phone;
+    if(stageAction==="CLICK"){
+      if(action!=="CLICK"||phone.stage61Action!=="CLICK"||
+         !Object.prototype.hasOwnProperty.call(phone,"stage61PlaywrightMobileAvailable")||
+         phone.stage61PlaywrightMobileAvailable!==false||
+         Object.prototype.hasOwnProperty.call(payload,"stage61PlaywrightMobileAvailable"))
+        return {ok:false,code:"STAGE61_CLICK_SCOPE_UNVERIFIED",automaticReplay:false};
+      if(payload.contextId!==args.context_id||typeof jhStage61Host56.reserveWebClick!=="function")
+        return {ok:false,code:"STAGE61_CLICK_CONTEXT_UNVERIFIED",automaticReplay:false};
+      const reserved=jhStage61Host56.reserveWebClick({routeToken,requestId:payload.requestId,contextId:payload.contextId,targetItemRef:payload.targetItemRef});
+      if(reserved.ok!==true)return reserved;
+      payload.stage61PlaywrightMobileAvailable=phone.stage61PlaywrightMobileAvailable;
+    }
     Object.assign(payload,{
       stage61RouteSchema:phone.stage61RouteSchema,
       stage61Action:phone.stage61Action,
@@ -366,7 +378,7 @@ const HELPER=String.raw`
     const originalReceiptRef=jhStage61SaveOriginal56(result);
     let record=await jhStage61Host56.record({routeToken,originalReceiptRef,
       expectedProvider:provider,expectedAction:action,terminal});
-    if(record.ok!==true&&record.code==="STAGE61_RECEIPT_SCHEMA_INVALID")
+    if(action!=="CLICK"&&record.ok!==true&&record.code==="STAGE61_RECEIPT_SCHEMA_INVALID")
       record=await jhStage61Host56.recordVerifiedPreDispatchNoEffect({
         routeToken,originalReceiptRef,expectedProvider:provider,expectedAction:action});
     let selectPrepared=null;
@@ -380,7 +392,15 @@ const HELPER=String.raw`
       :record.ok===true&&!record.stopped
       ?jhStage61Host56.plan({routeToken,action:nextAction})
       :{provider:"STOP_NO_REPLAY",code:record.code||"STAGE61_ROUTE_STATE_STOPPED",allowed:false};
-    return {...result,stage61RouteToken:routeToken,stage61RouterHost:record,
+    const clickReport=action==="CLICK"&&terminal?{
+      ...(record.ok!==true||record.recordedOutcome!=="VERIFIED_PASS"?{ok:false,resultVerified:false}:{}),
+      stage61ClickReview:record.ok!==true?"HOLD_NO_REPLAY":
+       record.recordedOutcome==="VERIFIED_PASS"?"CHECK_ORIGINAL_GOAL":
+       ["VERIFIED_UNSUPPORTED_NO_EFFECT","FAILED_NO_EFFECT"].includes(record.recordedOutcome)?
+        "REVIEW_SAME_WINDOW_ONLY":"HOLD_NO_REPLAY",
+      stage61GoalVerified:false
+    }:{};
+    return {...result,...clickReport,stage61RouteToken:routeToken,stage61RouterHost:record,
       ...(selectPrepared?{stage61SelectPreparedHost:selectPrepared}:{}),
       stage61NextProvider:next.provider,stage61NextCode:next.code,automaticReplay:false};
   }
