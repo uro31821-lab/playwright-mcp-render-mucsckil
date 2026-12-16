@@ -110,14 +110,14 @@ function checkedLedgerFile(filePath) {
 
 // Local source receipt ledger: stores only non-PII hashes, IDs, filenames, sizes, timestamps.
 // Never stores raw emails, tokens, cookies, or PDF content.
-export function readSourceLedger(dir) {
+export function readSourceLedger(dir, {strict = false} = {}) {
   checkedDir(dir);
   const path = join(dir, LEDGER_FILE);
   if (!checkedLedgerFile(path)) return [];
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'));
-    if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return [];
-    return parsed.entries.filter(e =>
+    if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) throw Error();
+    const valid = parsed.entries.filter(e =>
       e && typeof e === 'object' &&
       SHA256_RE.test(e.ownerHash ?? '') &&
       UUID_RE.test(e.notebookId ?? '') &&
@@ -125,7 +125,10 @@ export function readSourceLedger(dir) {
       Number.isSafeInteger(e.byteLength) && e.byteLength > 0 &&
       SHA256_RE.test(e.sha256 ?? '')
     );
+    if (strict && valid.length !== parsed.entries.length) throw Error();
+    return valid;
   } catch {
+    if (strict) fail("existing_source_identity_unverified");
     return [];
   }
 }
@@ -299,7 +302,6 @@ export async function inspectNotebookSources(notebook) {
     const rawRows = Array.from(document.querySelectorAll('[data-testid="source-item"], .single-source-container'));
     const rows = rawRows.filter(row => !rawRows.some(other => other !== row && typeof other.contains === 'function' && other.contains(row)));
     const sources = [];
-    const seenStableIds = new Set();
     for (const row of rows) {
       const btn = row.querySelector('button[aria-label]');
       const checkbox = row.querySelector('input[type="checkbox"], [role="checkbox"]');
@@ -308,10 +310,11 @@ export async function inspectNotebookSources(notebook) {
       const titleFromCb = cbLabel.replace(/\s+선택$/u, '').replace(/^Select\s+/iu, '').trim();
       const title = titleFromBtn || titleFromCb;
       if (!title) continue; // Keep distinct rows even when their titles coincide.
-      const rawStableId = row.getAttribute('data-source-id');
-      const sourceId = typeof rawStableId === 'string' && rawStableId.trim() ? rawStableId.trim() : null;
-      if (sourceId && seenStableIds.has(sourceId)) continue;
-      if (sourceId) seenStableIds.add(sourceId);
+      // A nested provider row may own the stable ID. Never use a DOM id, row order or title as an ID.
+      const ids = new Set([row, ...Array.from(row.querySelectorAll?.('[data-source-id]') ?? [])]
+        .map(el => el.getAttribute('data-source-id')?.trim()).filter(Boolean));
+      const [id] = ids;
+      const sourceId = ids.size === 1 && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : null;
       const text = (row.innerText || '').replace(/\s+/gu, ' ').trim();
       const sourceKind = /\bdrive_pdf\b/i.test(text) ? 'drive_pdf'
         : /\bpicture_as_pdf\b|\bdescription\b/i.test(text) ? 'uploaded_pdf'
@@ -319,6 +322,9 @@ export async function inspectNotebookSources(notebook) {
       const checked = checkbox ? (checkbox.checked === true || checkbox.getAttribute('aria-checked') === 'true') : false;
       sources.push({title, sourceId, sourceKind, checked});
     }
+    const counts = new Map();
+    for (const s of sources) counts.set(s.sourceId, (counts.get(s.sourceId) ?? 0) + 1);
+    for (const s of sources) if (counts.get(s.sourceId) > 1) s.sourceId = null;
     return sources;
   });
 }
@@ -428,7 +434,7 @@ export function classifyExistingSource({
   const targetSource = matchedExisting[0];
   const scopedReceipts = (Array.isArray(receipts) ? receipts : []).filter(r =>
     r.ownerHash === oHash && r.notebookId === normNbId &&
-    (r.fileName === targetSource.title || (candidateDriveId && r.driveFileId === candidateDriveId))
+    (r.fileName === targetSource.title || (targetSource.sourceId && r.sourceId === targetSource.sourceId) || (candidateDriveId && r.driveFileId === candidateDriveId))
   );
 
   // Check if any prior receipt proves a conflicting version (different SHA-256 or byte size)
@@ -841,13 +847,61 @@ export async function readExistingNotebookAnswers(notebook, {
 }
 
 // Feature E: Ask a NEW question on a verified EXISTING NotebookLM source without re-uploading.
-// Enforces pre-question source-to-original verification (receipt + stable sourceId + hash + size + driveId),
-// separates manual receipt-less sources (allowed for read-only lookup, blocked for reuse questioning),
-// prevents duplicate questions & cross-source contamination, distinguishes submission failure from
-// response timeout, and never auto-re-asks on uncertain submission.
+// Proof is per observation. Never synthesize a persistent import receipt from a lookup.
+// Only a source-bound browser-local PDF can supply missing original bytes. Never click,
+// download from the network, persist a blob URL, or rely on quoted text for equality.
+export async function classifyLiveSource(notebook, options) {
+  const result = classifyExistingSource(options);
+  if (result.code !== SOURCE_REUSE_STATES.EXISTING_CANDIDATE_FOUND.code) return result;
+  const source = result.matchedSource;
+  const id = source?.sourceId;
+  const unavailable = reason => ({...result, reason});
+  if (!id) return unavailable('stable_source_id_unavailable');
+  const c = options.candidate;
+  if (!options.driveVerified || !DRIVE_ID_RE.test(c.fileId ?? '') || !SHA256_RE.test(c.sha256 ?? '') ||
+      !Number.isSafeInteger(c.byteLength) || c.byteLength < 5 || c.byteLength > 64 * 1024 * 1024 ||
+      c.fileName !== source.title || (c.sourceId && c.sourceId !== id) ||
+      options.existingSources.filter(s => s.sourceId === id || s.title === c.fileName).length !== 1)
+    return unavailable('original_identity_incomplete');
+  const owner = ownerDigest(options.ownerEmail);
+  if (options.receipts.some(r => r.ownerHash === owner && r.notebookId === options.notebookId &&
+      (r.sourceId === id || r.fileName === c.fileName || r.driveFileId === c.fileId)))
+    return unavailable('existing_receipt_conflict');
+  const proof = await notebook.evaluate(async ({id, name, size}) => {
+    if (location.origin !== 'https://notebook.google.com') return null;
+    const rows = [...document.querySelectorAll('[data-testid="source-item"], .single-source-container')];
+    const matches = rows.filter(r => !rows.some(o => o !== r && o.contains(r)) &&
+      [r, ...r.querySelectorAll('[data-source-id]')].some(el => el.getAttribute('data-source-id') === id));
+    if (matches.length !== 1) return null;
+    const row = matches[0];
+    const links = row.querySelectorAll('a[download]');
+    const a = links[0];
+    if (links.length !== 1 || a.download !== name || !a.getClientRects().length ||
+        !a.href.startsWith('blob:' + location.origin + '/')) return null;
+    const href = a.href;
+    const response = await fetch(href, {redirect:'error', signal:AbortSignal.timeout(5000)});
+    if (!response.ok || response.headers.get('content-type') !== 'application/pdf' ||
+        Number(response.headers.get('content-length')) !== size) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length !== size || String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-') return null;
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    if (!row.isConnected || !row.contains(a) || a.href !== href || a.download !== name) return null;
+    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+  }, {id, name:c.fileName, size:c.byteLength}).catch(() => null);
+  if (!proof) return unavailable('source_pdf_bytes_unavailable');
+  if (proof !== c.sha256) return unavailable('source_pdf_hash_mismatch');
+  if (notebookId(notebook.url()) !== options.notebookId) fail('other_provider_page');
+  return {...result, ...SOURCE_REUSE_STATES.EXACT_ORIGINAL_VERIFIED,
+    requiresUserConfirmation:true, reason:'live_source_bytes_match_verified_drive',
+    checks:{...result.checks, hashMatched:true, sizeMatched:true, liveBytesMatched:true}};
+}
+
+// Recheck the same proof after source selection and before the single submit.
 export async function askExistingNotebookSource(notebook, gemini, settings, job, originalText = null) {
   if (!job?.fileName || !job?.question || job.confirmReuse !== true) fail('invalid_existing_source_job');
-  if (job.driveSource && job.driveSource.fileName !== job.fileName) fail('invalid_existing_source_job');
+  if (job.driveSource && (job.driveSource.fileName !== job.fileName ||
+      (job.sha256 && job.sha256 !== job.driveSource.sha256) ||
+      (job.byteLength && job.byteLength !== job.driveSource.byteLength))) fail('invalid_existing_source_job');
   await verifyOwnerPages(notebook, gemini, settings);
 
   // Confirm the existing source is unique in this notebook AND strictly verified against its original receipt.
@@ -859,7 +913,7 @@ export async function askExistingNotebookSource(notebook, gemini, settings, job,
 
   const receipts = Array.isArray(job.receipts)
     ? job.receipts
-    : (settings?.dir ? readSourceLedger(settings.dir) : []);
+    : (settings?.dir ? readSourceLedger(settings.dir, {strict:true}) : []);
   const candidate = {
     fileName: job.fileName,
     ...(job.driveSource ?? {}),
@@ -867,14 +921,15 @@ export async function askExistingNotebookSource(notebook, gemini, settings, job,
     ...(job.byteLength ? {byteLength: job.byteLength} : {}),
     ...(job.sourceId ? {sourceId: job.sourceId} : {}),
   };
-  const classification = classifyExistingSource({
+  const evidence = {
     ownerEmail: settings.ownerEmail,
     notebookId: observedId,
     existingSources: sources,
     candidate,
     receipts,
-    driveVerified: Boolean(job.driveSource && originalText),
-  });
+    driveVerified: Boolean(job.driveSource && originalText?.trim()),
+  };
+  const classification = await classifyLiveSource(notebook, evidence);
   if (classification.code !== SOURCE_REUSE_STATES.EXACT_ORIGINAL_VERIFIED.code || !classification.reuseAllowed) {
     fail('existing_source_identity_unverified');
   }
@@ -894,13 +949,26 @@ export async function askExistingNotebookSource(notebook, gemini, settings, job,
   await verifyOwnerPages(notebook, gemini, settings);
 
   // Source selection and sharing dialogs can re-render the list before submission.
-  const current=(await inspectNotebookSources(notebook)).filter(s=>s.title===job.fileName);
-  if(!originalText?.trim() || !job.driveSource || !classification.checks?.driveIdMatched ||
-     current.length!==1 || !current[0].checked || current[0].sourceId!==matching[0].sourceId ||
-     notebookId(notebook.url())!==observedId)fail('existing_source_identity_unverified');
-  // Submit question once and track explicit submission boundary.
+  async function checkSelection() {
+    const rows = await inspectNotebookSources(notebook);
+    const selected = rows.filter(s => s.checked);
+    if (!originalText?.trim() || !job.driveSource ||
+        (!classification.checks?.driveIdMatched && !classification.checks?.liveBytesMatched) ||
+        selected.length !== 1 || selected[0].title !== job.fileName ||
+        rows.filter(s => s.title === job.fileName).length !== 1 ||
+        !selected[0].sourceId || selected[0].sourceId !== matching[0].sourceId ||
+        notebookId(notebook.url()) !== observedId) fail('existing_source_identity_unverified');
+    return rows;
+  }
+  await checkSelection();
   const input = notebook.getByRole('textbox', {name: UI.query});
   await input.fill(job.question);
+  const rows = await checkSelection();
+  const refreshed = await classifyLiveSource(notebook, {...evidence, existingSources:rows,
+    receipts:settings?.dir && !Array.isArray(job.receipts) ? readSourceLedger(settings.dir, {strict:true}) : receipts});
+  if (!refreshed.reuseAllowed || refreshed.reason !== classification.reason ||
+      await userTurns.count() !== baseline) fail('existing_source_identity_unverified');
+  await checkSelection();
   let submittedConfirmed = false;
   try {
     await input.locator('xpath=ancestor::*[.//button[@aria-label="제출" or @aria-label="Submit" or @aria-label="Send"]][1]').first()

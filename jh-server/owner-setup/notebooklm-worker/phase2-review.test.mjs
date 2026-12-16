@@ -84,3 +84,50 @@ test('reuse rejects target switch while title loads',async()=>{
 test('reuse cannot accept a hidden or search-only match',async()=>{
   await assert.rejects(titleFixture([[['Target','text','hidden'],['Target','search']]]),/notebook_title_unverified/);
 });
+
+import {classifyLiveSource, readSourceLedger} from './notebook-reuse.mjs';
+import {mkdtempSync, writeFileSync, rmSync, realpathSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+test('ambiguous nested IDs and repeated sibling IDs never establish identity',async()=>{
+  const row = (id, child) => ({
+    getAttribute:k=>k==='data-source-id'?id:null,
+    querySelector:q=>q.startsWith('button')?{getAttribute:()=>fileName}:null,
+    querySelectorAll:()=>child?[{getAttribute:()=>child}]:[],
+  });
+  const page={locator:()=>fixed,evaluate:fn=>{
+    globalThis.document={querySelectorAll:()=>[row('s1','s2'),row('s3'),row('s3'),row(null,'s4')]};
+    try{return fn()}finally{delete globalThis.document}
+  }};
+  assert.deepEqual((await inspectNotebookSources(page)).map(s=>s.sourceId),[null,null,null,'s4']);
+});
+
+test('a receipt with a different name and Drive ID cannot alias the same stable ID',()=>{
+  const conflict={...receipt,fileName:'other.pdf',driveFileId:'other'};
+  assert.equal(classifyExistingSource({ownerEmail,notebookId,candidate,driveVerified:true,
+    existingSources:[{title:fileName,sourceId:'s1'}],receipts:[receipt,conflict]}).reuseAllowed,false);
+});
+
+test('missing ID, unverified Drive, ambiguous matches and absent PDF bytes stay blocked',async()=>{
+  const row={title:fileName,sourceId:'s1'};
+  const opts={ownerEmail,notebookId,candidate,existingSources:[row],receipts:[],driveVerified:true};
+  let reads=0;
+  const page={evaluate:async()=>{reads++;return null}};
+  for (const override of [{driveVerified:false},{existingSources:[{...row,sourceId:null}]},
+    {existingSources:[row,row]}, {candidate:{...candidate,sourceId:'other'}}]) {
+    assert.equal((await classifyLiveSource(page,{...opts,...override})).reuseAllowed,false);
+  }
+  assert.equal(reads,0);
+  assert.equal((await classifyLiveSource(page,opts)).reason,'source_pdf_bytes_unavailable');
+  assert.equal(reads,1);
+});
+
+test('corrupt receipt history must not look like a clean manual import',t=>{
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'jh-proof-')));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  for(const payload of ['{',JSON.stringify({version:1,entries:[receipt,{}]})]){
+    writeFileSync(join(dir,'source-ledger.json'),payload,{mode:0o600});
+    assert.throws(()=>readSourceLedger(dir,{strict:true}),/existing_source_identity_unverified/);
+  }
+});

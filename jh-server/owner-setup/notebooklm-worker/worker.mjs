@@ -13,7 +13,7 @@ import {acquireWatchLock} from './watch-lock.mjs';
 import {buildNotebookUrlForSlot,inspectNotebookUiCompatibility,resolveOwnerAccount} from './account-resolver.mjs';
 import {
   askExistingNotebookSource,
-  classifyExistingSource,
+  classifyLiveSource,
   discoverOwnerNotebooks,
   inspectNotebookSources,
   readExistingNotebookAnswers,
@@ -259,8 +259,8 @@ export async function executeReuseJob(notebook, gemini, settings, job, originalT
     } catch (error) {
       return {outcome: 'unverified', reason: safeReason(error)};
     }
-    const receipts = settings?.dir ? readSourceLedger(settings.dir) : [];
-    const classification = classifyExistingSource({
+    const receipts = settings?.dir ? readSourceLedger(settings.dir, {strict:true}) : [];
+    const classification = await classifyLiveSource(notebook, {
       ownerEmail: settings.ownerEmail,
       notebookId: verifiedTarget.notebookId,
       existingSources: sources,
@@ -268,6 +268,12 @@ export async function executeReuseJob(notebook, gemini, settings, job, originalT
       receipts,
       driveVerified: !!originalText,
     });
+    if (classification.checks?.liveBytesMatched) {
+      await verifyNotebookTargetAndSharing(notebook, {ownerEmail:settings.ownerEmail,
+        expectedNotebookUrl:targetUrl, expectedNotebookTitle:targetTitle, requirePrivateShare:true});
+      if (JSON.stringify(await inspectNotebookSources(notebook)) !== JSON.stringify(sources))
+        throw Error('existing_source_identity_unverified');
+    }
     return {
       outcome: 'completed',
       ownerMatched: true,
