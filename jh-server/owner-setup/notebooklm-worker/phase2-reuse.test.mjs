@@ -21,6 +21,7 @@ import {
   matchNotebooks,
   ownerDigest,
   readExistingNotebookAnswers,
+  verifyNotebookTargetAndSharing,
   readSourceLedger,
   recordSourceReceipt,
 } from './notebook-reuse.mjs';
@@ -417,6 +418,27 @@ test('Features A, B, C, D, E end-to-end synthetic Chromium DOM verification (hap
       assert.equal(findOk.outcome, 'completed');
       assert.equal(findOk.restricted, true);
       assert.equal(findOk.existingSources.length, 2);
+
+      // Simulate the account header being ready before the notebook title.
+      await page.evaluate(() => {
+        const title = document.getElementById('nbTitle');
+        const saved = title.value;
+        const search = document.createElement('input');
+        search.type = 'text';
+        search.setAttribute('role', 'searchbox');
+        search.value = saved;
+        search.id = 'title-load-search';
+        title.before(search);
+        title.value = '';
+        setTimeout(() => { title.value = saved; }, 500);
+      });
+      const delayedTarget = await verifyNotebookTargetAndSharing(page, {
+        ownerEmail: OWNER, expectedNotebookUrl: discovery.selected.url,
+        expectedNotebookTitle: 'JH 개인 연결 시험 2', requirePrivateShare: true,
+      });
+      assert.equal(delayedTarget.notebookTitle, 'JH 개인 연결 시험 2');
+      assert.equal(await page.locator('#nbTitle').inputValue(), 'JH 개인 연결 시험 2');
+      await page.evaluate(() => document.getElementById('title-load-search').remove());
 
       // §2.3 read_existing_answer: partial questionQuery matching 2 turns MUST return numbered candidates, NOT arbitrarily pick latest!
       const multiMatch = await readExistingNotebookAnswers(page, {

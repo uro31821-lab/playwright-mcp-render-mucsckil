@@ -56,3 +56,31 @@ test('selected index matching partial query works',async()=>{
 test('uncited latest must not silently return earlier answer',async()=>{
  assert.equal(await read([fileName],{uncitedLatest:true}),'unverified');
 });
+
+import {runInNewContext} from 'node:vm';
+import {verifyNotebookTargetAndSharing} from './notebook-reuse.mjs';
+function titleFixture(frames, switchPage=false) {
+  const url='https://notebook.google.com/notebook/'+notebookId;
+  let reads=0;
+  const page={getByRole:()=>fixed,url:()=>switchPage&&reads?url.replace('11111111-', '22222222-'):url,
+    evaluate:async(fn,arg)=>{
+      const inputs=frames[Math.min(reads++,frames.length-1)].map(([value,type='text',visibility='visible'])=>({
+        type,value,visibility,getBoundingClientRect:()=>({width:180,height:24}),
+      }));
+      return runInNewContext('('+fn.toString()+')(arg)',{arg,document:{querySelectorAll:()=>inputs},
+        getComputedStyle:el=>({visibility:el.visibility})});
+    }};
+  return verifyNotebookTargetAndSharing(page,{ownerEmail,expectedNotebookTitle:'Target',expectedNotebookUrl:url,requirePrivateShare:false});
+}
+test('reuse waits for late title after account mounts',async()=>{
+  assert.equal((await titleFixture([[],[['Target']]])).notebookTitle,'Target');
+});
+test('reuse ignores search field before title',async()=>{
+  assert.equal((await titleFixture([[['Other','search'],['Target']]])).notebookTitle,'Target');
+});
+test('reuse rejects target switch while title loads',async()=>{
+  await assert.rejects(titleFixture([[],[['Target']]],true),/other_provider_page/);
+});
+test('reuse cannot accept a hidden or search-only match',async()=>{
+  await assert.rejects(titleFixture([[['Target','text','hidden'],['Target','search']]]),/notebook_title_unverified/);
+});

@@ -16,7 +16,7 @@ export const REVIEWED_WORKER=Object.freeze({
   "drive-oauth.mjs": "166dfeb6b7ead17d563a7260b96f5da3393da290ac1853e17b820376ee597adc",
   "watch-lock.mjs": "33e8caccbe2ef2c56ea6a8b560620c5e028399ab80754bccf0273a28355ade0b",
   "account-resolver.mjs": "632c56f31fa65c3c040133e9731259d70f34001ac85805675118e25590cc1585",
-  "notebook-reuse.mjs": "4323fb34b9bad962c9e914c266201d1bc4906f76712e3cef8bbe633269652fec"
+  "notebook-reuse.mjs": "0e398934417546578917c56bff999f16c8985fe7b75772ba86bb9935bd1e11e2"
 });
 const fixedStatuses=new Set(['auto_start_not_registered','auto_start_registered','auto_start_requested',
   'auto_start_running','task_conflict','worker_already_running','process_state_unverified',

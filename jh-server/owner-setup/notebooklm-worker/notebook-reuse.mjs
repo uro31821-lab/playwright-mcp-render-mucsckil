@@ -336,18 +336,35 @@ export async function verifyNotebookTargetAndSharing(notebook, {
   if (!observedId) fail('other_provider_page');
   if (expectedNotebookUrl && notebookId(expectedNotebookUrl) !== observedId) fail('other_provider_page');
 
-  const visibleTitle = await notebook.evaluate(() => {
-    const inp = Array.from(document.querySelectorAll('input')).find(el => {
+  // Account chrome can precede the editable title. Never accept a different
+  // notebook during the wait, or use an unrelated search box as the title.
+  const readTitle = () => notebook.evaluate(expected => {
+    const matches = Array.from(document.querySelectorAll('input')).filter(el => {
+      if (el.type !== 'text' || !el.value?.trim() ||
+          el.matches?.('[role="searchbox"], [role="search"] input, [type="search"]')) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && el.type !== 'checkbox' && el.type !== 'radio' && el.value?.trim();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible' &&
+        (!expected || el.value.trim() === expected);
     });
-    return inp?.value?.trim() || null;
-  });
-  if (!visibleTitle) fail('notebook_title_unverified');
-  if (expectedNotebookTitle && visibleTitle !== expectedNotebookTitle) fail('notebook_title_unverified');
+    return matches.length === 1 ? matches[0].value.trim() : null;
+  }, expectedNotebookTitle);
+  const deadline = Date.now() + 12000;
+  let visibleTitle;
+  do {
+    if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
+    visibleTitle = await readTitle();
+    if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
+    if (visibleTitle && (!expectedNotebookTitle || visibleTitle === expectedNotebookTitle)) break;
+    if (Date.now() >= deadline) fail('notebook_title_unverified');
+    await new Promise(resolve => setTimeout(resolve, 200));
+  } while (true);
+  await activeAccount(notebook, ownerEmail);
+  if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
 
   if (requirePrivateShare) {
     await verifyPrivateNotebookSharing(notebook, ownerEmail);
+    if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
+    if (await readTitle() !== visibleTitle) fail('notebook_title_unverified');
   }
   await activeAccount(notebook, ownerEmail);
   if (notebookId(notebook.url()) !== observedId) fail('other_provider_page');
