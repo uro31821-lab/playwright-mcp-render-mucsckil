@@ -118,3 +118,20 @@ test('new process activation fences old dispatched work and retains uncertain ev
  assert.equal(j.status,'expired');assert.equal(j.error,'DISPATCH_OUTCOME_UNKNOWN_NO_AUTO_REPLAY');assert.equal(j.trustDispatchedOutcomeUncertain,true);
  assert.equal(f.bridge.queues.get(f.d).length,0);
 }));
+
+import {exchange401,subscriber401} from '../station-web/delivery401.mjs';
+test('only an active, enrolled phone may subscribe to completion summaries',()=>check(f=>{
+ const o=f.begin(),owner=o.ownerDigest;
+ const proof=()=>{
+  const material=['JH401',o.secureSessionId,randomBytes(18).toString('base64url'),f.now+20000,'-','-','-','-'].join('|');
+  return material+'|'+createHmac('sha256',Buffer.from(o.secureSessionSecret,'base64url')).update(material).digest('hex');
+ };
+ const queue=()=>({delivery401:{next:()=>null}});
+ assert.equal(exchange401(owner,proof(),queue,f.now),null);
+ f.authority.activate(f.activation(o));
+ assert.match(exchange401(owner,proof(),queue,f.now),/\|idle\|/);
+ assert.ok(subscriber401(owner,f.now));
+ f.bridge.states.get(f.d).active=null;
+ assert.equal(exchange401(owner,proof(),queue,f.now),null);
+ assert.equal(subscriber401(owner,f.now),null);
+}));
