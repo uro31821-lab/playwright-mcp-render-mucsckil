@@ -1,3 +1,4 @@
+import {pickupIntent} from './preparation-quantity.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {lstatSync,chmodSync,openSync,closeSync,constants} from 'node:fs';
@@ -88,6 +89,10 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     if(!nativeSource)return network.ask(args,claims);
     if(args.workInput!==undefined)return replyError('이 요청의 지정 입력 또는 재시도 번호를 확인해 주세요.');
     const isStatistics=args.actor==='statistics';
+    if(!isStatistics&&args.requester&&!pickupIntent(args.question)&&!pilot.pickupRequested(args.question)&&!selectNotice(args.question,catalog.notices)){
+      const prior=args.retryKey&&byKey.get(config.accountDigest,digest(args.retryKey));
+      if(!prior)return network.ask(args,claims);
+    }
     if(isStatistics&&!asksRegistrationCount(args.question,records)){
       // Older releases stored every statistics request in the registration table. Preserve its original receipt.
       const legacy=args.retryKey&&byKey.get(config.accountDigest,digest(args.retryKey));

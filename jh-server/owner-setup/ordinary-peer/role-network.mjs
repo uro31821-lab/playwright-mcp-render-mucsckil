@@ -1,3 +1,4 @@
+import {shortage} from './preparation-quantity.mjs';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {roleCatalog} from './role-catalog.mjs';
 import {calculate} from './role-calculations.mjs';
@@ -106,6 +107,10 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     if(size.get(owner).count>=maxRows)return busy();
     const ref=randomUUID();
     let result=null;
+    if(args.actor==="preparation"&&payload.input===undefined){
+      const answer=shortage(payload.question);
+      if(answer)result=JSON.stringify(finalResult(ref,args.actor,args.requester,{origin:"native",basis:"server_calculation",...answer}));
+    }
     if(payload.input!==undefined){
       let answer;
       try{answer=calculate(args.actor,payload.input);}catch{return invalid();}
