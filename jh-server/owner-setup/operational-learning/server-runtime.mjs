@@ -1,5 +1,3 @@
-import {channel} from 'node:diagnostics_channel';
-import {sourceIndex,observedRef} from './source-index.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { FileLearningStore } from './store.mjs';
@@ -423,10 +421,6 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
     if (!threw && invocation) await safely(() => {
       const envelope = resultEnvelope(value);
       observation = resultObservation(value, envelope);
-      if(hostMemoryEnabled && observation.outcome==='observed' && !invocation.hasJobs && !invocation.receipt){
-        const refs=observedRef(invocation.toolName,envelope.evidenceRefs);
-        if(refs) observation={...observation,evidenceRefs:refs};
-      }
       const body = envelope.body;
       if (!invocation.hasJobs && invocation.toolName === 'life_android_workflow_link' &&
         ['BEGIN', 'BEGIN_COMMAND'].includes(invocation.mode) && body?.ok === true &&
@@ -618,9 +612,7 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
     await queue;
     const current = await refresh();
     if (!current || closed || closing) return unavailableResult();
-    const now=clock();
-    const view=hostMemoryContext(current,input,{now});
-    return { ...view, ok:true, ...hostBoundary, ...sourceIndex(current,input,now) };
+    return { ...hostMemoryContext(current, input, { now: clock() }), ok: true, ...hostBoundary };
   }
   async function hostTask(input) {
     if (!hostMemoryEnabled) return hostDisabled();
@@ -705,17 +697,7 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
       librarySync: 'not_connected',
     };
   }
-  const peerEvents=channel('owner.peer.completed.v1');
-  const onPeer=event=>{
-    if(closed||closing||!event||ownerScope!=='jh-owner:'+event.owner||
-        !/^[a-f0-9]{64}$/.test(event.receipt))return;
-    const ref=sha([ownerScope,event.receipt]);
-    queueWork(()=>record('call-'+ref,scopeFor('jh_ask_peer',ref),
-      {outcome:'observed',evidenceRefs:['source:runtime-02','sha256:'+ref]}));
-  };
-  if(hostMemoryEnabled&&store&&state)peerEvents.subscribe(onPeer);
   async function close() {
-    peerEvents.unsubscribe(onPeer);
     if (!closing) closing = (async () => {
       const deadline = Date.now() + 3000;
       const handlersDrained = await settleWithin(Promise.all([...inFlight].map(item => item.done)), 2700);

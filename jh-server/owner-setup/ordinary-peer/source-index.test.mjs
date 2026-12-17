@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {channel} from 'node:diagnostics_channel';
-import {createServerLearning} from './server-runtime.mjs';
-import {sourceIndex,observedRef} from './source-index.mjs';
+import {openPeerService} from './peer-service.mjs';
+
+import {sourceIndex} from './source-index.mjs';
 const now='2026-12-15T00:00:00.000Z';
 const query={domain:'orchestration',operation:'jh_source_index_v1'};
 test('only scoped, recent receipts; index never attests a successful outcome',()=>{
@@ -15,25 +15,27 @@ test('only scoped, recent receipts; index never attests a successful outcome',()
  assert.equal(v.groups['06'].attestations,1);
  assert.equal(v.excluded,1);assert(!v.independentlyVerified);assert(!JSON.stringify(v).includes('hidden'));
  assert.deepEqual(sourceIndex({events},{...query,domain:'device'},now),{});
- assert.equal(observedRef('jh_station_worker_status',['raw']),null);
+
 });
-test('authenticated host bridge persists private digest, survives restart and deduplicates',async t=>{
- const dir=await mkdtemp(path.join(tmpdir(),'owner-feed-'));
- const options={file:path.join(dir,'ledger.json'),ownerScope:'jh-owner:p',runtimeId:'runtime',
- context:{platform:'jh-mcp',version:'server-learning-v1',environment:'owner-service'},hostMemoryEnabled:true,clock:()=>now};
- let c=await createServerLearning(options);
- t.after(async()=>{await c.close();await rm(dir,{recursive:true,force:true})});
- const bus=channel('owner.peer.completed.v1');
- const event={owner:'p',receipt:'a'.repeat(64)};
- bus.publish({...event,owner:'other'});bus.publish(event);bus.publish(event);
- const state=await c.hostContext(query);
- assert.equal(state.sourceIndex.groups['02'].native,1);
- assert.equal((await c.hostContext({...query,max_chars:256})).sourceIndexOmitted,true);
- assert(!(await readFile(options.file,'utf8')).includes(event.receipt));
- await c.close();c=await createServerLearning(options);
- assert.deepEqual((await c.hostContext(query)).sourceIndex,state.sourceIndex);
- await c.close();c=await createServerLearning({...options,hostMemoryEnabled:false});
- assert.equal((await c.hostContext(query)).sourceIndex,undefined);
+test('server reads retained peer results on startup, authenticates, and exposes only summary',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'owner-index-'));
+ const previous=process.env.JH_HOST_MEMORY_BRIDGE;
+ process.env.JH_HOST_MEMORY_BRIDGE='EXPLICIT_OWNER_HOST_MEMORY_V1';
+ const config={stateDir:dir,accountDigest:'test-owner',serverOrigin:'https://example.invalid'};
+ const create=()=>openPeerService({config,noticeJson:JSON.stringify({event:'fixture',pickup:'private'}),recordPilot(){}});
+ let c=create();
+ t.after(async()=>{c.close();if(previous===undefined)delete process.env.JH_HOST_MEMORY_BRIDGE;else process.env.JH_HOST_MEMORY_BRIDGE=previous;await rm(dir,{recursive:true,force:true})});
+ const session=()=>({owner:config.accountDigest,aud:config.serverOrigin,client:'test'});
+ const request={actor:'assistant_management',requester:'development',question:'운영 증거 수집 현황',purpose:'test'};
+ assert.ok((await c.ask(request,()=>({}))).isError);
+ assert.equal((await c.ask(request,session)).structuredContent.summary.retainedPeerResults,0);
+ const x={...request,actor:'preparation',question:'필요 10개, 실입고 4개, 예정 2개면 지금 부족량은?',retryKey:'test-retry-123456789'};
+ await c.ask(x,session);await c.ask(x,session);
+ c.close();c=create();
+ const summary=(await c.ask(request,session)).structuredContent.summary;
+ assert.equal(summary.retainedPeerResults,1);
+ assert(!JSON.stringify(summary).includes('실입고'));
+ assert.equal(summary.independentlyVerified,false);
 });
 test('one case, release and two distinct source digests required for each group',()=>{
  for(const group of ['04','06','07','08','09','11']){
