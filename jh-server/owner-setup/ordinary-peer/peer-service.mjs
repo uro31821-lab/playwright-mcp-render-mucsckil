@@ -1,3 +1,4 @@
+import {openSourceMonitor} from './source-index.mjs';
 import {pickupIntent} from './preparation-quantity.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -72,6 +73,7 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
   const byKey=db.prepare('SELECT * FROM peer_requests WHERE owner=? AND retry_hash=?');
   const pending=new Map();
   const network=openRoleNetwork(db,config.accountDigest);
+  const monitor=openSourceMonitor(config,db);
   function denied(){
     return {...replyError('준비비서에 연결하려면 이 앱을 다시 연결하고 등록된 소유자 계정으로 확인해 주세요.'),
       _meta:{'mcp/www_authenticate':['Bearer resource_metadata="'+config.serverOrigin+'/.well-known/oauth-protected-resource", error="insufficient_scope"']}};
@@ -85,6 +87,7 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     if(!roleCatalog.has(args.actor)||(args.requester!==undefined&&(!roleCatalog.has(args.requester)||args.requester===args.actor))||
       !bounded(args.question,2200)||!bounded(args.purpose,240)||
       (args.retryKey!==undefined&&!(typeof args.retryKey==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(args.retryKey))))return replyError('질문을 받을 동료와 질문 형식을 확인해 주세요.');
+    if(monitor&&args.actor==="assistant_management"&&args.requester==="development"&&args.question==="운영 증거 수집 현황"&&args.retryKey===undefined&&args.workInput===undefined)return monitor.status();
     const nativeSource=args.actor==='preparation'||args.actor==='statistics';
     if(!nativeSource)return network.ask(args,claims);
     if(args.workInput!==undefined)return replyError('이 요청의 지정 입력 또는 재시도 번호를 확인해 주세요.');
@@ -142,5 +145,5 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     const claims=session();
     return ownerOf(claims)?network.accept(args,claims):denied();
   }
-  return {ask,accept,close:()=>db.close()};
+  return {ask,accept,close:()=>{monitor?.close();db.close()}};
 }
