@@ -1,3 +1,4 @@
+import {exploreReview} from './explore-review.mjs';
 import {openSourceMonitor} from './source-index.mjs';
 import {pickupIntent} from './preparation-quantity.mjs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -88,6 +89,7 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
       !bounded(args.question,2200)||!bounded(args.purpose,240)||
       (args.retryKey!==undefined&&!(typeof args.retryKey==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(args.retryKey))))return replyError('질문을 받을 동료와 질문 형식을 확인해 주세요.');
     if(monitor&&args.actor==="assistant_management"&&args.requester==="development"&&args.question==="운영 증거 수집 현황"&&args.retryKey===undefined&&args.workInput===undefined)return monitor.status();
+    if(monitor){ const review=exploreReview(db,config.accountDigest,args); if(review)return review; }
     const nativeSource=args.actor==='preparation'||args.actor==='statistics';
     if(!nativeSource)return network.ask(args,claims);
     if(args.workInput!==undefined)return replyError('이 요청의 지정 입력 또는 재시도 번호를 확인해 주세요.');
