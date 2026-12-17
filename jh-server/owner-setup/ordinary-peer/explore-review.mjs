@@ -1,3 +1,4 @@
+import {observeStage} from './producer-events.mjs';
 import {randomUUID} from 'node:crypto';
 // Read-only technical disposition review. Only a bounded code and timestamp persist.
 // Never infer a scheduled run, adoption or deployment from this endpoint.
@@ -20,6 +21,7 @@ export function exploreReview(db,owner,args){
  const r=db.prepare('SELECT at,reason FROM explore_review_v1 WHERE owner=? AND invocation=? AND at BETWEEN ? AND ?').get(owner,key,start,now);
  if(!r||!Object.hasOwn(decision,r.reason))return invalid();
  const receipt={module:'JH-Explore',stage:'E6',invocationId:key,at:new Date(r.at).toISOString(),decision:decision[r.reason],reason:r.reason,status:'completed'};
+ if(mode==='review')observeStage(owner,'exploreReview',[key],[r.at,receipt.decision,r.reason]);
  const text='E6 '+receipt.decision+' '+r.reason+' ['+key+']';
  return {content:[{type:'text',text}],structuredContent:{actor:args.actor,requester:args.requester,status:'returned_to_model',origin:'native',scope:'active_tool_call',operation:'explore_'+mode,basis:'server_source',availability:'available',requestRef:randomUUID(),replyRef:randomUUID(),receipt,text,finalDisplayVerified:false,peerWorkVerifiedExternally:false,originalQuestionVerified:false}};
 }

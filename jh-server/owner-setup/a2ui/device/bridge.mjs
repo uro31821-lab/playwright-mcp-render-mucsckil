@@ -1,3 +1,4 @@
+import {observeStage} from '../../ordinary-peer/producer-events.mjs';
 /** Owner/chat-scoped display and selection resolution. Never invokes a device. */
 import {readFileSync} from 'node:fs';
 import {ownerSessionBinding} from '../bridge.mjs';
@@ -73,7 +74,9 @@ const failure = (status,text,request) => ({isError:true,
 const errorCode = e => typeof e?.code === 'string' && /^A2UI_DEVICE_[A-Z0-9_]{1,64}$/.test(e.code)
   ? e.code : 'invalid_device_request';
 function ownerFor(session,extra,request) {
-  const owner = ownerSessionBinding(session(),extra?._meta);
+  const claims=session();
+  const owner = ownerSessionBinding(claims,extra?._meta);
+  if(!owner.error)owner.observerOwner=claims.owner;
   return owner.error ? {failure:failure(owner.error,owner.error === 'chat_session_required'
     ? '현재 대화 연결을 확인한 뒤 같은 설정 선택으로 이어가세요.' : '기존 JH 소유자 연결을 확인해 주세요.',request)} : owner;
 }
@@ -92,6 +95,9 @@ export function createDeviceToolHandler({session,readObservation,validateReady,n
         provenance:{renderer:'jh-a2ui-device-renderer@'+RENDERER_VERSION,adapter:'jh-a2ui-device-adapter@'+ADAPTER_VERSION,
           protocol:'A2UI 1.0',sourceRevision:model.sourceRevision}};
       if (validateReady) validateReady(structuredContent);
+      const o=model.observation;
+      if(o?.source==='host_jobs' && o.requestBinding && ['applied','failed'].includes(o.state))
+        observeStage(owner.observerOwner,o.state==='applied'?'deviceApplied':'deviceFailed',[owner.digest,model.source.taskId,model.sourceRevision,o.optionId],[o.requestBinding,o.state,o.requestedAt,o.observedAt]);
       return {content:[{type:'text',text:deviceText(model)}],structuredContent,
         _meta:{'openai/widgetAccessible':false}};
     } catch (e) {
@@ -110,6 +116,7 @@ export function createDeviceResolveHandler({session,validateResolved} = {}) {
       const resolution = resolveDeviceSelection(args.request,args.selection,{bindingKey:owner.digest});
       const structuredContent = {status:'selection_checked_against_supplied_snapshot',resolution,...flags};
       if (validateResolved) validateResolved(structuredContent);
+      observeStage(owner.observerOwner,'selectionChecked',[owner.digest,resolution.taskId,resolution.sourceRevision,resolution.optionId],[resolution.domain,resolution.nativeArguments.task_digest]);
       return {content:[{type:'text',text:'🏴‍☠️ '+ASSISTANT_LABELS[args.request.domain]+': '+resolution.label+' 선택을 대조했습니다. '+
         (resolution.requiresResultInspection ? '이미 보낸 요청의 기기 응답부터 확인합니다.' : '기존 기기 설정 절차로 적용 요청을 이어갑니다.')}],structuredContent};
     } catch (e) {

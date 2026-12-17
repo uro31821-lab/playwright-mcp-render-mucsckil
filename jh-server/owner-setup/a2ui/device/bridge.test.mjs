@@ -82,3 +82,21 @@ test('actual SDK output validation rejects corrupted ready status rather than ex
   const f=await fixture(t,{mutateResult:r=>{if(r.structuredContent?.model)r.structuredContent.model.observation.automaticReplayAllowed=true;return r;}});
   const result=await f.call();assert.equal(result.isError,true);assert.match(result.content[0].text,/Output validation error/);
 });
+
+import {DatabaseSync} from 'node:sqlite';
+import {openProducer} from '../../ordinary-peer/producer-events.mjs';
+test('checked device selection is separate from authorization and native application',async t=>{
+ const db=new DatabaseSync(':memory:');
+ const producer=openProducer(db,syntheticSession().owner,'');
+ t.after(()=>{producer.close();db.close()});
+ const f=await fixture(t),request=deviceFixture(),r=await f.call(request);
+ const selected=selectionFor(r.structuredContent);
+ await f.resolve(request,{...selected,optionId:'absent'});
+ assert.deepEqual(producer.snapshot().stages,{});
+ await f.resolve(request,selected);await f.resolve(request,selected);
+ const summary=producer.snapshot();
+ assert.equal(summary.stages.selectionChecked.count,1);
+ assert.equal(summary.stages.deviceApplied,undefined);
+ assert.equal(summary.grantsApproval,false);
+ assert(!JSON.stringify(summary).includes(request.target.deviceId));
+});
