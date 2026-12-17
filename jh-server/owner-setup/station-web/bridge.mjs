@@ -1,3 +1,4 @@
+import {stationTrace} from '../ordinary-peer/source-flow.mjs';
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -285,7 +286,7 @@ export function createStationBridge({config, queueFor,
               verifiedOriginalReceipt:true,includesPageText:false,
               historicalReadOnly:true,startsNewWork:false}};
         }
-        return {...result,originalReadEvidence:evidence};
+        return {...result,originalReadEvidence:evidence,delivery400:stationTrace(result)};
       }
     }
     return numbered?stale():handoff ? {...result,...handoff,executionStatus:result.status} : result;
