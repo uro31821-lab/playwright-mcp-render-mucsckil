@@ -1,4 +1,5 @@
 import {randomBytes,createHash} from 'node:crypto';
+import {stage64FeatureDefinition} from './stage64-feature-fallback.mjs';
 import {layoutFromStage61Receipt,routeStage61,verifyStage61Receipt,STAGE61_ROUTE_SCHEMA} from './stage61-right-pane-router.mjs';
 
 const FINAL=new Set(['VERIFIED_PASS','VERIFIED_UNSUPPORTED_NO_EFFECT','FAILED_NO_EFFECT','FAILED_AFTER_EFFECT','UNKNOWN','PENDING','PHONE_SCOPED_SITE_DISCARD']);
@@ -35,6 +36,30 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
   try{return await readOriginalSignedResult(ref);}catch{return null;}
  }
  function sameScope(a,b){return !!a&&!!b&&a.chatPackage===b.chatPackage&&a.chatWindowId===b.chatWindowId&&a.chatBounds===b.chatBounds&&a.chatDisplayId===b.chatDisplayId&&a.workPackage===b.workPackage&&a.workWindowId===b.workWindowId&&a.workBounds===b.workBounds&&a.workDisplayId===b.workDisplayId;}
+ // Only retain opaque references from the original verified read. Raw labels are not stored.
+ function clickScope(result){
+  const id=result?.contextId??result?.context_id, rows=result?.items, until=result?.expiresAt;
+  const r=result.stage61Router;
+  if(typeof id!=='string'||!Number.isSafeInteger(r.workDisplayId)||r.workDisplayId!==r.chatDisplayId||
+    !Number.isSafeInteger(r.workWindowId)||!Number.isSafeInteger(r.chatWindowId)||
+    (result.packageName!==undefined&&result.packageName!==r.workPackage)||
+    (result.windowId!==undefined&&result.windowId!==r.workWindowId)||
+    (result.displayId!==undefined&&result.displayId!==r.workDisplayId)||
+    (result.capturedAt!==undefined&&(!Number.isSafeInteger(result.capturedAt)||result.capturedAt>now()||result.capturedAt<=now()-30000)))return null;
+  if(!/^ssc_[a-f0-9]{32}$/.test(id)||result.ok===false||
+     (result.context_id!==undefined&&result.context_id!==id)||
+     !validExpiry(until)||until>now()+900000||!Array.isArray(rows)||rows.length>256)return null;
+  const refs=new Map(),seen=new Set();
+  for(const row of rows){
+   if(!row||typeof row.itemRef!=='string'||!/^item_[a-f0-9]{16}$/.test(row.itemRef))continue;
+   if(seen.has(row.itemRef))return null;
+   seen.add(row.itemRef);
+   if(row.clickable===true&&[row.visible,row.enabled].every(x=>x===undefined||x===true)&&[row.password,row.sensitive,row.isPassword,row.isSensitive].every(x=>x===undefined||x===false))refs.set(row.itemRef,hash(JSON.stringify([row.label,row.role,row.bounds,row.viewId])));
+  }
+  if(!Number.isSafeInteger(result.capturedAt)||result.ok!==true)return null;
+  return {id,refs,capturedAt:result.capturedAt,until:Math.min(until,result.capturedAt+30000)};
+ }
+ function stop(s,code){s.stopped=true;s.click=null;return fail(code,{stopped:true});}
  function view(routeToken,s){return Object.freeze({ok:true,routeToken,expiresAt:s.expiresAt,layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome,stopped:s.stopped,successReceiptDigest:s.successReceiptDigest,approval:publicCheckpoint(s.approval),screenConsent:publicCheckpoint(s.screenConsent),replayAllowed:false,automaticReplay:false});}
  function plannedComputer(s,action){
   const planned=routeStage61({action,layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome});
@@ -49,21 +74,53 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
    purge();if(states.size>=maxStates)return fail('STAGE61_ROUTE_STATE_CAPACITY');
    const result=await signed(originalReceiptRef),receipt=result?.stage61Router;
    const verified=verifyStage61Receipt(receipt,{provider:'ANDROID_WEB',action:'SNAPSHOT'});
-   if(!verified.ok||receipt.outcome!=='READ_ONLY_VERIFIED')return fail(verified.ok?'STAGE61_INITIAL_READ_REQUIRED':verified.code);
+   if(!verified.ok||receipt.outcome!=='READ_ONLY_VERIFIED'){
+    const invalidId=result?.contextId??result?.context_id;
+    if(invalidId)for(const previous of states.values())if(previous.contextId===invalidId)stop(previous,'STAGE61_READING_INVALID');
+    return fail(verified.ok?'STAGE61_INITIAL_READ_REQUIRED':verified.code);
+   }
    const layout=layoutFromStage61Receipt(receipt);if(!layout)return fail('STAGE61_LAYOUT_FIELDS_INVALID');
-   const routeToken=token(),s={layout,scopeReceipt:receipt,webOutcome:'NOT_RUN',computerOutcome:'NOT_RUN',stopped:false,successReceiptDigest:null,approval:emptyCheckpoint(),screenConsent:emptyCheckpoint(),createdAt:now(),expiresAt:now()+ttlMs};
+   const click=clickScope(result);
+   const readId=result.contextId??result.context_id;
+   if(readId)for(const previous of states.values()){
+    if(previous.contextId===readId){
+     if(previous.inFlight||previous.spent)return fail('STAGE61_CLICK_ALREADY_RESERVED');
+     stop(previous,'STAGE61_CONTEXT_SUPERSEDED');
+    }
+   }
+   const routeToken=token(),s={layout,scopeReceipt:{...receipt},click,contextId:click?.id,inFlight:false,spent:false,webOutcome:'NOT_RUN',computerOutcome:'NOT_RUN',stopped:false,successReceiptDigest:null,approval:emptyCheckpoint(),screenConsent:emptyCheckpoint(),createdAt:now(),expiresAt:now()+ttlMs};
    states.set(routeToken,s);return view(routeToken,s);
+  },
+  reserveWebClick({routeToken,requestId,contextId,targetItemRef}={}){
+   const s=get(routeToken);
+   if(!s||s.stopped||s.inFlight||s.spent)return fail('STAGE61_CLICK_NOT_AVAILABLE');
+   const c=s.click;
+   if(typeof requestId!=='string'||!/^[a-f0-9]{32}$/.test(requestId)||!c||c.id!==contextId||!validExpiry(c.until)||!c.refs.has(targetItemRef))
+    return stop(s,'STAGE61_FRESH_RIGHT_TARGET_REQUIRED');
+   const p=routeStage61({action:'CLICK',layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome});
+   if(p.provider!=='ANDROID_WEB'||p.allowed!==true)return stop(s,'STAGE61_CLICK_ROUTE_CHANGED');
+   s.binding={requestId,targetItemRef,capturedAt:c.capturedAt,until:c.until};
+   s.click=null;s.inFlight=true;s.spent=true;
+   return Object.freeze({ok:true,automaticReplay:false,replayAllowed:false});
   },
   plan({routeToken,action}={}){
    const s=get(routeToken);if(!s)return fail('STAGE61_ROUTE_STATE_NOT_FOUND');
-   if(s.stopped)return fail('STAGE61_ROUTE_STATE_STOPPED');
+   if(s.stopped||s.inFlight)return fail('STAGE61_ROUTE_STATE_STOPPED');
    return Object.freeze({ok:true,...routeStage61({action,layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome}),routeToken,replayAllowed:false,automaticReplay:false});
   },
   phonePayload({routeToken,action,provider}={}){
    const s=get(routeToken);if(!s)return fail('STAGE61_ROUTE_STATE_NOT_FOUND');
+   if(s.stopped||s.inFlight)return fail('STAGE61_ROUTE_STATE_STOPPED');
    const planned=routeStage61({action,layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome});
    if(planned.provider!==provider||!planned.allowed)return fail('STAGE61_PROVIDER_NOT_AUTHORIZED');
-   return Object.freeze({ok:true,stage61RouteSchema:STAGE61_ROUTE_SCHEMA,stage61Action:String(action||'').toUpperCase(),stage61WebOutcome:s.webOutcome,stage61ComputerOutcome:s.computerOutcome,routeToken,replayAllowed:false,automaticReplay:false});
+   // Attest only the ordinary web click on the reviewed Android-only provider chain.
+   const click=planned.action==='CLICK'&&provider==='ANDROID_WEB';
+   if(click){
+    const chain=stage64FeatureDefinition('CLICK')?.android;
+    if(!Array.isArray(chain)||chain.length!==2||chain[0]!=='ANDROID_WEB'||chain[1]!=='ANDROID_COMPUTER_USE')
+     return fail('STAGE61_CLICK_ROUTE_CHANGED');
+   }
+   return Object.freeze({ok:true,...(click?{stage61PlaywrightMobileAvailable:false}:{}),stage61RouteSchema:STAGE61_ROUTE_SCHEMA,stage61Action:String(action||'').toUpperCase(),stage61WebOutcome:s.webOutcome,stage61ComputerOutcome:s.computerOutcome,routeToken,replayAllowed:false,automaticReplay:false});
   },
   /** Prevents a duplicate prompt or a status query for a different request. */
   controlPlan({routeToken,control,action,taskId,requestToken,grantToken}={}){
@@ -199,6 +256,7 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
     rv.executed===false&&rv.state==='FAILED_PRE_DISPATCH'&&
     rv.reason==='owner_admission_rejected_no_dispatch'&&
     typeof rv.executionId==='string'&&rv.executionId.length>8;
+   if(expectedAction==='CLICK')return stop(s,exact?'STAGE61_CLICK_ADMISSION_BLOCKED':'STAGE61_SIGNED_PREDISPATCH_NO_EFFECT_REQUIRED');
    if(!exact)return fail('STAGE61_SIGNED_PREDISPATCH_NO_EFFECT_REQUIRED');
    if(expectedProvider==='ANDROID_WEB')s.webOutcome='FAILED_NO_EFFECT';
    else s.computerOutcome='FAILED_NO_EFFECT';
@@ -210,11 +268,65 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
   },
   async record({routeToken,originalReceiptRef,expectedProvider,expectedAction,terminal=true}={}){
    const s=get(routeToken);if(!s)return fail('STAGE61_ROUTE_STATE_NOT_FOUND');
-   if(s.stopped)return fail('STAGE61_ROUTE_STATE_STOPPED');
+   if(s.stopped){
+    // Consume the read slot before awaiting I/O. Never revive a completed route.
+    const proof=s.postClick;
+    if(!proof||terminal!==false||expectedAction!=='SNAPSHOT'||expectedProvider!=='ANDROID_WEB')
+     return fail('STAGE61_ROUTE_STATE_STOPPED');
+    s.postClick=null;
+    const read=await signed(originalReceiptRef),r=read?.stage61Router;
+    const check=verifyStage61Receipt(r,{provider:'ANDROID_WEB',action:'SNAPSHOT'});
+    const fresh=check.ok&&clickScope(read);
+    if(get(routeToken)!==s||!fresh||fresh.id!==s.contextId||!sameScope(r,s.scopeReceipt)||
+       r.outcome!=='READ_ONLY_VERIFIED'||read.capturedAt<=proof.completedAt||now()-proof.capturedAt>=30000||
+       r.unifiedReceiptDigest===proof.digest||r.unifiedReceiptDigest===s.scopeReceipt.unifiedReceiptDigest||
+       read.duplicate===true||read.resultVerified===false||read.automaticReplay===true||read.replayAllowed===true)
+     return fail('STAGE61_POST_CLICK_READ_UNVERIFIED');
+    return Object.freeze({...view(routeToken,s),recordedOutcome:r.outcome,receiptDigest:check.receiptDigest});
+   }
    const result=await signed(originalReceiptRef),receipt=result?.stage61Router;
    const verified=verifyStage61Receipt(receipt,{provider:expectedProvider,action:expectedAction});
-   if(!verified.ok)return fail(verified.code);
-   if(!sameScope(receipt,s.scopeReceipt))return fail('STAGE61_SCOPE_CHANGED_NO_REPLAY');
+   if(s.stopped||get(routeToken)!==s)return fail('STAGE61_ROUTE_STATE_STOPPED');
+   if(expectedAction==='CLICK'&&(/^(OWNER_ADMISSION_BLOCKED|DURABLE_|STAGE61_CLICK_SCOPE_|APPROVAL_)/.test(String(result?.code??''))))
+    return stop(s,'STAGE61_CLICK_ADMISSION_BLOCKED');
+   if(!verified.ok)return expectedAction==='CLICK'||expectedAction==='SNAPSHOT'?stop(s,verified.code):fail(verified.code);
+   if(!sameScope(receipt,s.scopeReceipt))return stop(s,'STAGE61_SCOPE_CHANGED_NO_REPLAY');
+   if(s.inFlight&&!(terminal&&expectedAction==='CLICK'&&expectedProvider==='ANDROID_WEB'))
+    return stop(s,'STAGE61_CLICK_RESULT_UNKNOWN');
+   if(expectedAction==='SNAPSHOT'){
+    if(receipt.outcome!=='READ_ONLY_VERIFIED')return stop(s,'STAGE61_REFRESH_UNVERIFIED');
+    const fresh=clickScope(result);
+    if(s.contextId&&fresh&&fresh.id!==s.contextId)return stop(s,'STAGE61_CONTEXT_CHANGED');
+    // Never renew a stale selection from a status-only response.
+    s.click=fresh&&fresh.id===s.contextId&&s.click?
+     {id:fresh.id,capturedAt:fresh.capturedAt,refs:new Map([...fresh.refs].filter(([ref,fingerprint])=>s.click.refs.get(ref)===fingerprint)),until:Math.min(s.click.until,fresh.until)}:null;
+   }
+   if(s.inFlight){
+    if((result.contextId??result.context_id)!==s.contextId||
+       (result.context_id!==undefined&&result.context_id!==s.contextId)||
+       (result.action!==undefined&&result.action!=='CLICK')||
+       (receipt.outcome==='VERIFIED_PASS'&&(result.ok!==true||result.resultVerified!==true))||
+       (['FAILED_NO_EFFECT','VERIFIED_UNSUPPORTED_NO_EFFECT'].includes(receipt.outcome)&&
+        (result.executed===true||result.externalEffectVerified===true||result.resultVerified===true)))
+      return stop(s,'STAGE61_CLICK_RESULT_UNKNOWN');
+    if(receipt.outcome==='VERIFIED_PASS'){
+     const binding=s.binding;
+     if(!binding||result.requestId!==binding.requestId||result.targetItemRef!==binding.targetItemRef||
+        (result.request_id!==undefined&&result.request_id!==binding.requestId)||
+        (result.target_item_ref!==undefined&&result.target_item_ref!==binding.targetItemRef)||
+        result.action!=='CLICK'||!Number.isSafeInteger(result.completedAt)||result.completedAt>now()||
+        result.completedAt<=binding.capturedAt||result.completedAt>=binding.until||
+        result.executed===false||result.duplicate===true||result.readOnly===true||
+        [result.jobStatus,result.status,result.code].some(x=>x!==undefined&&!['OK','SUCCESS','SUCCEEDED','COMPLETED','VERIFIED','VERIFIED_PASS','DONE','PASS'].includes(String(x).toUpperCase()))||
+        receipt.unifiedReceiptDigest===s.scopeReceipt.unifiedReceiptDigest)
+      return stop(s,'STAGE61_CLICK_RESULT_UNKNOWN');
+     s.postClick={completedAt:result.completedAt,capturedAt:binding.capturedAt,digest:receipt.unifiedReceiptDigest};
+    }
+    s.binding=null;
+    s.inFlight=false;
+    if(!['VERIFIED_PASS','VERIFIED_UNSUPPORTED_NO_EFFECT','FAILED_NO_EFFECT','FAILED_AFTER_EFFECT','UNKNOWN','PENDING','PHONE_SCOPED_SITE_DISCARD'].includes(receipt.outcome))
+     return stop(s,'STAGE61_CLICK_RESULT_UNKNOWN');
+   }
    if(terminal&&FINAL.has(receipt.outcome)){
     if(expectedProvider==='ANDROID_WEB')s.webOutcome=receipt.outcome;
     if(expectedProvider==='ANDROID_COMPUTER_USE')s.computerOutcome=receipt.outcome;

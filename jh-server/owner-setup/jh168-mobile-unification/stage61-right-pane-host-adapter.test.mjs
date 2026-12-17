@@ -54,14 +54,13 @@ test('verified SELECT_OPEN PREPARED keeps route open for one explicit PICK',asyn
  assert.equal(phone.stage61WebOutcome,'NOT_RUN');
  assert.equal(phone.automaticReplay,false);
 });
-test('exact signed owner pre-dispatch block becomes FAILED_NO_EFFECT and advances to Computer Use',async()=>{
+test('owner admission denial stops click without provider escalation',async()=>{
  const h=make(),b=await h.begin({originalReceiptRef:'receipt-snapshot-01'});
  const r=await h.recordVerifiedPreDispatchNoEffect({routeToken:b.routeToken,
   originalReceiptRef:'receipt-web-predispatch-blocked-01',expectedProvider:'ANDROID_WEB',expectedAction:'CLICK'});
- assert.equal(r.ok,true);assert.equal(r.recordedOutcome,'FAILED_NO_EFFECT');
- assert.equal(r.verifiedPreDispatchNoEffect,true);assert.match(r.receiptDigest,/^[0-9a-f]{64}$/);
- const p=h.plan({routeToken:b.routeToken,action:'CLICK'});
- assert.equal(p.provider,'ANDROID_COMPUTER_USE');assert.equal(p.allowed,true);
+ assert.equal(r.ok,false);assert.equal(r.code,'STAGE61_CLICK_ADMISSION_BLOCKED');
+ assert.equal(h.plan({routeToken:b.routeToken,action:'CLICK'}).ok,false);
+ assert.equal(h.phonePayload({routeToken:b.routeToken,action:'CLICK',provider:'ANDROID_COMPUTER_USE'}).ok,false);
 });
 test('predispatch fallback rejects copied or effect-ambiguous result',async()=>{
  const h=make(),b=await h.begin({originalReceiptRef:'receipt-snapshot-01'});

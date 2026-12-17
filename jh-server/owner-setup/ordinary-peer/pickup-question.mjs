@@ -8,7 +8,7 @@ export function requestsReceipt(question){
 export function withReceipt(text,id,requested){
   return requested?text+'\n회신번호: '+id:text;
 }
-function splitReceiptRequest(question) {
+export function splitReceiptRequest(question) {
   const suffix = receiptSuffix.exec(question);
   return suffix
     ? { pickupQuestion: question.slice(0, suffix.index), requested: true }
