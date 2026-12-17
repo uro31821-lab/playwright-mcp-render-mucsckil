@@ -1,3 +1,4 @@
+import {channel} from 'node:diagnostics_channel';
 import {pickupIntent} from './preparation-quantity.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
@@ -142,5 +143,14 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     const claims=session();
     return ownerOf(claims)?network.accept(args,claims):denied();
   }
-  return {ask,accept,close:()=>db.close()};
+  // Never forward question text, response text or connection data to telemetry.
+  const bus=channel('owner.peer.completed.v1');
+  function completed(result){
+    const v=result?.structuredContent;
+    if(bus.hasSubscribers&&v?.status==='returned_to_model'&&v.availability==='available'&&v.requestRef&&v.replyRef){
+      bus.publish({owner:config.accountDigest,receipt:digest(JSON.stringify([v.requestRef,v.replyRef,v.text]))});
+    }
+    return result;
+  }
+  return {ask:async(...a)=>completed(await ask(...a)),accept:(...a)=>completed(accept(...a)),close:()=>db.close()};
 }
