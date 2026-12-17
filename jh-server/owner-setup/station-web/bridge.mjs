@@ -1,3 +1,4 @@
+import {observeStage} from '../ordinary-peer/producer-events.mjs';
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -264,6 +265,7 @@ export function createStationBridge({config, queueFor,
       const expectedUrl=result.result.pages[0]?.requestedUrl;
       const evidence=inspectOriginalWebReceipt(result,expectedUrl);
       if (evidence.status === 'original_receipt_matched') {
+        observeStage(config.accountDigest,'pcMatched',[jobId,result.taskDigest],[evidence.observedAt,result.result.pages[0]]);
         if (numbered) {
           // Mobile numeric lookups return a compact historical receipt, not
           // the raw worker result, browser text, links or full URL/query. The
@@ -422,8 +424,13 @@ export function createStationBridge({config, queueFor,
       if (msg?.operation === 'complete' && keys(msg, ['operation', 'jobId', 'lease', 'taskDigest', 'outcome', 'reason', 'result']) &&
         uuid(msg.jobId) && /^[a-f0-9]{64}$/.test(msg.lease ?? '') && /^[a-f0-9]{64}$/.test(msg.taskDigest ?? '') &&
         ['completed', 'needs_user', 'failed', 'outcome_unknown'].includes(msg.outcome))
-        return send(200, queueFor().complete(msg, hash, current.workerId == null ? null :
-          {workerId: current.workerId, hostname: current.hostname, adapter: current.adapter}));
+      {
+        const result=queueFor().complete(msg, hash, current.workerId == null ? null :
+          {workerId: current.workerId, hostname: current.hostname, adapter: current.adapter});
+        if(!isCheckout && result?.status==='completed' && result.jobId===msg.jobId && result.taskDigest===msg.taskDigest)
+          observeStage(config.accountDigest,'pcComplete',[result.jobId,result.taskDigest],result.status);
+        return send(200,result);
+      }
       return send(400, {status: 'invalid_worker_request'});
     } catch {
       return send(400, {status: 'invalid_worker_request'});

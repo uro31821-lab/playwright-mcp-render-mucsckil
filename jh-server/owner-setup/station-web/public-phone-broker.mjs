@@ -1,3 +1,4 @@
+import {observeStage} from '../ordinary-peer/producer-events.mjs';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {PHONE_COMMAND_MS,PHONE_READY_MS,PHONE_MAX_BODY,phoneId,phoneEventId} from './phone-contract.mjs';
 import {PUBLIC_PHONE_PROTOCOL,PUBLIC_PHONE_PATH,PUBLIC_PHONE_WORKER_PATH,publicPhoneWorker,
@@ -156,6 +157,8 @@ export function createPublicStationPhone({config,queueFor,registration,clock=Dat
       channelId:id,jobId:record.offer.jobId,taskDigest:record.offer.taskDigest,sessionId:record.offer.sessionId,
       revision:record.revision,expiresAt,channelExpiresAt:record.offer.expiresAt,action},now());
     if (!command) return unavailable('phone_input_rejected');
+    if (record.frame && action.frameId && action.frameId===record.frame.frameId && !['frame','resume','cancel'].includes(action.kind))
+      observeStage(config.accountDigest,'phoneFrameReferenced',[record.offer.jobId,record.offer.taskDigest],[record.frame.frameId,record.frame.capturedAt]);
     record.pending={commandId:input.requestId,command,kind:action.kind,expiresAt,claimed:false,effect:action.kind !== 'frame'};
     record.frame=null;record.reason=null;
     const reply={status:'queued',commandId:input.requestId};record.requests.set(input.requestId,{digest,reply});return {...reply};

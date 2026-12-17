@@ -1,3 +1,4 @@
+import {openProducer} from './producer-events.mjs';
 // Read the authenticated controller's existing durable ledger. Do not copy payloads
 // into a parallel store, execute tools or treat tool observations as attestation.
 const digest=/^sha256:[a-f0-9]{64}$/;
@@ -33,6 +34,9 @@ export function sourceIndex(state,query,now){
   if(category==='attestations'&&e.domain==='orchestration'&&/^jh_src_\d{2}_[a-f0-9]{64}$/.test(e.operation)){
    const matchSide=/^source:([ab])_([a-f0-9]{64})$/.exec(refs[0]);
    if(matchSide&&refs.length===2&&digest.test(refs[1])){
+    const side=matchSide[1];
+    item.sources??={a:0,b:0};
+    item.sources[side]++;
     const key=e.operation+'-'+matchSide[2];
     if(!pairs.has(key))pairs.set(key,{group,a:new Set(),b:new Set()});
     pairs.get(key)[matchSide[1]].add(refs[1]);
@@ -63,10 +67,13 @@ export function openSourceMonitor(config,db){
   db.exec('CREATE TABLE IF NOT EXISTS source_rollup_v1(owner TEXT PRIMARY KEY, summary TEXT NOT NULL)');
   const put=db.prepare('INSERT INTO source_rollup_v1(owner,summary) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET summary=excluded.summary WHERE summary<>excluded.summary');
   const count=db.prepare("SELECT (SELECT COUNT(*) FROM peer_requests WHERE owner=? AND received_at>=? AND reply IS NOT NULL)+(SELECT COUNT(*) FROM peer_role_work WHERE owner=? AND issued_at>=? AND result IS NOT NULL) AS n");
+  let producer;
+  try{producer=openProducer(db,owner);}catch{}
   async function tick(){
    if(busy||closed)return;
    busy=true;
    try{
+    try{producer?.expire();}catch{}
     const state=await store.read();
     if(closed)return;
     const now=Date.now(),start=now-30*86400000;
@@ -82,12 +89,13 @@ export function openSourceMonitor(config,db){
   timer=setInterval(tick,30000);
   timer.unref();
   return {
-   close(){closed=true;clearInterval(timer);},
+   close(){producer?.close();closed=true;clearInterval(timer);},
    async status(){
     await first;
     if(fault||closed||!latest||Date.now()-latest.sampledAt>90000)
      return {isError:true,content:[{type:'text',text:'운영 증거 원장을 현재 확인할 수 없습니다.'}]};
     const summary=structuredClone(latest);
+    try{if(producer)summary.producers=producer.snapshot();}catch{summary.producerUnavailable=true;}
     const text='운영 증거 수집 중. 원장 개정 '+summary.revision+' · 보관 중인 동료 회신 '+summary.retainedPeerResults+'건. 활동 기록은 인수 승인이 아닙니다.';
     return {content:[{type:'text',text}],structuredContent:{status:'returned_to_model',requester:'development',actor:'assistant_management',
       origin:'native',operation:'source_monitor',basis:'server_source',scope:'active_tool_call',requestRef:randomUUID(),replyRef:randomUUID(),

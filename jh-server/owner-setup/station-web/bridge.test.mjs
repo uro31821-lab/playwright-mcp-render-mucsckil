@@ -205,6 +205,11 @@ test('a bounded multibyte three-page receipt crosses the HTTP boundary without t
   assert.equal(queued.status, 'queued');
   const claim = await post({operation: 'claim', worker: f.info});
   const time = Date.now();
+  const {DatabaseSync}=await import('node:sqlite');
+  const {openProducer}=await import('../ordinary-peer/producer-events.mjs');
+  const db=new DatabaseSync(':memory:');
+  const producer=openProducer(db,f.config.accountDigest,'');
+  t.after(()=>{producer.close();db.close()});
   const pages = urls.map(url => ({requestedUrl: url, url, title: '합성 시험 페이지', text: '가'.repeat(8000),
     capturedAt: time, links: Array.from({length: 5}, (_, index) => ({title: '합성 링크 ' + index,
       url: 'https://www.koreanair.com/info?ref=' + 'x'.repeat(3990) + index}))}));
@@ -213,6 +218,9 @@ test('a bounded multibyte three-page receipt crosses the HTTP boundary without t
   assert(Buffer.byteLength(JSON.stringify(receipt)) > 128 * 1024);
   assert.equal((await post(receipt)).status, 'completed');
   const recovered = f.bridge.status({jobId: claim.jobId}, () => f.grant, f.meta);
+  assert.equal(producer.snapshot().stages.pcComplete.count,1);
+  assert.equal(producer.snapshot().stages.phoneFrameReferenced,undefined);
+  assert.equal(producer.snapshot().stages.pcMatched,undefined);
   assert.equal(recovered.result.pages.length, 3);
   assert.equal(recovered.result.pages[2].text, pages[2].text);
 });
