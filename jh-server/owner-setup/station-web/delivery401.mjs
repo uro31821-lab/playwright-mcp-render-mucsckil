@@ -36,12 +36,22 @@ export function exchange401(owner,line,queue,now=Date.now()){
  const result='JH401R|'+sid+'|'+nonce+'|'+answer;
  return result+'|'+mac(a,result);
 }
-export function handle401(req,res,owner,queue){
+export function handle401(req,res,owner,queue,resolve){
  if(req.url!=='/station/web/receipt401')return false;
  let reply;
  try{
   if(req.method==='POST'&&req.headers['content-length']==='0'&&!req.headers['transfer-encoding'])
-   reply=exchange401(owner,req.headers['x-jh-delivery'],queue);
+  {
+   const proof=req.headers['x-jh-delivery'];
+   if(resolve&&typeof proof==='string'&&proof.length<=650){
+    const sid=proof.split('|')[1];
+    if(sid&&!links.has(sid)){
+     const match=resolve(sid);
+     if(match?.active?.sessionId===sid&&match.active.ownerDigest===owner)bind401(match.active,match.allowed);
+    }
+   }
+   reply=exchange401(owner,proof,queue);
+  }
  }catch{}
  res.writeHead(reply?200:403,{'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8'});
  res.end(reply||'unavailable');return true;

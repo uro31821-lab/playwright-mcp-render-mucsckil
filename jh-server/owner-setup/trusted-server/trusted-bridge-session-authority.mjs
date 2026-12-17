@@ -1,4 +1,3 @@
-import {bind401} from '../station-web/delivery401.mjs';
 /** Opt-in session issuer attached to the real SecureBridge state maps.
  * Enrollment/account authentication remains a separate host path. No action grant.
  */
@@ -139,8 +138,6 @@ export class TrustedBridgeSessionAuthority {
     for(const [id,other]of st.pending)if(id!==p.sessionId)other.secret.fill(0);
     st.active={...p,processEpoch:boundProcess?input.processEpoch:null,seenPoll:new Set(),seenComplete:new Set(),seenFrame:new Set()};st.pending.clear();
     this.#quarantinePriorSessionJobs(d,p.sessionId);
-    const active401=st.active;
-    try{bind401(active401,()=>this.#bridge.states.get(d)?.active===active401&&this.sessionAllowed(active401));}catch{}
     const m=this.#bridge.devices.get(d);this.#bridge.devices.set(d,{...m,secureActive:true,processEpoch:boundProcess?input.processEpoch:null,lastSeen:n});
     const r={version:boundProcess?2:1,code:'TRUSTED_SESSION_ACTIVE',purpose:PURPOSE,trustId:p.trustId,challengeId:p.challengeId,
       redemptionId:p.redemptionId,sessionId:p.sessionId,deviceDigest:p.deviceDigest,sessionDigest:p.sessionDigest,

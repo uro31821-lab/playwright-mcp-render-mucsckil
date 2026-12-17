@@ -26,7 +26,7 @@ export function composePeer(source){
     'import {installNotebookBridge,registerNotebookTools} from "../notebooklm/bridge.mjs";\n'+
     'import {installStationBridge,registerStationTools} from "../station-web/bridge.mjs";\n'+
     'import {createStationPeerCompat} from "../station-web/compat.mjs";\n'+
-    'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config,{pinKey:key});notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key);httpServer.once("close",()=>{peerChannel.close();notebookBridge.close();stationBridge.close();});}\n'+source;
+    'let peerChannel,notebookBridge,stationBridge;\nexport function installOwnerPeer(config,key){if(peerChannel)throw Error("PEER_ALREADY_INSTALLED");peerChannel=createOwnerChannel(config,{pinKey:key});notebookBridge=installNotebookBridge(config,key);stationBridge=installStationBridge(config,key,sid=>{for(const [device,state] of secureStates56)if(state.active?.sessionId===sid&&state.active.trustId){const active=state.active;return {active,allowed:()=>active56(device)===active};}return null;});httpServer.once("close",()=>{peerChannel.close();notebookBridge.close();stationBridge.close();});}\n'+source;
   const route='  const url=new URL(req.url||"/","http://localhost");\n';
   // Gemini composition installs its read-only /station/* handler immediately
   // after this anchor. Exact worker endpoints must run first, with their own

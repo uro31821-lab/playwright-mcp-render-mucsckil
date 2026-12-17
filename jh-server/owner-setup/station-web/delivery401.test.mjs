@@ -77,3 +77,17 @@ test('no route or invalid transport cannot open queue',()=>{
  let code;handle401({url:'/station/web/receipt401',method:'POST',headers:{}},{writeHead:x=>code=x,end(){}},'owner',()=>assert.fail());
  assert.equal(code,403);
 });
+test('resolve registered session once and enforce live revocation',()=>{
+ const owner=hash(randomUUID()),secret=randomBytes(32),sessionId=randomUUID();
+ const active={ownerDigest:owner,sessionId,deviceDigest:hash(randomUUID()),trustId:randomUUID(),secret,expiresAt:Date.now()+300000};
+ let ok=true,count=0;
+ function request(){
+  const material=['JH401',sessionId,randomBytes(18).toString('base64url'),Date.now()+30000,'-','-','-','-'].join('|');
+  const proof=material+'|'+createHmac('sha256',secret).update(material).digest('hex');
+  let code;
+  handle401({url:'/station/web/receipt401',method:'POST',headers:{'content-length':'0','x-jh-delivery':proof}},{writeHead:x=>code=x,end(){}},owner,()=>({delivery401:{next:()=>null}}),sid=>{count++;assert.equal(sid,sessionId);return {active,allowed:()=>ok}});
+  return code;
+ }
+ assert.equal(request(),200);assert.equal(request(),200);assert.equal(count,1);
+ assert.ok(subscriber401(owner));ok=false;assert.equal(request(),403);assert.equal(subscriber401(owner),null);
+});

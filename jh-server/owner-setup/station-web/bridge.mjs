@@ -449,7 +449,7 @@ export function createStationBridge({config, queueFor,
   return {submit, status, health, worker, phone, ...(isCheckout ? {sites} : {originalReceipt})};
 }
 
-export function installStationBridge(config, ownerKey) {
+export function installStationBridge(config, ownerKey, resolve401) {
   assertConfig(config);
   if (!Buffer.isBuffer(ownerKey) || ownerKey.length !== 32) throw Error('station_owner_key_required');
   const key = createHmac('sha256', ownerKey).update('JH station public web queue key v1').digest();
@@ -474,7 +474,7 @@ export function installStationBridge(config, ownerKey) {
   const checkout = createStationBridge({config,queueFor:checkoutQueueFor,protocol:checkoutContract,
     workerPath:'/station/checkout/worker',enableVerification:false,
     registration:checkoutRegistration,phoneService:()=>phone});
-  return {...bridge,checkout,async worker(req,res){return handle401(req,res,config.accountDigest,queueFor) || await publicPhoneHttp.handle(req,res) || await publicPhone.worker(req,res) ||
+  return {...bridge,checkout,async worker(req,res){return handle401(req,res,config.accountDigest,queueFor,resolve401) || await publicPhoneHttp.handle(req,res) || await publicPhone.worker(req,res) ||
     await phoneHttp.handle(req,res) || await phone.worker(req,res) || await bridge.worker(req,res) || await checkout.worker(req,res);},close() {
     try {publicPhoneHttp.close();publicPhone.close();phoneHttp.close();phone.close();enrollment.close();} finally { try { queue?.close();checkoutQueue?.close(); } finally { key.fill(0);checkoutKey.fill(0); } }
   }};
