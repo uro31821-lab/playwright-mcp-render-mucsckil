@@ -39,7 +39,7 @@ export function openProducer(db,owner,revision=process.env.RENDER_GIT_COMMIT){
  if(typeof revision==='string'&&/^[a-f0-9]{40}$/.test(revision)){
   observeStage(owner,'serverRevision',[revision],revision);
   try{
-   const files=['producer-events.mjs','source-index.mjs','peer-service.mjs','explore-review.mjs','owner-pin-page.mjs','../station-web/bridge.mjs','../station-web/public-phone-broker.mjs','../a2ui/device/bridge.mjs'];
+   const files=['source-flow.mjs','producer-events.mjs','source-index.mjs','peer-service.mjs','explore-review.mjs','owner-pin-page.mjs','../station-web/bridge.mjs','../station-web/public-phone-broker.mjs','../a2ui/device/bridge.mjs'];
    const hashes=files.map(name=>[name,sum(readFileSync(new URL(name,import.meta.url)))]);
    observeStage(owner,'runtimeFiles',[revision],hashes);
   }catch{lost++;}

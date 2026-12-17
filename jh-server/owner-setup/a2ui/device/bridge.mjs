@@ -1,3 +1,4 @@
+import {deviceTrace} from '../../ordinary-peer/source-flow.mjs';
 import {observeStage} from '../../ordinary-peer/producer-events.mjs';
 /** Owner/chat-scoped display and selection resolution. Never invokes a device. */
 import {readFileSync} from 'node:fs';
@@ -99,7 +100,7 @@ export function createDeviceToolHandler({session,readObservation,validateReady,n
       if(o?.source==='host_jobs' && o.requestBinding && ['applied','failed'].includes(o.state))
         observeStage(owner.observerOwner,o.state==='applied'?'deviceApplied':'deviceFailed',[owner.digest,model.source.taskId,model.sourceRevision,o.optionId],[o.requestBinding,o.state,o.requestedAt,o.observedAt]);
       return {content:[{type:'text',text:deviceText(model)}],structuredContent,
-        _meta:{'openai/widgetAccessible':false}};
+        _meta:{'openai/widgetAccessible':false,...deviceTrace(owner.digest,model)}};
     } catch (e) {
       return failure(errorCode(e),'대상 기기·설정안·원 요청의 연결을 확인할 수 없습니다. 기존 요청 결과부터 확인해 주세요.',args?.request);
     }
@@ -118,7 +119,7 @@ export function createDeviceResolveHandler({session,validateResolved} = {}) {
       if (validateResolved) validateResolved(structuredContent);
       observeStage(owner.observerOwner,'selectionChecked',[owner.digest,resolution.taskId,resolution.sourceRevision,resolution.optionId],[resolution.domain,resolution.nativeArguments.task_digest]);
       return {content:[{type:'text',text:'🏴‍☠️ '+ASSISTANT_LABELS[args.request.domain]+': '+resolution.label+' 선택을 대조했습니다. '+
-        (resolution.requiresResultInspection ? '이미 보낸 요청의 기기 응답부터 확인합니다.' : '기존 기기 설정 절차로 적용 요청을 이어갑니다.')}],structuredContent};
+        (resolution.requiresResultInspection ? '이미 보낸 요청의 기기 응답부터 확인합니다.' : '기존 기기 설정 절차로 적용 요청을 이어갑니다.')}],structuredContent,_meta:deviceTrace(owner.digest,resolution)};
     } catch (e) {
       return failure(errorCode(e),'대상·설정안 또는 대화가 달라 선택을 연결할 수 없습니다. 같은 업무의 현재 자료를 확인해 주세요.',args?.request);
     }

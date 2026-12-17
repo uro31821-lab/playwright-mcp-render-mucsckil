@@ -51,6 +51,7 @@ export function sourceIndex(state,query,now){
  return JSON.stringify(index).length<=(query.max_chars??6000)?{sourceIndex:index}:{sourceIndexOmitted:true};
 }
 
+import {pendingSources} from './source-flow.mjs';
 import path from 'node:path';
 import {lstatSync,realpathSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -80,6 +81,7 @@ export function openSourceMonitor(config,db){
     const {sourceIndex:view}=sourceIndex(state,{domain:'orchestration',operation:'jh_source_index_v1',max_chars:16000},new Date(now).toISOString());
     if(!view)throw Error('INDEX_MISSING');
     view.retainedPeerResults=count.get(owner,new Date(start).toISOString(),owner,start).n;
+    try{view.flow=pendingSources(state,now,db,owner);}catch{view.flow={unavailable:true};}
     put.run(owner,JSON.stringify(view));
     latest={...view,sampledAt:now,intervalMs:30000};
     fault=false;
