@@ -1,3 +1,4 @@
+import {deliveryStore401,subscriber401} from './delivery401.mjs';
 import {createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {openSync, closeSync, constants, lstatSync, realpathSync} from 'node:fs';
@@ -21,7 +22,7 @@ const unavailable = () => ({status: 'job_unavailable'});
 const ordered = value => Array.isArray(value) ? value.map(ordered) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
 
-export function openStationQueue(config, key, {clock = Date.now, protocol = publicWebContract, queueKind = 'public'} = {}) {
+export function openStationQueue(config, key, {clock = Date.now, protocol = publicWebContract, queueKind = 'public', inspect401} = {}) {
   if (!['public', 'checkout'].includes(queueKind) ||
       protocol?.ADAPTER !== (queueKind === 'public' ? 'playwright-public-web-v1' : 'playwright-assisted-checkout-v1') ||
       ['normalizeTask', 'normalizeReceipt', 'taskDigest', 'validResult', 'workerInfo'].some(name => typeof protocol[name] !== 'function'))
@@ -315,6 +316,11 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
         if (task.operation === 'handoff' && task.reason === 'payment')
           db.prepare('UPDATE station_checkout_sessions SET manual_only=1 WHERE id=?').run(task.sessionId);
       }
+      if(delivery401&&task.kind==='read'&&task.urls?.length===1)try{
+        const [grant]=JSON.parse(binding);
+        if(typeof grant==='string'&&JSON.parse(grant)[0]===config.accountDigest)
+          delivery401.subscribe(id,subscriber401(config.accountDigest));
+      }catch{}
       return {status: 'queued', jobId: id, taskDigest: digest, worker: {...info}};
     });
   }
@@ -570,11 +576,13 @@ export function openStationQueue(config, key, {clock = Date.now, protocol = publ
       return true;
     });
   }
+  let delivery401;
+  if(queueKind==='public'&&inspect401)try{delivery401=deliveryStore401(db,snapshot,inspect401);}catch{}
   transaction(() => expire(now()));
   const cleanup = setInterval(() => { try { transaction(() => expire(now())); } catch { fault = true; } }, 60000);
   cleanup.unref();
   return {ready, health, heartbeat, claim, enqueue, complete, status,
-    ...(queueKind === 'public' ? {publicPhoneContext,recentCompleted} : {}),
+    ...(queueKind === 'public' ? {publicPhoneContext,recentCompleted,delivery401} : {}),
     ...(queueKind === 'checkout' ? {phoneAcquire,phoneRead,phoneRelease,phoneEffect} : {}), close() {
     if (closed) return;
     closed = true; clearInterval(cleanup); observations.clear();

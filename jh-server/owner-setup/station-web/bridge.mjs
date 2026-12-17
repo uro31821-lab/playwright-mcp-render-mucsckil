@@ -1,3 +1,4 @@
+import {handle401,subscriber401} from './delivery401.mjs';
 import {stationTrace} from '../ordinary-peer/source-flow.mjs';
 import {observeStage} from '../ordinary-peer/producer-events.mjs';
 import {createHash, createHmac, timingSafeEqual} from 'node:crypto';
@@ -288,7 +289,10 @@ export function createStationBridge({config, queueFor,
               verifiedOriginalReceipt:true,includesPageText:false,
               historicalReadOnly:true,startsNewWork:false}};
         }
-        return {...result,originalReadEvidence:evidence,delivery400:stationTrace(result)};
+        const delivery400=stationTrace(result);
+        let phoneReceipt;
+        try{phoneReceipt=queueFor().delivery401?.read(jobId,delivery400.outputHash);}catch{}
+        return {...result,originalReadEvidence:evidence,delivery400,...(phoneReceipt?{phoneReceipt}:{})};
       }
     }
     return numbered?stale():handoff ? {...result,...handoff,executionStatus:result.status} : result;
@@ -310,7 +314,9 @@ export function createStationBridge({config, queueFor,
     if (!isCheckout) {
       const recentPublicReadReceipts=recentReadList(owner.value);
       const service=phoneService();
-      return {...observed,...(service?{phoneControl:service.receiver()}:{}),
+      let subscription401='inactive';
+      try{if(subscriber401(config.accountDigest))subscription401='active';}catch{}
+      return {...observed,...(queueFor().delivery401?{subscription401}:{}),...(service?{phoneControl:service.receiver()}:{}),
         recentPublicReadReceipts};
     }
     const report = reportedCapabilities(current, observed);
@@ -443,12 +449,12 @@ export function createStationBridge({config, queueFor,
   return {submit, status, health, worker, phone, ...(isCheckout ? {sites} : {originalReceipt})};
 }
 
-export function installStationBridge(config, ownerKey) {
+export function installStationBridge(config, ownerKey, resolve401) {
   assertConfig(config);
   if (!Buffer.isBuffer(ownerKey) || ownerKey.length !== 32) throw Error('station_owner_key_required');
   const key = createHmac('sha256', ownerKey).update('JH station public web queue key v1').digest();
   let queue;
-  const queueFor = () => queue ??= openStationQueue(config, key);
+  const queueFor = () => queue ??= openStationQueue(config, key,{inspect401:inspectOriginalWebReceipt});
   if (existsSync(join(config.stateDir, 'private-station-web.sqlite'))) queueFor();
   const enrollment = openEnrollment({config, ownerKey, legacyRegistration: () => {
     const workerHash = process.env.JH_STATION_WORKER_TOKEN_SHA256, hostname = process.env.JH_STATION_WORKER_HOSTNAME;
@@ -468,7 +474,7 @@ export function installStationBridge(config, ownerKey) {
   const checkout = createStationBridge({config,queueFor:checkoutQueueFor,protocol:checkoutContract,
     workerPath:'/station/checkout/worker',enableVerification:false,
     registration:checkoutRegistration,phoneService:()=>phone});
-  return {...bridge,checkout,async worker(req,res){return await publicPhoneHttp.handle(req,res) || await publicPhone.worker(req,res) ||
+  return {...bridge,checkout,async worker(req,res){return handle401(req,res,config.accountDigest,queueFor,resolve401) || await publicPhoneHttp.handle(req,res) || await publicPhone.worker(req,res) ||
     await phoneHttp.handle(req,res) || await phone.worker(req,res) || await bridge.worker(req,res) || await checkout.worker(req,res);},close() {
     try {publicPhoneHttp.close();publicPhone.close();phoneHttp.close();phone.close();enrollment.close();} finally { try { queue?.close();checkoutQueue?.close(); } finally { key.fill(0);checkoutKey.fill(0); } }
   }};
