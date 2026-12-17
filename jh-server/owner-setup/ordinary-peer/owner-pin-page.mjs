@@ -1,3 +1,4 @@
+import {observeStage} from './producer-events.mjs';
 import {randomBytes, createHash} from 'node:crypto';
 import {openOwnerPinStore, rememberSeconds, validNewPin} from './owner-pin-store.mjs';
 
@@ -108,6 +109,7 @@ export function withOwnerPin(owner,config,key,clock=Date.now) {
         return null;
       }
       if(!await store.replace(params.pin,c.generation)) denied();
+      if(c.generation>0)observeStage(config.accountDigest,'generationChanged',[c.generation],c.generation+1);
       return finish(res,params,c.generation+1,params.pin_remember==='yes');
     }
     if(action==='continue' && c.step==='known') {
@@ -126,5 +128,10 @@ export function withOwnerPin(owner,config,key,clock=Date.now) {
     denied();
   }
   return {authorizePage,authorizePost,close:()=>store.close(),
-    active:claims=>claims?.pinGeneration===undefined || claims.pinGeneration===store.generation()};
+    active:claims=>{
+      const active=claims?.pinGeneration===undefined || claims.pinGeneration===store.generation();
+      if(claims?.owner===config.accountDigest && claims.aud===config.serverOrigin && Number.isSafeInteger(claims.pinGeneration))
+        observeStage(config.accountDigest,active?'generationCurrent':'oldGenerationBlocked',[claims.pinGeneration],[active,claims.resource]);
+      return active;
+    }};
 }
