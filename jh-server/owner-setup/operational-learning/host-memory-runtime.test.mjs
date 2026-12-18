@@ -154,3 +154,19 @@ test('a busy host-memory store reports unavailability and recovers the unchanged
   assert.equal((await runtime.hostObserve(input)).duplicate, true);
   assert.equal(Object.keys((await store.read()).events).length, 2);
 });
+
+test('scoped recall yields only a fresh read receipt, including empty results',async t=>{
+  const {runtime,tools,store}=await fixture(t);
+  const before=await store.read();
+  const name='life_learning_host_context';
+  const read=operation=>runtime.invoke({name,requestId:'test-recall-'+operation},()=>tools.get(name).handler({domain:'orchestration',operation}));
+  const a=await read('assistant.handoff');
+  assert.equal(a.ok,true);
+  assert.equal(a.readTrace.axis,'T4');
+  assert.equal(a.readTrace.returnedEpisodes,0);
+  assert.equal(a.readTrace.returnedLessons,0);
+  assert.equal(a.readTrace.nativeDotMemoryVerified,false);
+  assert.notEqual(a.readTrace.readId,(await read('assistant.handoff')).readTrace.readId);
+  assert.equal((await read('assistant.other')).readTrace,undefined);
+  assert.deepEqual(await store.read(),before);
+});
