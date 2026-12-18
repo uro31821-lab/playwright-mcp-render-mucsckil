@@ -17,7 +17,7 @@ test('only scoped, recent receipts; index never attests a successful outcome',()
  assert.deepEqual(sourceIndex({events},{...query,domain:'device'},now),{});
 
 });
-test('server reads retained peer results on startup, authenticates, and exposes only summary',async t=>{
+test('server reads retained peer results on demand, authenticates, and exposes only summary',async t=>{
  const dir=await mkdtemp(path.join(tmpdir(),'owner-index-'));
  const previous=process.env.JH_HOST_MEMORY_BRIDGE;
  process.env.JH_HOST_MEMORY_BRIDGE='EXPLICIT_OWNER_HOST_MEMORY_V1';
@@ -31,6 +31,7 @@ test('server reads retained peer results on startup, authenticates, and exposes 
  assert.equal((await c.ask(request,session)).structuredContent.summary.retainedPeerResults,0);
  const x={...request,actor:'preparation',question:'필요 10개, 실입고 4개, 예정 2개면 지금 부족량은?',retryKey:'test-retry-123456789'};
  await c.ask(x,session);await c.ask(x,session);
+ assert.equal((await c.ask(request,session)).structuredContent.summary.retainedPeerResults,1);
  c.close();c=create();
  const summary=(await c.ask(request,session)).structuredContent.summary;
  assert.equal(summary.retainedPeerResults,1);
@@ -47,4 +48,37 @@ test('one case, release and two distinct source digests required for each group'
   assert.equal(count({a,b:{...b,operation:b.operation.slice(0,-1)+'9'}}),0);
   assert.equal(count({a,b,c:{...a,evidenceRefs:[a.evidenceRefs[0],'sha256:'+'5'.repeat(64)]}}),0);
  }
+});
+
+import {DatabaseSync} from 'node:sqlite';
+import {openSourceMonitor} from './source-index.mjs';
+import {observeStage} from './producer-events.mjs';
+import {FileLearningStore} from '../operational-learning/store.mjs';
+test('on-demand monitor never schedules or persists snapshots and keeps security events',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'scope-'));
+ const db=new DatabaseSync(':memory:');
+ const owner='test-monitor';
+ const prev=process.env.JH_HOST_MEMORY_BRIDGE;
+ process.env.JH_HOST_MEMORY_BRIDGE='EXPLICIT_OWNER_HOST_MEMORY_V1';
+ let monitor;
+ t.after(async()=>{monitor?.close();db.close();if(prev===undefined)delete process.env.JH_HOST_MEMORY_BRIDGE;else process.env.JH_HOST_MEMORY_BRIDGE=prev;await rm(dir,{recursive:true,force:true});});
+ db.exec("CREATE TABLE peer_requests(owner,received_at,reply);CREATE TABLE peer_role_work(owner,issued_at,result);CREATE TABLE source_rollup_v1(owner,summary);INSERT INTO source_rollup_v1 VALUES('test-monitor','unchanged')");
+ const timer=t.mock.method(globalThis,'setInterval',()=>{throw Error('unexpected timer')});
+ const read=t.mock.method(FileLearningStore.prototype,'read');
+ monitor=openSourceMonitor({accountDigest:owner,stateDir:dir},db);
+ assert.ok(monitor);assert.equal(timer.mock.callCount(),0);assert.equal(read.mock.callCount(),0);
+ const stages=()=>db.prepare('SELECT stage FROM jh_stage_v1').all().map(x=>x.stage).sort();
+ for(const stage of ['exploreReview','pcComplete','pcMatched','phoneFrameReferenced','selectionChecked','deviceApplied','deviceFailed','generationCurrent','authorizedRead','runtimeFiles','serverRevision'])observeStage(owner,stage,['ref'],'test');
+ assert.deepEqual(stages(),[]);
+ for(const stage of ['generationChanged','oldGenerationBlocked'])observeStage(owner,stage,['ref'],'test');
+ assert.deepEqual(stages(),['generationChanged','oldGenerationBlocked']);
+ const before=db.prepare('SELECT total_changes() AS n').get().n;
+ for(let i=1;i<=2;i++){
+  const s=(await monitor.status()).structuredContent.summary;
+  assert.equal(s.backgroundCollection,false);assert.equal(s.mode,'on_request');assert.equal(s.stageCapture,'security_only');
+  assert.equal(s.intervalMs,0);assert.equal(s.rollupWrites,false);assert.equal(read.mock.callCount(),i);
+ }
+ assert.equal(db.prepare('SELECT total_changes() AS n').get().n,before);
+ assert.equal(db.prepare('SELECT summary FROM source_rollup_v1').get().summary,'unchanged');
+ monitor.close();assert.ok((await monitor.status()).isError);
 });
