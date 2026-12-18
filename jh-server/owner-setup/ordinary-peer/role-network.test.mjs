@@ -192,3 +192,47 @@ test('document and period sources return the same findings from old and current 
     workInput:{periods:[{label:'가',start:1600,end:null},{label:'나',start:1650,end:null}]}}).structuredContent;
   assert.equal(unsure.availability,'unavailable');assert.equal(unsure.origin,'native');
 });
+
+const scoped={...original,actor:'statistics',requester:'preparation',purpose:'supplied numbers',question:'example-only-private'};
+test('scoped handoff emits minimal paired events only once after verified readback',t=>{
+  const {mesh,logs,setTime}=open(t);
+  const auth={client:'example-client',resource:'resource'};
+  const q=mesh.ask(scoped,auth).structuredContent;
+  assert.equal(q.status,'awaiting_role_work');
+  assert.equal(logs.length,1);
+  mesh.ask(scoped,auth);
+  const answer=finish(q,{text:'private reply for fixture'});
+  assert.equal(mesh.accept(answer,{client:'other'}).isError,true);
+  assert.equal(mesh.accept({...answer,returnToken:'0'.repeat(64)},auth).isError,true);
+  assert.equal(logs.length,1);
+  setTime(1400);
+  const result=mesh.accept(answer,auth).structuredContent;
+  const {peerTrace,...stored}=result;
+  assert.equal(peerTrace.hostWorkerVerified,false);
+  assert.equal(peerTrace.replyEnd,result.replyRef.slice(-5));
+  assert.equal(peerTrace.requestEnd,q.requestRef.slice(-5));
+  assert.deepEqual(peerTrace.events.map(e=>e.axis),['T5','T1','T4','T3','T5','T2','T3','T6']);
+  assert.deepEqual(peerTrace.events.map(e=>e.at),[1000,1000,1000,1000,1400,1400,1400,1400]);
+  assert.deepEqual(mesh.accept(answer,auth).structuredContent,stored);
+  assert.deepEqual(mesh.ask(scoped,auth).structuredContent,stored);
+  assert.equal(logs.length,2);
+  const [a,b]=logs.map(line=>JSON.parse(line.split('JH_PEER_TRACE_V1 ')[1]));
+  assert.deepEqual(b,peerTrace);
+  assert.equal(a.run,b.run);
+  assert.deepEqual(a.events,b.events.slice(0,4));
+  for(const secret of [q.requestRef,q.returnToken,scoped.question,scoped.purpose,answer.text,auth.client,scoped.retryKey,result.replyRef])
+    assert.ok(!logs.join('').includes(secret));
+});
+test('no opt-out or expired reply trace and no fabricated worker success',t=>{
+  const {mesh,logs,setTime}=open(t);
+  const first=mesh.ask({...scoped,purpose:'JH_NO_TRACE'}).structuredContent;
+  mesh.accept(finish(first));
+  assert.equal(logs.length,0);
+  const q=mesh.ask({...scoped,retryKey:'test-expired-pair-001'}).structuredContent;
+  setTime(901001);
+  assert.equal(mesh.accept(finish(q)).isError,true);
+  assert.equal(logs.length,1);
+  const other=mesh.ask({...scoped,retryKey:'test-unavailable-002'}).structuredContent;
+  const u=mesh.accept(finish(other,{basis:'unavailable'})).structuredContent;
+  assert.equal(u.peerTrace.events[6].code,'unavailable_recorded');
+});
