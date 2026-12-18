@@ -69,6 +69,18 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
   const finish=db.prepare('UPDATE peer_role_work SET result=? WHERE owner=? AND request_ref=? AND result IS NULL');
   const legacy=db.prepare('SELECT 1 AS used FROM peer_requests WHERE owner=? AND retry_hash=?');
   const token=row=>createHmac('sha256',key).update(JSON.stringify([row.owner,row.request_ref,row.fingerprint,row.actor,row.requester,row.issued_at])).digest('hex');
+  // Request-scoped bridge observations. Never claim to observe a host worker.
+  // Keep only unfinished pairs in memory, bounded by the existing role-work TTL.
+  const pendingTrace=new Map();
+  const observe=(axis,code)=>({axis,code,at:clock()});
+  function publish(row,phase,events,replyRef){
+    const packet={schema:'jh.peer.events.v1',source:'role-network',phase,
+      run:hash(row.request_ref).slice(0,20),requestEnd:row.request_ref.slice(-5),
+      ...(replyRef?{replyEnd:replyRef.slice(-5)}:{}),hostWorkerVerified:false,
+      events:events.map((e,i)=>({...e,seq:i+1}))};
+    try{recordTrial('JH_PEER_TRACE_V1 '+JSON.stringify(packet));}catch{}
+    return packet;
+  }
   function trace(row){
     if(!row.trial_question||!row.result)return;
     const result=JSON.parse(row.result);
@@ -98,6 +110,10 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     let payload;
     try{payload=inlinePayload(args);}catch{return invalid();}
     const at=clock();
+    for(const [id,v] of pendingTrace)if(v.until<=at)pendingTrace.delete(id);
+    const stages=args.requester==='preparation'&&args.actor==='statistics'&&payload.input===undefined&&
+      !/JH_NO_TRACE|기록\s*금지|추적\s*금지/.test(args.purpose)
+      ?[observe('T5','ask_received'),observe('T1','role_pair_validated')]:null;
     expire.run(at-maximumAge);
     const fingerprint=hash(JSON.stringify(canonical([args.actor,args.requester,args.question,args.purpose,payload.input??null,clientScope(claims)])));
     const retryHash=hash(args.retryKey??randomUUID());
@@ -105,6 +121,7 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     if(existing)return existing.fingerprint===fingerprint?read(existing):invalid();
     if(legacy.get(owner,retryHash))return invalid();
     if(size.get(owner).count>=maxRows)return busy();
+    stages?.push(observe('T4','retry_index_miss'));
     const ref=randomUUID();
     let result=null;
     if(args.actor==="preparation"&&payload.input===undefined){
@@ -121,6 +138,11 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     const row=byKey.get(owner,retryHash);
     if(row.fingerprint!==fingerprint)return invalid();
     if(fresh)trace(row);
+    if(fresh&&stages&&!row.result&&row.request_ref===ref){
+      stages.push(observe('T3','handoff_registered'));
+      pendingTrace.set(ref,{until:at+maximumAge,stages});
+      publish(row,'ask',stages);
+    }
     return read(row);
   }
   function accept(args,claims){
@@ -130,6 +152,9 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     if(!row||row.client_hash!==clientScope(claims)||args.actor!==row.actor||args.requester!==row.requester||
         typeof args.returnToken!=='string'||!/^[a-f0-9]{64}$/.test(args.returnToken)||
         !timingSafeEqual(Buffer.from(args.returnToken,'hex'),Buffer.from(token(row),'hex')))return invalid();
+    const pending=pendingTrace.get(row.request_ref);
+    const stages=pending&&pending.until>at&&!row.result
+      ?[...pending.stages,{axis:'T5',code:'return_received',at},observe('T2','scope_and_token_matched')]:null;
     const {basis,text,sourceRef}=args;
     if(!storedBases.has(basis)||!safeText(text,512)||
         (sourceRef!==undefined&&!safeText(sourceRef,192))||
@@ -143,7 +168,18 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
       const result=JSON.stringify(finalResult(row.request_ref,row.actor,row.requester,reply));
       const saved=finish.run(result,owner,row.request_ref);
       const current=byRef.get(owner,row.request_ref);
-      if(saved.changes)trace(current);
+      if(saved.changes){
+        trace(current);
+        pendingTrace.delete(row.request_ref);
+        if(stages&&current.result===result){
+          const stored=JSON.parse(current.result);
+          stages.push(observe('T3',basis==='unavailable'?'unavailable_recorded':'host_reply_recorded'),
+            observe('T6','stored_reply_readback_matched'));
+          const out=read(current);
+          out.structuredContent.peerTrace=publish(current,'return',stages,stored.replyRef);
+          return out;
+        }
+      }
       else if(!current||current.result===null)return invalid();
       else {
         const winner=JSON.parse(current.result);

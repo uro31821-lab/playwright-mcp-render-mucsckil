@@ -68,3 +68,18 @@ test('an already recorded legacy unavailable return is replayed with its origina
   const old=(await f.ask(unrelated)).structuredContent;assert.equal(old.replyRef,'past-receipt');assert.equal(old.text,unknownCount);
   assert.equal((await f.ask({...unrelated,question:'서기 17년 기록의 연도는 무엇인가요?'})).isError,true);
 });
+
+test('owner peer service returns a bridge trace for a new preparation handoff only',async t=>{
+  const f=fixture(t);
+  const args={requester:'preparation',actor:'statistics',purpose:'제공 수치 검산',question:'주어진 두 수의 차이만 계산해줘. 41에서 7을 빼면 얼마인가?',retryKey:'test-trace-bridge-001'};
+  const body=(await f.ask(args)).structuredContent;
+  assert.equal(body.status,'awaiting_role_work');
+  const {actor,requester,requestRef,returnToken}=body;
+  const answer={actor,requester,requestRef,returnToken,text:'41 - 7 = 34',basis:'conversation_material'};
+  const result=(await f.accept(answer)).structuredContent;
+  assert.equal(result.peerTrace.source,'role-network');
+  assert.equal(result.peerTrace.events.length,8);
+  assert.equal(result.peerTrace.hostWorkerVerified,false);
+  assert.equal((await f.accept(answer)).structuredContent.peerTrace,undefined);
+  assert.equal((await f.ask(args)).structuredContent.replyRef,result.replyRef);
+});
