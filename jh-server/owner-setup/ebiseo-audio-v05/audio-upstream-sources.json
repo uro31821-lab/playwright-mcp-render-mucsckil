@@ -162,8 +162,8 @@
     "owner-setup/jh168-mobile-unification/stage41-command-lifecycle-patch.mjs": "95986ef235a4af792e91c7ce4e5ba8f45b040b34ffef80b4a476524438c12d7f",
     "owner-setup/jh168-mobile-unification/stage44-device-focus-patch.mjs": "99d1f8347733b46a0671b31dd928fe9d662d51b68f5a19c7a8919237fb6d21a4",
     "owner-setup/jh168-mobile-unification/stage44-device-focus.mjs": "b1bb1a50695cee1d5b0b59a98603905b6dedd00c3f5cc9f801a9cc3ccaee3116",
-    "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": "ab331c7eb11230684ef9efe7d48f79b1a11a3ff12669aad1f0b9a8c3eac600ad",
-    "owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs": "3c897545149912ac539b595ab336e687a8b853f9b18c4b632df40233aa103cfd",
+    "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": "fbe83f0e322d60b24cfd6d86b03b84d294a3ec607784e0e48827b5a16846d93b",
+    "owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs": "7da282f142a4d2d4a9ef924b3ec7131a948daf5200683cfbf6da7be8e6028d61",
     "owner-setup/jh168-mobile-unification/stage61-right-pane-router.mjs": "84d96a004119fde7bd02ab22a5219c679c23b6eea3d82807ae17909d6b568a50",
     "owner-setup/jh168-mobile-unification/stage64-feature-fallback.mjs": "d2030721fbbaef949355a689c3d8ab1c2c6b945c6349e2e12170454e1f8b0734",
     "owner-setup/jh168-mobile-unification/stage66-verified-mobile-feature-profile.mjs": "c043407bc19e6c6fd38e15eced612870f680154d47a6edb29679fae1f25190c7",
@@ -438,5 +438,19 @@
       }
     },
     "scope": "64 bounded routes, atomic post-read admission, reclaim superseded idle references only. No TTL or authorization change."
+  },
+  "signedActionReview": {
+    "previousManifestSha256": "0fdf01c2a4a9663c1b10623d4d2410c60d4744a4a767e12303c1d89526361425",
+    "scope": "Bind non-Playwright provider to existing signed mobile actions and reclaim expired mappings. No policy or permission change.",
+    "files": {
+      "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": {
+        "previousSha256": "ab331c7eb11230684ef9efe7d48f79b1a11a3ff12669aad1f0b9a8c3eac600ad",
+        "reviewedSha256": "fbe83f0e322d60b24cfd6d86b03b84d294a3ec607784e0e48827b5a16846d93b"
+      },
+      "owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs": {
+        "previousSha256": "3c897545149912ac539b595ab336e687a8b853f9b18c4b632df40233aa103cfd",
+        "reviewedSha256": "7da282f142a4d2d4a9ef924b3ec7131a948daf5200683cfbf6da7be8e6028d61"
+      }
+    }
   }
 }
