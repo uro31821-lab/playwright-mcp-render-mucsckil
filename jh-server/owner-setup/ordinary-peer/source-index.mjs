@@ -60,48 +60,34 @@ import {FileLearningStore} from '../operational-learning/store.mjs';
 export function openSourceMonitor(config,db){
  if(process.env.JH_HOST_MEMORY_BRIDGE!=='EXPLICIT_OWNER_HOST_MEMORY_V1')return null;
  const owner=config.accountDigest;
- let busy=false,closed=false,timer,latest=null,fault=false;
+ let closed=false;
  try{
   const parent=lstatSync(config.stateDir);
   if(realpathSync(config.stateDir)!==config.stateDir||!parent.isDirectory()||(parent.mode&0o077)||parent.uid!==process.getuid?.())return null;
   const store=new FileLearningStore({file:path.join(config.stateDir,'operational-learning-v1.json'),ownerScope:'jh-owner:'+owner});
-  db.exec('CREATE TABLE IF NOT EXISTS source_rollup_v1(owner TEXT PRIMARY KEY, summary TEXT NOT NULL)');
-  const put=db.prepare('INSERT INTO source_rollup_v1(owner,summary) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET summary=excluded.summary WHERE summary<>excluded.summary');
   const count=db.prepare("SELECT (SELECT COUNT(*) FROM peer_requests WHERE owner=? AND received_at>=? AND reply IS NOT NULL)+(SELECT COUNT(*) FROM peer_role_work WHERE owner=? AND issued_at>=? AND result IS NOT NULL) AS n");
-  let producer;
-  try{producer=openProducer(db,owner);}catch{}
-  async function tick(){
-   if(busy||closed)return;
-   busy=true;
-   try{
-    try{producer?.expire();}catch{}
-    const state=await store.read();
-    if(closed)return;
-    const now=Date.now(),start=now-30*86400000;
-    const {sourceIndex:view}=sourceIndex(state,{domain:'orchestration',operation:'jh_source_index_v1',max_chars:16000},new Date(now).toISOString());
-    if(!view)throw Error('INDEX_MISSING');
-    view.retainedPeerResults=count.get(owner,new Date(start).toISOString(),owner,start).n;
-    try{view.flow=pendingSources(state,now,db,owner);}catch{view.flow={unavailable:true};}
-    put.run(owner,JSON.stringify(view));
-    latest={...view,sampledAt:now,intervalMs:30000};
-    fault=false;
-   }catch{fault=true;}finally{busy=false;}
-  }
-  const first=tick();
-  timer=setInterval(tick,30000);
-  timer.unref();
+  // No startup scan, rollup writes, background timer or routine event sink.
+  const security=openProducer(db,owner,undefined,{securityOnly:true});
+  const unavailable=()=>({isError:true,content:[{type:'text',text:'운영 증거 원장을 현재 확인할 수 없습니다.'}]});
   return {
-   close(){producer?.close();closed=true;clearInterval(timer);},
+   close(){closed=true;security?.close();},
    async status(){
-    await first;
-    if(fault||closed||!latest||Date.now()-latest.sampledAt>90000)
-     return {isError:true,content:[{type:'text',text:'운영 증거 원장을 현재 확인할 수 없습니다.'}]};
-    const summary=structuredClone(latest);
-    try{if(producer)summary.producers=producer.snapshot();}catch{summary.producerUnavailable=true;}
-    const text='운영 증거 수집 중. 원장 개정 '+summary.revision+' · 보관 중인 동료 회신 '+summary.retainedPeerResults+'건. 활동 기록은 인수 승인이 아닙니다.';
-    return {content:[{type:'text',text}],structuredContent:{status:'returned_to_model',requester:'development',actor:'assistant_management',
+    if(closed)return unavailable();
+    try{
+     const state=await store.read();
+     if(closed)return unavailable();
+     const now=Date.now(),start=now-30*86400000;
+     const {sourceIndex:view}=sourceIndex(state,{domain:'orchestration',operation:'jh_source_index_v1',max_chars:16000},new Date(now).toISOString());
+     if(!view)return unavailable();
+     const summary={...view,sampledAt:now,intervalMs:0,mode:'on_request',
+      backgroundCollection:false,rollupWrites:false,stageCapture:'security_only',
+      retainedPeerResults:count.get(owner,new Date(start).toISOString(),owner,start).n};
+     try{summary.flow=pendingSources(state,now,db,owner);}catch{summary.flow={unavailable:true};}
+     const text='운영 증거 자동 수집 중지. 요청 시에만 기존 기록을 조회합니다. 계정 보안 기록은 유지합니다.';
+     return {content:[{type:'text',text}],structuredContent:{status:'returned_to_model',requester:'development',actor:'assistant_management',
       origin:'native',operation:'source_monitor',basis:'server_source',scope:'active_tool_call',requestRef:randomUUID(),replyRef:randomUUID(),
       availability:'available',text,summary,finalDisplayVerified:false,peerWorkVerifiedExternally:false,originalQuestionVerified:false}};
+    }catch{return unavailable();}
    }
   };
  }catch{return null;}
