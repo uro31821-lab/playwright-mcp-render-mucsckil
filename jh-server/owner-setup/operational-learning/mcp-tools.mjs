@@ -1,5 +1,4 @@
 /** Owner-authenticated memory tools. They never dispatch a device action. */
-import { randomUUID } from 'node:crypto';
 import { learningCapacityDetails } from './state-capacity.mjs';
 
 export function registerLearningTools({ registerOAuthTool, z, textResult, getController }) {
@@ -11,17 +10,7 @@ export function registerLearningTools({ registerOAuthTool, z, textResult, getCon
     if (typeof controller?.[method] !== 'function') {
       return textResult({ ok: false, code: 'LEARNING_UNAVAILABLE', replayAllowed: false });
     }
-    try {
-      const result=await controller[method](...args);
-      if(method!=='hostContext'||result?.ok!==true||!Array.isArray(result.episodes)||!Array.isArray(result.lessons)||
-        args[0]?.domain!=='orchestration'||args[0]?.operation!=='assistant.handoff')return textResult(result);
-      // A completed, explicitly scoped host recall. No query text, stored material, owner or task identifiers.
-      const readTrace={schema:'jh.recall.v1',source:'life_learning_host_context',axis:'T4',readId:randomUUID(),
-        at:Date.now(),returnedEpisodes:result.episodes.length,returnedLessons:result.lessons.length,
-        nativeDotMemoryVerified:false};
-      try{console.info('JH_RECALL_V1 '+JSON.stringify(readTrace));}catch{}
-      return textResult({...result,readTrace});
-    }
+    try { return textResult(await controller[method](...args)); }
     catch (error) {
       const capacity = learningCapacityDetails(error);
       if (capacity) return textResult({ ok: false, code: 'LEARNING_CAPACITY_REACHED', capacity, replayAllowed: false });
