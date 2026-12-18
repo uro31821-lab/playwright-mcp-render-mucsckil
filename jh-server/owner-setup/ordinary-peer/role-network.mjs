@@ -52,7 +52,7 @@ function inlinePayload(args) {
   return {input:format.list ? {[format.list]:data} : data,question};
 }
 
-export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>console.info(line)) {
+export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>console.info(line), allRoles=false) {
   db.exec(`CREATE TABLE IF NOT EXISTS peer_return_keys(owner TEXT PRIMARY KEY, key BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS peer_role_work (
     owner TEXT NOT NULL, retry_hash TEXT NOT NULL, request_ref TEXT PRIMARY KEY,
@@ -111,7 +111,7 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     try{payload=inlinePayload(args);}catch{return invalid();}
     const at=clock();
     for(const [id,v] of pendingTrace)if(v.until<=at)pendingTrace.delete(id);
-    const stages=args.requester==='preparation'&&args.actor==='statistics'&&payload.input===undefined&&
+    const stages=(allRoles||(args.requester==='preparation'&&args.actor==='statistics'&&payload.input===undefined))&&
       !/JH_NO_TRACE|기록\s*금지|추적\s*금지/.test(args.purpose)
       ?[observe('T5','ask_received'),observe('T1','role_pair_validated')]:null;
     expire.run(at-maximumAge);
@@ -138,9 +138,20 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     const row=byKey.get(owner,retryHash);
     if(row.fingerprint!==fingerprint)return invalid();
     if(fresh)trace(row);
+    if(fresh&&stages&&row.result&&row.request_ref===ref&&row.result===result){
+      const stored=JSON.parse(result);
+      stages.push(observe('T3','server_calculation_returned'),observe('T6','stored_reply_readback_matched'));
+      const receipt=publish(row,'native',stages,stored.replyRef);
+      if(args.purpose.endsWith(' JH_TRACE_V2')){
+        const out=read(row);
+        out.structuredContent.peerTrace=receipt;
+        return out;
+      }
+    }
     if(fresh&&stages&&!row.result&&row.request_ref===ref){
       stages.push(observe('T3','handoff_registered'));
-      pendingTrace.set(ref,{until:at+maximumAge,stages});
+      pendingTrace.set(ref,{until:at+maximumAge,stages,attach:
+        (args.requester==='preparation'&&args.actor==='statistics')||args.purpose.endsWith(' JH_TRACE_V2')});
       publish(row,'ask',stages);
     }
     return read(row);
@@ -176,7 +187,8 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
           stages.push(observe('T3',basis==='unavailable'?'unavailable_recorded':'host_reply_recorded'),
             observe('T6','stored_reply_readback_matched'));
           const out=read(current);
-          out.structuredContent.peerTrace=publish(current,'return',stages,stored.replyRef);
+          const receipt=publish(current,'return',stages,stored.replyRef);
+          if(pending.attach)out.structuredContent.peerTrace=receipt;
           return out;
         }
       }

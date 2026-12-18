@@ -95,7 +95,12 @@ export function composePeer(source){
     if(!refresh)response='const issued=oauthTokenResponse56(rec.peer59);\n      if(rec.peer59)console.info("JH_PEER_OWNER_OAUTH CODE_EXCHANGED");\n      '+issue.replace('oauthTokenResponse56()','issued');
     out=one(out,block,'if(peerChannel&&!peerChannel.accepted(rec.peer59,p,'+refresh+')){res.writeHead(400).end(JSON.stringify({error:"invalid_grant"}));return;}\n      '+removal+'\n      '+response);
   }
-  return composeDeviceObservationRuntime(out);
+  const built=composeDeviceObservationRuntime(out);
+  // Minimal hosts may not install learning tools. Keep those hosts unchanged.
+  if(!built.includes('jhRegisterLearningTools56('))return built;
+  const registrationLine='jhRegisterLearningTools56({registerOAuthTool,z,textResult,getController:()=>jhLearningController56});';
+  const withMemory=one(built,registrationLine,registrationLine.replace('z,textResult,','z,textResult:value=>textResult(observeRecall439(value)),'));
+  return withMemory+'\nimport {observeRecall439} from "../ordinary-peer/peer-service.mjs";\n';
 }
 function sources(root,env){
   const camera=!!env.JH_KABISEO_CAMERA_ENABLE;

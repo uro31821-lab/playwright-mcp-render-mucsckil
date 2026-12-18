@@ -236,3 +236,46 @@ test('no opt-out or expired reply trace and no fabricated worker success',t=>{
   const u=mesh.accept(finish(other,{basis:'unavailable'})).structuredContent;
   assert.equal(u.peerTrace.events[6].code,'unavailable_recorded');
 });
+
+test('all ordered role pairs, no synthetic worker claims or replayed telemetry',t=>{
+  assert.equal(roleIds.length,41);
+  let count=0;
+  for(const requester of roleIds){
+    const db=new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE peer_requests(owner TEXT,retry_hash TEXT)');
+    const logs=[];
+    const mesh=openRoleNetwork(db,'fixture',()=>1000,line=>logs.push(line),true);
+    for(const actor of roleIds){
+      if(actor===requester)continue;
+      const args={requester,actor,question:'synthetic fixture',purpose:'role coverage JH_TRACE_V2',retryKey:'fixture-role-test-'+count++};
+      const q=mesh.ask(args).structuredContent;
+      assert.equal(q.status,'awaiting_role_work');
+      const a=finish(q,q.capability?{text:'unavailable',basis:'unavailable'}:{});
+      const result=mesh.accept(a).structuredContent;
+      const trace=result.peerTrace;
+      assert.equal(trace.hostWorkerVerified,false);
+      assert.equal(trace.events.length,8);
+      assert.equal(trace.events[6].code,q.capability?'unavailable_recorded':'host_reply_recorded');
+      assert.equal(trace.requestEnd,q.requestRef.slice(-5));
+      assert.equal(mesh.accept(a).structuredContent.peerTrace,undefined);
+      assert.equal(mesh.ask(args).structuredContent.replyRef,result.replyRef);
+    }
+    assert.equal(logs.length,80);
+    db.close();
+  }
+  assert.equal(count,1640);
+});
+test('native operations and opt-out never imply host work',()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE peer_requests(owner TEXT,retry_hash TEXT)');
+  const logs=[];
+  const mesh=openRoleNetwork(db,'fixture',()=>1000,line=>logs.push(line),true);
+  const request={actor:'pricing',requester:'shopping',purpose:'fixture JH_TRACE_V2',question:'fixture',
+    workInput:{offers:[{name:'A',price:10,quantity:5},{name:'B',price:12,quantity:4}]}};
+  const a=mesh.ask(request).structuredContent;
+  assert.equal(a.peerTrace.phase,'native');
+  assert.equal(a.peerTrace.hostWorkerVerified,false);
+  assert.equal(mesh.ask({...request,purpose:'fixture JH_NO_TRACE'}).structuredContent.peerTrace,undefined);
+  assert.equal(logs.length,1);
+  db.close();
+});

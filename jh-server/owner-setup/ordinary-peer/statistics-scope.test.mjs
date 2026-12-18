@@ -83,3 +83,24 @@ test('owner peer service returns a bridge trace for a new preparation handoff on
   assert.equal((await f.accept(answer)).structuredContent.peerTrace,undefined);
   assert.equal((await f.ask(args)).structuredContent.replyRef,result.replyRef);
 });
+
+import {observeRecall439} from './peer-service.mjs';
+test('only successful scoped host projections produce a content-free receipt',()=>{
+  const rows=[];
+  const send=value=>observeRecall439(value,line=>rows.push(line));
+  const result={schema:'jh.host-memory-context.v1',ok:true,readOnly:true,scope:{domain:'orchestration',operation:'assistant.handoff'},
+    episodes:[],lessons:[]};
+  for(const extra of [{scope:{}},{ok:false},{readOnly:false},{episodes:null},{schema:'other'}]){
+    const input={...result,...extra};
+    assert.equal(send(input),input);
+  }
+  assert.equal(rows.length,0);
+  const empty=send(result);
+  assert.equal(empty.readTrace.returnedEpisodes,0);
+  assert.equal(empty.readTrace.nativeDotMemoryVerified,false);
+  const found=send({...result,episodes:[{text:'private'}]});
+  assert.equal(found.readTrace.returnedEpisodes,1);
+  assert.notEqual(found.readTrace.readId,empty.readTrace.readId);
+  assert.doesNotMatch(rows.join(''),/private|assistant.handoff/);
+  assert.equal(result.readTrace,undefined);
+});

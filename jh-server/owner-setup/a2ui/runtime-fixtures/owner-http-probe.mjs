@@ -55,7 +55,9 @@ assert(generated.includes('registerTropicalA2uiTools({z,register,server,'));
 assert(generated.includes('registerOpsA2uiTools({z,register,server,'));
 assert(generated.includes('registerChoicesA2uiTools({z,register,server,'));
 assert(generated.includes('registerHandoffA2uiTools({z,register,server,service:()=>stationBridge,'));
-assert(generated.includes('function createMcp(peerRequest)'));
+// The display composition extends the authenticated peer factory and call site together.
+assert.equal(generated.split('function createMcp(peerRequest,input63){').length, 2);
+assert.equal(generated.split('const server=createMcp(req,{req,res,parsedBody,raw63});').length, 2);
 const {validateOwnerConfiguration, loadOwnerKey} = await imp('deployment/owner-config.mjs');
 const {takeStorageSecrets, materializeStorageKeys} = await imp('deployment/storage-secret-bridge.mjs');
 const {prepareOperationalStorage} = await imp('deployment/operational-service-entry.mjs');
@@ -125,7 +127,7 @@ try {
     const client = await connect(base, suffix, process.env.LIFE_HUB_TOKEN);
     const {tools} = await client.listTools();
     assert.deepEqual(tools.filter(tool => ![TOOL_NAME, TROPICAL_TOOL_NAME, OPS_TOOL_NAME, CHOICES_TOOL_NAME, RESOLVE_TOOL_NAME, DEVICE_TOOL_NAME, DEVICE_RESOLVE_TOOL_NAME, HANDOFF_TOOL_NAME, HANDOFF_RESOLVE_TOOL_NAME].includes(tool.name))
-      .map(tool => tool.name).sort(), contract.fullPeerToolNames);
+      .map(tool => tool.name).sort(), [...contract.fullPeerToolNames, 'life_android_compare_example_display', 'life_android_prepare_example_display'].sort());
     tropicalCatalogues += await checkTropicalCatalog({client, tools, enabled: tropicalEnabled,
       base, suffix, token: process.env.LIFE_HUB_TOKEN, ownerSubject: config.ownerSubject});
     opsCatalogues += await checkOpsCatalog({client, tools, enabled: opsEnabled,
