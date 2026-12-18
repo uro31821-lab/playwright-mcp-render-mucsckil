@@ -71,7 +71,7 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
  }
  return Object.freeze({
   async begin({originalReceiptRef}={}){
-   purge();if(states.size>=maxStates)return fail('STAGE61_ROUTE_STATE_CAPACITY');
+   purge();
    const result=await signed(originalReceiptRef),receipt=result?.stage61Router;
    const verified=verifyStage61Receipt(receipt,{provider:'ANDROID_WEB',action:'SNAPSHOT'});
    if(!verified.ok||receipt.outcome!=='READ_ONLY_VERIFIED'){
@@ -81,15 +81,20 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
    }
    const layout=layoutFromStage61Receipt(receipt);if(!layout)return fail('STAGE61_LAYOUT_FIELDS_INVALID');
    // Signed reads can complete concurrently. Recheck after the await without evicting live or spent tokens.
-   purge();if(states.size>=maxStates)return fail("STAGE61_ROUTE_STATE_CAPACITY");
+   purge();
    const click=clickScope(result);
    const readId=result.contextId??result.context_id;
-   if(readId)for(const previous of states.values()){
+   if(readId)for(const [oldToken,previous] of states){
     if(previous.contextId===readId){
      if(previous.inFlight||previous.spent)return fail('STAGE61_CLICK_ALREADY_RESERVED');
+     const unused=click && !previous.stopped && previous.click &&
+       previous.webOutcome==='NOT_RUN' && previous.computerOutcome==='NOT_RUN' &&
+       previous.approval.state==='NONE' && previous.screenConsent.state==='NONE';
      stop(previous,'STAGE61_CONTEXT_SUPERSEDED');
+     if(unused)states.delete(oldToken);
     }
    }
+   if(states.size>=maxStates)return fail('STAGE61_ROUTE_STATE_CAPACITY');
    const routeToken=token(),s={layout,scopeReceipt:{...receipt},click,contextId:click?.id,inFlight:false,spent:false,webOutcome:'NOT_RUN',computerOutcome:'NOT_RUN',stopped:false,successReceiptDigest:null,approval:emptyCheckpoint(),screenConsent:emptyCheckpoint(),createdAt:now(),expiresAt:now()+ttlMs};
    states.set(routeToken,s);return view(routeToken,s);
   },
