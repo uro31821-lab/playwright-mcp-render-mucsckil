@@ -111,3 +111,11 @@ test('248 fresh signed observations of one context reclaim only idle predecessor
  assert.equal(h.status({routeToken:a.routeToken}).ok,false);
  assert.notEqual(a.routeToken,b.routeToken);
 });
+for(const action of ['TYPE','BACK','SELECT_OPEN','SELECT_PICK']){
+ test('248 '+action+' binds signed Android-only scope',async()=>{
+  const h=make(),b=await h.begin({originalReceiptRef:'receipt-snapshot-01'});
+  const v=h.phonePayload({routeToken:b.routeToken,action,provider:'ANDROID_WEB'});
+  assert.equal(v.stage61Action,action);assert.equal(v.stage61PlaywrightMobileAvailable,false);
+  assert.equal(v.automaticReplay,false);assert.equal(v.replayAllowed,false);
+ });
+}
