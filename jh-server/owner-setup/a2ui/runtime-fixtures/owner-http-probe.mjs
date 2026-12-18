@@ -55,7 +55,9 @@ assert(generated.includes('registerTropicalA2uiTools({z,register,server,'));
 assert(generated.includes('registerOpsA2uiTools({z,register,server,'));
 assert(generated.includes('registerChoicesA2uiTools({z,register,server,'));
 assert(generated.includes('registerHandoffA2uiTools({z,register,server,service:()=>stationBridge,'));
-assert(generated.includes('function createMcp(peerRequest)'));
+// The display composition extends the authenticated peer factory and call site together.
+assert.equal(generated.split('function createMcp(peerRequest,input63){').length, 2);
+assert.equal(generated.split('const server=createMcp(req,{req,res,parsedBody,raw63});').length, 2);
 const {validateOwnerConfiguration, loadOwnerKey} = await imp('deployment/owner-config.mjs');
 const {takeStorageSecrets, materializeStorageKeys} = await imp('deployment/storage-secret-bridge.mjs');
 const {prepareOperationalStorage} = await imp('deployment/operational-service-entry.mjs');
