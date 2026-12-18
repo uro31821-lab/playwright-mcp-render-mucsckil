@@ -105,6 +105,52 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
       originalQuestionVerified:false,finalDisplayVerified:false,...reply};
   }
   const clientScope=claims=>hash(JSON.stringify([claims?.client??null,claims?.resource??null]));
+  // Isolated checks operate only on authenticated rows and pure supplied-input functions.
+  // Never call another worker, replay a write, or infer a chat or device identity.
+  function checked(row,args,payload,claims,tracked,repeat){
+    if(!row||row.client_hash!==clientScope(claims)||row.actor!==args.actor||row.requester!==args.requester)return invalid();
+    if(!tracked||!allRoles||!args.purpose.endsWith(' JH_TRACE_V2')||!row.result||payload.input===undefined)return read(row);
+    let result;
+    try{result=JSON.parse(row.result);}catch{return invalid();}
+    const checks=[];
+    const runCheck=(role,fn)=>{
+      let status='hold',attempts=0;
+      for(let i=0;i<2;i++){
+        attempts++;
+        try{
+          if(!fn())break;
+          status=i?'recovered':'matched';
+          break;
+        }catch(e){
+          if(!['SQLITE_BUSY','SQLITE_LOCKED','ETIMEDOUT','ECONNRESET'].includes(e?.code)&&
+             !(e?.code==='ERR_SQLITE_ERROR'&&[5,6].includes(e.errcode)))break;
+        }
+      }
+      checks.push({role,status,attempts,at:clock()});
+    };
+    const bound=result.requestRef===row.request_ref&&result.actor===row.actor&&result.requester===row.requester&&
+      result.origin==='native'&&result.basis==='server_calculation'&&result.status==='returned_to_model'&&
+      typeof result.replyRef==='string'&&result.requestRef!==result.replyRef;
+    if(!bound)return invalid();
+    // Both guards are enforced independently.
+    runCheck('R1',()=>{
+      const second=byRef.get(owner,row.request_ref);
+      return !!second&&second.client_hash===row.client_hash&&second.fingerprint===row.fingerprint&&
+        second.retry_hash===row.retry_hash&&second.result===row.result&&second.issued_at===row.issued_at;
+    });
+    runCheck('R2',()=>{
+      const again=calculate(args.actor,payload.input);
+      return again.operation===result.operation&&again.text===result.text&&
+        (again.availability??'available')===result.availability;
+    });
+    const proof={schema:'jh.role.check.v1',run:hash(row.request_ref).slice(0,20),replyEnd:result.replyRef.slice(-5),
+      repeat,checks,scope:'storage_and_determinism'};
+    try{console.info('JH_ROLE_CHECK_V1 '+JSON.stringify(proof));}catch{}
+    if(checks.some(c=>c.status==='hold'))return failure('저장된 요청이나 계산 결과가 일치하지 않아 확인을 보류했습니다.');
+    const response=read(row);
+    response.structuredContent.roleChecks=proof;
+    return response;
+  }
   function ask(args,claims){
     if(!roleCatalog.has(args.requester)||!roleCatalog.has(args.actor)||args.actor===args.requester)return invalid();
     let payload;
@@ -118,7 +164,7 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     const fingerprint=hash(JSON.stringify(canonical([args.actor,args.requester,args.question,args.purpose,payload.input??null,clientScope(claims)])));
     const retryHash=hash(args.retryKey??randomUUID());
     const existing=byKey.get(owner,retryHash);
-    if(existing)return existing.fingerprint===fingerprint?read(existing):invalid();
+    if(existing)return existing.fingerprint===fingerprint?checked(existing,args,payload,claims,stages,true):invalid();
     if(legacy.get(owner,retryHash))return invalid();
     if(size.get(owner).count>=maxRows)return busy();
     stages?.push(observe('T4','retry_index_miss'));
@@ -141,9 +187,11 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     if(fresh&&stages&&row.result&&row.request_ref===ref&&row.result===result){
       const stored=JSON.parse(result);
       stages.push(observe('T3','server_calculation_returned'),observe('T6','stored_reply_readback_matched'));
+      const validated=checked(row,args,payload,claims,stages,false);
+      if(validated.isError)return validated;
       const receipt=publish(row,'native',stages,stored.replyRef);
       if(args.purpose.endsWith(' JH_TRACE_V2')){
-        const out=read(row);
+        const out=validated;
         out.structuredContent.peerTrace=receipt;
         return out;
       }

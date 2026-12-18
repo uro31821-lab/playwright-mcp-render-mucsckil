@@ -279,3 +279,49 @@ test('native operations and opt-out never imply host work',()=>{
   assert.equal(logs.length,1);
   db.close();
 });
+
+test('R1 and R2 validate the persisted binding and the pure result separately, including replay',t=>{
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec('CREATE TABLE peer_requests(owner TEXT,retry_hash TEXT)');
+ const mesh=openRoleNetwork(db,'owner',()=>1000,()=>{},true);
+ const q={...original,actor:'revenue',purpose:'test JH_TRACE_V2',workInput:{actualWorkdays:3,totalWorkdays:5,cumulativeRevenue:10}};
+ const first=mesh.ask(q).structuredContent;
+ assert.deepEqual(first.roleChecks.checks.map(c=>[c.role,c.status]),[['R1','matched'],['R2','matched']]);
+ assert.equal(first.roleChecks.run,first.peerTrace.run);
+ const second=mesh.ask(q).structuredContent;
+ assert.equal(second.roleChecks.repeat,true);
+ assert.equal(second.replyRef,first.replyRef);
+ assert.equal(second.peerTrace,undefined);
+ assert.equal(mesh.ask({...q,workInput:{...q.workInput,totalWorkdays:6}}).isError,true);
+ assert.equal(mesh.ask({...q,purpose:'test JH_NO_TRACE',retryKey:'other-role-no-trace'}).structuredContent.roleChecks,undefined);
+ const bad=JSON.parse(db.prepare('SELECT result FROM peer_role_work WHERE request_ref=?').get(first.requestRef).result);
+ bad.text='incorrect';
+ db.prepare('UPDATE peer_role_work SET result=? WHERE request_ref=?').run(JSON.stringify(bad),first.requestRef);
+ assert.equal(mesh.ask(q).isError,true);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM peer_role_work').get().n,2);
+});
+test('R1 retries a transient read once but holds a wrong binding without a write retry',t=>{
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec('CREATE TABLE peer_requests(owner TEXT,retry_hash TEXT)');
+ let calls=0;
+ const storage={exec:s=>db.exec(s),prepare:s=>{
+  const stmt=db.prepare(s);
+  if(!s.startsWith('SELECT * FROM peer_role_work WHERE owner=? AND request_ref=?'))return stmt;
+  return {get(...args){
+   if(++calls===1)throw Object.assign(Error(),{code:'SQLITE_BUSY'});
+   const row=stmt.get(...args);
+   return calls===2?row:{...row,fingerprint:'wrong'};
+  }};
+ }};
+ const mesh=openRoleNetwork(storage,'owner',()=>1000,()=>{},true);
+ const q={...original,actor:'revenue',purpose:'test JH_TRACE_V2',workInput:{actualWorkdays:3,totalWorkdays:5,cumulativeRevenue:10}};
+ const a=mesh.ask(q).structuredContent.roleChecks.checks;
+ assert.equal(a[0].status,'recovered');
+ assert.equal(a[0].attempts,2);
+ assert.equal(a[1].status,'matched');
+ assert.equal(mesh.ask(q).isError,true);
+ assert.equal(calls,3);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM peer_role_work').get().n,1);
+});
