@@ -168,3 +168,16 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
   }
   return {ask,accept,close:()=>{monitor?.close();db.close()}};
 }
+
+// Observe a successful scoped projection at the peer host's output boundary.
+// The upstream memory implementation and the supplied content stay untouched.
+export function observeRecall439(result, record=line=>console.info(line)){
+  if(result?.schema!=='jh.host-memory-context.v1'||result.ok!==true||result.readOnly!==true||
+    result.scope?.domain!=='orchestration'||result.scope?.operation!=='assistant.handoff'||
+    !Array.isArray(result.episodes)||!Array.isArray(result.lessons))return result;
+  const readTrace={schema:'jh.recall.v1',source:'life_learning_host_context',axis:'T4',readId:randomUUID(),
+    at:Date.now(),returnedEpisodes:result.episodes.length,returnedLessons:result.lessons.length,
+    nativeDotMemoryVerified:false};
+  try{record('JH_RECALL_V1 '+JSON.stringify(readTrace));}catch{}
+  return {...result,readTrace};
+}
