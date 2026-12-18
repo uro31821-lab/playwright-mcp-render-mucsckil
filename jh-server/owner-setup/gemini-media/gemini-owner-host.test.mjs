@@ -312,7 +312,15 @@ try {
       rawCatalogCount = tools.length;
       if (process.env.JH_PEER_PREPARATION_NOTICE_JSON) {
         const contract = JSON.parse(readFileSync(ROOT + '/catalog-diagnostics/catalog-contract.fixture.json', 'utf8'));
-        assert.deepEqual(tools.map(tool => tool.name).sort(), contract.fullPeerToolNames);
+        const display = ['life_android_prepare_example_display', 'life_android_compare_example_display'];
+        assert.deepEqual(tools.map(tool => tool.name).sort(), [...contract.fullPeerToolNames, ...display].sort());
+        for (const name of display) {
+          const item = tools.find(t => t.name === name);
+          const fields = name === display[0] ? ['command_id'] : ['command_id', 'task_digest'];
+          assert.deepEqual(Object.keys(item.inputSchema.properties).sort(), fields);
+          assert.deepEqual([...item.inputSchema.required].sort(), fields);
+          assert.equal(item.annotations.readOnlyHint, true);
+        }
         assert(contract.preservedToolNames.every(name => tools.some(tool => tool.name === name)),
           'every original 93 tool name must remain registered');
         for (const [name, expectedHash] of Object.entries(contract.changedDescriptionSha256)) {
