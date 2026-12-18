@@ -26,7 +26,7 @@ const publicCheckpoint=c=>Object.freeze({state:c.state,action:c.action,taskDiges
  * prompts and bind the caller-supplied exact one-shot request/grant to the
  * already-authorized Stage61 route. The Android device remains the authority.
  */
-export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1000,maxStates=16}={}){
+export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1000,maxStates=64}={}){
  if(typeof readOriginalSignedResult!=='function')throw new TypeError('ORIGINAL_SIGNED_RESULT_READER_REQUIRED');
  const states=new Map();
  const purge=()=>{const t=now();for(const [k,v] of states)if(t>=v.expiresAt)states.delete(k);};
@@ -80,6 +80,8 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
     return fail(verified.ok?'STAGE61_INITIAL_READ_REQUIRED':verified.code);
    }
    const layout=layoutFromStage61Receipt(receipt);if(!layout)return fail('STAGE61_LAYOUT_FIELDS_INVALID');
+   // Signed reads can complete concurrently. Recheck after the await without evicting live or spent tokens.
+   purge();if(states.size>=maxStates)return fail("STAGE61_ROUTE_STATE_CAPACITY");
    const click=clickScope(result);
    const readId=result.contextId??result.context_id;
    if(readId)for(const previous of states.values()){

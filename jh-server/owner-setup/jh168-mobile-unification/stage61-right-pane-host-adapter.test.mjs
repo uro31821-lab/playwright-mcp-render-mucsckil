@@ -86,3 +86,20 @@ test('screen consent request status and capture use exact same grant',async()=>{
 
 test('approval status cannot cross task scope even with the original request token',async()=>{const h=make(),b=await computerReady(h);await h.recordControl({routeToken:b.routeToken,control:'ACTION_APPROVAL_REQUEST',originalReceiptRef:'approval-request-01',action:'CLICK',taskId:'task_click_01'});assert.equal(h.controlPlan({routeToken:b.routeToken,control:'ACTION_APPROVAL_STATUS',action:'CLICK',taskId:'other_task_01',requestToken}).code,'STAGE61_APPROVAL_SCOPE_MISMATCH');});
 test('screen consent status and capture cannot cross task scope',async()=>{const h=make(),b=await computerReady(h);await h.recordControl({routeToken:b.routeToken,control:'SCREEN_CONSENT_REQUEST',originalReceiptRef:'consent-request-01',action:'CLICK',taskId:'task_click_01'});assert.equal(h.controlPlan({routeToken:b.routeToken,control:'SCREEN_CONSENT_STATUS',action:'CLICK',taskId:'other_task_01',requestToken:consentRequest}).code,'STAGE61_SCREEN_CONSENT_SCOPE_MISMATCH');await h.recordControl({routeToken:b.routeToken,control:'SCREEN_CONSENT_STATUS',originalReceiptRef:'consent-status-ready-01',action:'CLICK',taskId:'task_click_01',requestToken:consentRequest});assert.equal(h.controlPlan({routeToken:b.routeToken,control:'CAPTURE_FRAME',action:'CLICK',taskId:'other_task_01',grantToken:consentGrant}).code,'STAGE61_SCREEN_CONSENT_SCOPE_MISMATCH');});
+
+test('248 sustained burst of 64 observations preserves first live lease, bounds 65th',async()=>{
+ const h=make(),start=()=>h.begin({originalReceiptRef:'receipt-snapshot-01'});
+ const first=await start();
+ for(let i=2;i<=64;i++)assert.equal((await start()).ok,true,'observation '+i);
+ assert.equal((await start()).code,'STAGE61_ROUTE_STATE_CAPACITY');
+ assert.equal(h.plan({routeToken:first.routeToken,action:'CLICK'}).provider,'ANDROID_WEB');
+ h.discard({routeToken:first.routeToken});
+ assert.equal((await start()).ok,true);
+ assert.equal(h.plan({routeToken:first.routeToken,action:'CLICK'}).code,'STAGE61_ROUTE_STATE_NOT_FOUND');
+});
+test('248 concurrent signed reads cannot overbook a single slot',async()=>{
+ const h=createStage61HostAdapter({maxStates:1,readOriginalSignedResult:async ref=>store.get(ref)});
+ const results=await Promise.all(Array.from({length:5},()=>h.begin({originalReceiptRef:'receipt-snapshot-01'})));
+ assert.equal(results.filter(x=>x.ok).length,1);
+ assert.equal(results.filter(x=>x.code==='STAGE61_ROUTE_STATE_CAPACITY').length,4);
+});
