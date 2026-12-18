@@ -15,7 +15,8 @@ function read(file){
   return readFileSync(file,'utf8');
 }
 export function composePeer(source){
-  let out='import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
+  let out='import {observeRecall439} from "../ordinary-peer/peer-service.mjs";\n'+
+    'import {createOwnerChannel,rejectOwnerVerification} from "../ordinary-peer/owner-channel.mjs";\n'+
     'import {registerA2uiTools} from "../a2ui/bridge.mjs";\n'+
     'import {chatFirstToolRegistration,chatFirstToolHandler} from "../a2ui/chat-first.mjs";\n'+
     'import {registerTropicalA2uiTools} from "../a2ui/tropical/bridge.mjs";\n'+
@@ -35,6 +36,8 @@ export function composePeer(source){
     '  if(notebookBridge && await notebookBridge.worker(req,res))return;\n'+route);
   out=one(out,'function createMcp(){','function createMcp(peerRequest){');
   out=one(out,'const server=createMcp();','const server=createMcp(req);');
+  const memoryRegistration='jhRegisterLearningTools56({registerOAuthTool,z,textResult,getController:()=>jhLearningController56});';
+  out=one(out,memoryRegistration,memoryRegistration.replace('z,textResult,','z,textResult:value=>textResult(observeRecall439(value)),'));
   const registration='  jhAudioHost56.register({z,registerOAuthTool});';
   out=one(out,registration,registration+`
   if(peerChannel){
