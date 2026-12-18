@@ -120,10 +120,10 @@ export function createStage61HostAdapter({readOriginalSignedResult,ttlMs=10*60*1
    if(s.stopped||s.inFlight)return fail('STAGE61_ROUTE_STATE_STOPPED');
    const planned=routeStage61({action,layout:s.layout,webOutcome:s.webOutcome,computerOutcome:s.computerOutcome});
    if(planned.provider!==provider||!planned.allowed)return fail('STAGE61_PROVIDER_NOT_AUTHORIZED');
-   // Attest only the ordinary web click on the reviewed Android-only provider chain.
-   const click=planned.action==='CLICK'&&provider==='ANDROID_WEB';
+   // Attest the exact signed web actions on the reviewed Android-only provider chain.
+   const click=['CLICK','SELECT_OPEN','SELECT_PICK','TYPE','BACK'].includes(planned.action)&&provider==='ANDROID_WEB';
    if(click){
-    const chain=stage64FeatureDefinition('CLICK')?.android;
+    const chain=stage64FeatureDefinition(planned.action)?.android;
     if(!Array.isArray(chain)||chain.length!==2||chain[0]!=='ANDROID_WEB'||chain[1]!=='ANDROID_COMPUTER_USE')
      return fail('STAGE61_CLICK_ROUTE_CHANGED');
    }

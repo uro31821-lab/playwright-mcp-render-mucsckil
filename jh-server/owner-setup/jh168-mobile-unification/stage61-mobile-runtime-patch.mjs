@@ -161,12 +161,12 @@ const HELPER=String.raw`
     try{
       const keys=Reflect.ownKeys(p);
       const expected=["action","command","contextId","requestId","stage61Action",
-        "stage61ComputerOutcome","stage61RouteSchema",
+        "stage61ComputerOutcome","stage61PlaywrightMobileAvailable","stage61RouteSchema",
         "stage61WebOutcome","targetItemRef"];
       const names=keys.every(value=>typeof value==="string")?keys.slice().sort():[];
       const plain=names.every(name=>{const d=Object.getOwnPropertyDescriptor(p,name);
         return !!d&&Object.hasOwn(d,"value")&&d.enumerable===true;});
-      if(names.length!==expected.length||names.some((value,index)=>value!==expected[index])||!plain||
+      if(p.stage61PlaywrightMobileAvailable!==false||names.length!==expected.length||names.some((value,index)=>value!==expected[index])||!plain||
         !/^ssc_[a-f0-9]{32}$/.test(p.contextId)||!/^[a-f0-9]{32}$/.test(p.requestId)||
         !/^item_[a-f0-9]{16}$/.test(p.targetItemRef)||p.action!=="CLICK"||
         p.command!=="오른쪽 화면에서 지정 선택 메뉴 열기"||
@@ -187,7 +187,7 @@ const HELPER=String.raw`
         return {intended:true,ok:false,code:"OWNER_SELECT_OPEN_ROUTE_NOT_READY",routeToken};
       const phone=jhStage61Host56.phonePayload({routeToken,action:"SELECT_OPEN",provider:"ANDROID_WEB"});
       if(phone.ok!==true||phone.routeToken!==routeToken||phone.replayAllowed!==false||
-        phone.automaticReplay!==false||phone.stage61RouteSchema!==p.stage61RouteSchema||
+        phone.automaticReplay!==false||phone.stage61PlaywrightMobileAvailable!==false||phone.stage61RouteSchema!==p.stage61RouteSchema||
         phone.stage61Action!==p.stage61Action||phone.stage61WebOutcome!==p.stage61WebOutcome||
         phone.stage61ComputerOutcome!==p.stage61ComputerOutcome)
         return {intended:true,ok:false,code:"OWNER_SELECT_OPEN_ROUTE_NOT_READY",routeToken};
@@ -203,12 +203,12 @@ const HELPER=String.raw`
     try{
       const keys=Reflect.ownKeys(p);
       const expected=["action","command","contextId","requestId","stage61Action",
-        "stage61ComputerOutcome","stage61RouteSchema",
+        "stage61ComputerOutcome","stage61PlaywrightMobileAvailable","stage61RouteSchema",
         "stage61WebOutcome","targetItemRef"];
       const names=keys.every(value=>typeof value==="string")?keys.slice().sort():[];
       const plain=names.every(name=>{const d=Object.getOwnPropertyDescriptor(p,name);
         return !!d&&Object.hasOwn(d,"value")&&d.enumerable===true;});
-      if(names.length!==expected.length||names.some((value,index)=>value!==expected[index])||!plain||
+      if(p.stage61PlaywrightMobileAvailable!==false||names.length!==expected.length||names.some((value,index)=>value!==expected[index])||!plain||
         !/^ssc_[a-f0-9]{32}$/.test(p.contextId)||!/^[a-f0-9]{32}$/.test(p.requestId)||
         !/^item_[a-f0-9]{16}$/.test(p.targetItemRef)||p.action!=="CLICK"||
         p.command!=="오른쪽 화면에서 새로 확인한 옵션 선택"||
@@ -230,7 +230,7 @@ const HELPER=String.raw`
         return {intended:true,ok:false,code:"OWNER_SELECT_PICK_ROUTE_NOT_READY",routeToken};
       const phone=jhStage61Host56.phonePayload({routeToken,action:"SELECT_PICK",provider:"ANDROID_WEB"});
       if(phone.ok!==true||phone.routeToken!==routeToken||phone.replayAllowed!==false||
-        phone.automaticReplay!==false||phone.stage61RouteSchema!==p.stage61RouteSchema||
+        phone.automaticReplay!==false||phone.stage61PlaywrightMobileAvailable!==false||phone.stage61RouteSchema!==p.stage61RouteSchema||
         phone.stage61Action!==p.stage61Action||phone.stage61WebOutcome!==p.stage61WebOutcome||
         phone.stage61ComputerOutcome!==p.stage61ComputerOutcome)
         return {intended:true,ok:false,code:"OWNER_SELECT_PICK_ROUTE_NOT_READY",routeToken};
@@ -318,6 +318,13 @@ const HELPER=String.raw`
     const contextId=String(result?.contextId||result?.context_id||"");
     const validContext=/^ssc_[a-f0-9]{32}$/.test(contextId);
     if(validContext){
+      for(const [id,token] of jhStage61ContextRoute56){
+        if(jhStage61Host56.status({routeToken:token}).ok)continue;
+        jhStage61ContextRoute56.delete(id);
+        jhStage61ContextItems56.delete(id);
+        jhStage61ContextTask56.delete(id);
+        jhStage61PreparedPick56.delete(token);
+      }
       jhStage61ContextRoute56.set(contextId,state.routeToken);
       jhStage61RememberFreshContextItems56(result);
     }
@@ -357,6 +364,12 @@ const HELPER=String.raw`
         return {ok:false,code:"STAGE61_CLICK_CONTEXT_UNVERIFIED",automaticReplay:false};
       const reserved=jhStage61Host56.reserveWebClick({routeToken,requestId:payload.requestId,contextId:payload.contextId,targetItemRef:payload.targetItemRef});
       if(reserved.ok!==true)return reserved;
+      payload.stage61PlaywrightMobileAvailable=phone.stage61PlaywrightMobileAvailable;
+    }
+    if(["SELECT_OPEN","SELECT_PICK","TYPE","BACK"].includes(stageAction)){
+      if(phone.stage61Action!==stageAction||phone.stage61PlaywrightMobileAvailable!==false||
+         Object.prototype.hasOwnProperty.call(payload,"stage61PlaywrightMobileAvailable"))
+        return {ok:false,code:"STAGE61_MOBILE_SCOPE_UNVERIFIED",automaticReplay:false};
       payload.stage61PlaywrightMobileAvailable=phone.stage61PlaywrightMobileAvailable;
     }
     Object.assign(payload,{
