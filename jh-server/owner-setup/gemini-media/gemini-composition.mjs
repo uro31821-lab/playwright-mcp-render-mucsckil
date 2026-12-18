@@ -1,3 +1,4 @@
+import {installDisplay,reverseDisplay} from '../chrome-display/composition.mjs';
 /** Additive composition AFTER all existing exact-source/security guards.
  * The signed Android catalog, original OAuth registrar and old tools are unchanged.
  */
@@ -47,7 +48,7 @@ export function patchGeminiMediaRuntime56(source) {
     .replace(EVIDENCE_ANCHOR, REGISTRATION + EVIDENCE_ANCHOR);
   const result = patchCatalogResponse56(composed);
   if (reverseCatalogResponse56(result).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
-  return result;
+  return installDisplay(result);
 }
 
 /** The supplementary layer must reverse to the complete attested parent. */
@@ -55,7 +56,7 @@ export function reverseGeminiMediaRuntime56(source) {
   if (typeof source !== 'string' || [IMPORT, SLOT, STATION_ROUTE, REGISTRATION].some(part => count(source, part) !== 1)) {
     throw Error('GEMINI_COMPOSITION_REVERSE_ANCHOR_CHANGED');
   }
-  const original = reverseCatalogResponse56(source).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
+  const original = reverseCatalogResponse56(reverseDisplay(source)).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
   if (patchGeminiMediaRuntime56(original) !== source) throw Error('GEMINI_COMPOSITION_REVERSE_SCOPE_CHANGED');
   return original;
 }
