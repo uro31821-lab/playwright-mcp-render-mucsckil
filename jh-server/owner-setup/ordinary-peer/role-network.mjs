@@ -1,3 +1,4 @@
+import {resolveSuppliedPreferenceState} from './preference-revisions.mjs';
 import {shortage} from './preparation-quantity.mjs';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {roleCatalog} from './role-catalog.mjs';
@@ -146,9 +147,91 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     const proof={schema:'jh.role.check.v1',run:hash(row.request_ref).slice(0,20),replyEnd:result.replyRef.slice(-5),
       repeat,checks,scope:'storage_and_determinism'};
     try{console.info('JH_ROLE_CHECK_V1 '+JSON.stringify(proof));}catch{}
+    // Emit only a closed vocabulary of actions. Never log inputs, choices or user text.
+    const daily={schema:'jh.daily.v1',run:proof.run,replyEnd:proof.replyEnd,repeat,actions:[]};
+    const advice={};
+    const mark=(role,code,status='done')=>daily.actions.push({role,code,status});
+    const input=payload.input;
+    const ready=result.availability==='available';
+    const held=checks.some(c=>c.status==='hold');
+    mark('R3','client_bound_read_only',held?'hold':'done');
+    if(!held){
+      mark('R6','distinct_peer_result',ready?'done':'hold');
+      mark('R8','calculation_readback');
+      if(args.purpose.includes('JH_AFTER=')){
+        const id=args.purpose.match(/(?:^| )JH_AFTER=([0-9a-f-]{36}) JH_TRACE_V2$/)?.[1];
+        let linked=false;
+        if(id&&id!==row.request_ref){
+          try{
+            const prev=byRef.get(owner,id);
+            if(prev&&prev.requester===row.requester&&prev.client_hash===row.client_hash&&prev.issued_at<=row.issued_at&&prev.issued_at>clock()-maximumAge){
+              const prior=JSON.parse(prev.result);
+              linked=prior?.requestRef===id&&prior.origin==='native'&&prior.availability==='available'&&prior.status==='returned_to_model';
+            }
+          }catch{}
+        }
+        mark('R9','prior_step_readback',linked?'done':'hold');
+        if(linked)advice.previousRun=hash(id).slice(0,20);
+      }
+      if(repeat){
+        mark('R4','prior_receipt_read');
+        mark('R9','resume_same_request');
+        mark('R11','deduplicated_retry');
+      }
+      if(checks.some(c=>c.status==='recovered'))mark('R11','transient_read_recovered');
+      if(args.actor==='personal'){
+        const state=resolveSuppliedPreferenceState(input);
+        const known=['set','withdrawn'].includes(state.effective.kind);
+        mark('R4','resolve_supplied_records',known?'done':'hold');
+        mark('R5','apply_scoped_preference',state.effective.kind==='set'?'done':'hold');
+        if(known)advice.preference=state.effective.detail;
+      }
+      if(args.actor==='suggestion'){
+        const {route,workRecords}=input;
+        const tasks=new Set(workRecords.filter(r=>r.source==='field'&&r.returned===true&&
+          r.from===route.from&&r.to===route.to&&r.context===route.context).map(r=>r.task));
+        advice.review=tasks.size>=2?'review_repeated_route':'insufficient_repeats';
+        mark('R15','review_repeated_collaboration',tasks.size>=2?'done':'hold');
+      }
+      if(args.actor==='shopping'){
+        const total=BigInt(input.dailyUse)*BigInt(input.horizonDays),size=BigInt(input.packSize);
+        const gap=total>BigInt(input.stock)?total-BigInt(input.stock):0n;
+        const packs=(gap+size-1n)/size;
+        const reported=result.text.match(/ ([0-9,]+)묶음입니다\.$/)?.[1]?.replaceAll(',','');
+        const valid=String(packs)===reported&&packs*size>=gap&&(packs===0n||(packs-1n)*size<gap);
+        mark('R10','pack_boundary',valid?'done':'hold');
+        if(valid){
+          advice.plan={total:Number(total),shortage:Number(gap),packs:Number(packs),remaining:Number(BigInt(input.stock)+packs*size-total)};
+          mark('R7','stock_coverage_plan');
+          advice.summary=String(packs)+'묶음 준비 시 기간 종료 후 잔여 수량 '+advice.plan.remaining;
+        }
+      }
+      if(args.actor==='billing'){
+        const a=input.baselineCosts-input.baselineRefunds,b=input.alternativeCosts-input.alternativeRefunds;
+        const delta=BigInt(input.baselineCosts)+BigInt(input.alternativeRefunds)-BigInt(input.alternativeCosts)-BigInt(input.baselineRefunds);
+        const valid=BigInt(a-b)===delta&&result.text.includes('현재 '+a.toLocaleString('ko-KR')+'원, 대안 '+b.toLocaleString('ko-KR')+'원');
+        mark('R10','refund_crosscheck',valid?'done':'hold');
+        if(valid){
+          advice.choice=a===b?'tie':a<b?'baseline':'alternative';
+          advice.summary='동일 조건 기준 '+(a===b?'순지출 동일':(a<b?'기존':'대안')+' 선택 시 '+Math.abs(a-b).toLocaleString('ko-KR')+'원 절감');
+          mark('R13','net_cost_choice');
+        }
+      }
+      if(args.actor==='pricing'&&input.offers.length>1){
+        const ranked=[...input.offers].sort((a,b)=>Number(BigInt(a.price)*BigInt(b.quantity)-BigInt(b.price)*BigInt(a.quantity)));
+        const best=ranked[0];
+        advice.lowest=ranked.filter(o=>BigInt(o.price)*BigInt(best.quantity)===BigInt(best.price)*BigInt(o.quantity)).map(o=>o.name.trim());
+        mark('R12','rank_supplied_offers');
+        mark('R13','include_all_ties');
+      }
+      if(advice.summary)mark('R14','one_line_summary');
+    }
+    try{console.info('JH_DAILY_V1 '+JSON.stringify(daily));}catch{}
+    if(daily.actions.some(a=>a.role==='R10'&&a.status==='hold'))return failure('독립 계산과 회신이 달라 확정을 보류합니다.');
     if(checks.some(c=>c.status==='hold'))return failure('저장된 요청이나 계산 결과가 일치하지 않아 확인을 보류했습니다.');
     const response=read(row);
     response.structuredContent.roleChecks=proof;
+    response.structuredContent.daily={...daily,advice};
     return response;
   }
   function ask(args,claims){
@@ -158,7 +241,7 @@ export function openRoleNetwork(db,owner,clock=Date.now,recordTrial=line=>consol
     const at=clock();
     for(const [id,v] of pendingTrace)if(v.until<=at)pendingTrace.delete(id);
     const stages=(allRoles||(args.requester==='preparation'&&args.actor==='statistics'&&payload.input===undefined))&&
-      !/JH_NO_TRACE|기록\s*금지|추적\s*금지/.test(args.purpose)
+      !/JH_NO_TRACE|기록\s*금지|추적\s*금지/.test(args.purpose+' '+payload.question)
       ?[observe('T5','ask_received'),observe('T1','role_pair_validated')]:null;
     expire.run(at-maximumAge);
     const fingerprint=hash(JSON.stringify(canonical([args.actor,args.requester,args.question,args.purpose,payload.input??null,clientScope(claims)])));
