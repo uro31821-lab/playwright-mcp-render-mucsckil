@@ -103,3 +103,11 @@ test('248 concurrent signed reads cannot overbook a single slot',async()=>{
  assert.equal(results.filter(x=>x.ok).length,1);
  assert.equal(results.filter(x=>x.code==='STAGE61_ROUTE_STATE_CAPACITY').length,4);
 });
+test('248 fresh signed observations of one context reclaim only idle predecessors',async()=>{
+ const h=createStage61HostAdapter({maxStates:1,readOriginalSignedResult:async()=>({...store.get('receipt-snapshot-01'),ok:true,contextId:'ssc_'+'a'.repeat(32),items:[],capturedAt:Date.now(),expiresAt:Date.now()+60000})});
+ const a=await h.begin({originalReceiptRef:'receipt-snapshot-01'});
+ const b=await h.begin({originalReceiptRef:'receipt-snapshot-02'});
+ assert.equal(a.ok,true);assert.equal(b.ok,true);
+ assert.equal(h.status({routeToken:a.routeToken}).ok,false);
+ assert.notEqual(a.routeToken,b.routeToken);
+});
