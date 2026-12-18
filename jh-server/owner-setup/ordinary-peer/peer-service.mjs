@@ -18,16 +18,20 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const bounded=(x,n)=>typeof x==='string'&&x.trim().length>0&&Array.from(x).length<=n;
 const replyError=message=>({isError:true,content:[{type:'text',text:message}]});
 
-function receive(work){
+function receive(work,events){
   const file=work.actor==='statistics'?'./registration-statistics.mjs':'./preparation-receiver.mjs';
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL(file,import.meta.url),{workerData:work,env:{}});
+    events?.push({axis:'T3',code:'server_worker_spawned',at:Date.now()});
     const timer=setTimeout(()=>{void worker.terminate();reject(Error('PEER_TIMEOUT'));},5000);
     worker.once('message',value=>{
       clearTimeout(timer);
       if(value?.requestRef!==work.requestRef||value.replyRef!==work.replyRef||!bounded(value.text,512))
         reject(Error('PEER_WRONG_REPLY'));
-      else resolve(value.text);
+      else {
+        events?.push({axis:'T3',code:'server_worker_reply_matched',at:Date.now()});
+        resolve(value.text);
+      }
     });
     worker.once('error',err=>{clearTimeout(timer);reject(err);});
     worker.once('exit',code=>{clearTimeout(timer);reject(Error('PEER_EXIT_'+code));});
@@ -73,7 +77,7 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
   }
   const byKey=db.prepare('SELECT * FROM peer_requests WHERE owner=? AND retry_hash=?');
   const pending=new Map();
-  const network=openRoleNetwork(db,config.accountDigest);
+  const network=openRoleNetwork(db,config.accountDigest,Date.now,undefined,true);
   const monitor=openSourceMonitor(config,db);
   function denied(){
     return {...replyError('준비비서에 연결하려면 이 앱을 다시 연결하고 등록된 소유자 계정으로 확인해 주세요.'),
@@ -114,8 +118,14 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     // Requests without an explicit caller retain their historical retry binding.
     const sourceDigest=args.requester?digest(JSON.stringify([source,args.requester])):source;
     const key=digest(args.retryKey??randomUUID()),owner=config.accountDigest;
-    db.prepare('INSERT OR IGNORE INTO peer_requests VALUES(?,?,?,?,?,?,?,?,NULL,?,NULL)').run(
-      owner,key,randomUUID(),args.actor,args.question,args.purpose,sourceDigest,randomUUID(),new Date().toISOString());
+    const observed=!/JH_NO_TRACE|기록\s*금지|추적\s*금지/.test(args.purpose);
+    const acceptedAt=Date.now();
+    const inserted=db.prepare('INSERT OR IGNORE INTO peer_requests VALUES(?,?,?,?,?,?,?,?,NULL,?,NULL)').run(
+      owner,key,randomUUID(),args.actor,args.question,args.purpose,sourceDigest,randomUUID(),new Date().toISOString()).changes;
+    const events=inserted&&observed?[
+      {axis:'T2',code:'owner_checked',at:acceptedAt},{axis:'T1',code:'native_role_selected',at:acceptedAt},
+      {axis:'T4',code:'fresh_request_inserted',at:Date.now()}]:null;
+    let workerText;
     const original=byKey.get(owner,key);
     if(original.question!==args.question||original.actor!==args.actor||original.purpose!==args.purpose||original.source_digest!==sourceDigest)
       return replyError('이 재시도 번호에 다른 질문 또는 공지가 연결되어 있습니다.');
@@ -124,8 +134,8 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
       if(!work){
         if(pending.size>=16)return replyError('동료 비서가 처리 중입니다. 잠시 후 다시 물어봐 주세요.');
         const material=isStatistics?{registration}:pilotPickup?{resolvedNotice:pilotNotice}:{notices:catalog.notices};
-        work=receive({actor:args.actor,requestRef:original.request_ref,replyRef:original.reply_ref,question:original.question,...material})
-          .then(text=>db.prepare('UPDATE peer_requests SET reply=?, received_at=? WHERE request_ref=? AND reply IS NULL').run(text,new Date().toISOString(),original.request_ref))
+        work=receive({actor:args.actor,requestRef:original.request_ref,replyRef:original.reply_ref,question:original.question,...material},events)
+          .then(text=>{workerText=text;return db.prepare('UPDATE peer_requests SET reply=?, received_at=? WHERE request_ref=? AND reply IS NULL').run(text,new Date().toISOString(),original.request_ref)})
           .finally(()=>pending.delete(original.request_ref));
         pending.set(original.request_ref,work);
       }
@@ -134,6 +144,13 @@ export function openPeerService({config,noticeJson,trialDigest=process.env.JH_PE
     if(!ownerOf(session()))return denied();
     const stored=byKey.get(owner,key);
     if(!stored?.received_at||typeof stored.reply!=='string')return replyError('동료의 회신을 확인할 수 없습니다.');
+    if(events&&stored.reply===workerText&&stored.request_ref===original.request_ref&&stored.reply_ref===original.reply_ref){
+      events.push({axis:'T5',code:'worker_result_received',at:Date.now()},{axis:'T6',code:'stored_reply_readback_matched',at:Date.now()});
+      const receipt={schema:'jh.peer.events.v1',source:'peer-service',phase:'native',run:digest(stored.request_ref).slice(0,20),
+        requestEnd:stored.request_ref.slice(-5),replyEnd:stored.reply_ref.slice(-5),hostWorkerVerified:false,
+        events:events.map((e,i)=>({...e,seq:i+1}))};
+      try{console.info('JH_PEER_TRACE_V1 '+JSON.stringify(receipt));}catch{}
+    }
     if(isPilot)pilot.record(stored,args.requester,digest);
     else if(!isStatistics)emitTrial(stored,notice);
     const available=isStatistics?!!registration:!!notice&&notice.status!=='unavailable'&&stored.reply===notice.pickup;
