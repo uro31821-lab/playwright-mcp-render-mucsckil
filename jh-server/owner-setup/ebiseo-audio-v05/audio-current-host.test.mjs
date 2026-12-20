@@ -107,6 +107,29 @@ const capacityPaths=['curation.mjs','decisions.mjs','engine.mjs','host-observati
 
 test('the reviewed capacity transition reconstructs the exact prior manifest and preserves all other input pins',()=>{
   const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
+  // Verify deployed bytes once, then authenticate each historical predecessor
+  // by reconstructing the entire manifest, including every unchanged pin.
+  const mobile='owner-setup/jh168-mobile-unification/';
+  const runtime=mobile+'stage61-mobile-runtime-patch.mjs';
+  const adapter=mobile+'stage61-right-pane-host-adapter.mjs';
+  for(const name of [runtime,adapter])
+    assert.equal(sha(readFileSync(new URL('../../'+name,import.meta.url),'utf8')),manifest.files[name]);
+  for(const [key,paths,prior] of [
+    ['voicePromptReview',[runtime],'cd0b558f83ad666d29e4801bba9af30f0a23a4e566cd5dded34be7923ecf124b'],
+    ['signedActionReview',[runtime,adapter],'0fdf01c2a4a9663c1b10623d4d2410c60d4744a4a767e12303c1d89526361425'],
+    ['routeCapacityReview',[adapter],'ebd14743194ddcbe77d10adc9ae9327a7beaea973a859f4df74e7d13106ae349']
+  ]){
+    const step=manifest[key];
+    assert.equal(step.previousManifestSha256,prior);
+    assert.deepEqual(Object.keys(step.files),paths);
+    for(const [path,pin] of Object.entries(step.files)){
+      assert.equal(manifest.files[path],pin.reviewedSha256);
+      assert.notEqual(pin.previousSha256,pin.reviewedSha256);
+      manifest.files[path]=pin.previousSha256;
+    }
+    delete manifest[key];
+    assert.equal(sha(JSON.stringify(manifest,null,2)+'\n'),prior,key);
+  }
   // Replay the exact mobile transition in reverse before checking the older one.
   const split=manifest.mobileSplitReview;
   assert.equal(split.commit,'52d40e1e742960b2aa812de6a1828493040dbc61');
@@ -116,7 +139,6 @@ test('the reviewed capacity transition reconstructs the exact prior manifest and
     .map(n=>'owner-setup/jh168-mobile-unification/'+n));
   for(const [name,pin] of Object.entries(split.files)){
     assert.equal(manifest.files[name],pin.reviewedSha256);
-    assert.equal(sha(readFileSync(new URL('../../'+name,import.meta.url),'utf8')),pin.reviewedSha256);
     assert.notEqual(pin.previousSha256,pin.reviewedSha256);
     manifest.files[name]=pin.previousSha256;
   }
