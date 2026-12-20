@@ -6,6 +6,9 @@
 (function installJHMemoryFederation(root) {
   'use strict';
   const MAX_INPUT = 524288;
+  // This reader also runs without modules in plain V8. Keep the numeric
+  // counters aligned with state-capacity.mjs, independently of payload bounds.
+  const MAX_HISTORY = 20000;
   const DOMAINS = new Set(['connection', 'device', 'web', 'output', 'research', 'calculation', 'routine', 'development', 'orchestration']);
   const KINDS = new Set(['rule_fix', 'workflow_automation', 'verification_gap', 'learning_evaluation']);
   const OUTCOMES = new Set(['success_verified', 'failure_verified', 'completion_unknown', 'blocked', 'cancelled', 'correction', 'observed', 'pending']);
@@ -217,7 +220,7 @@
         (scopeMatches(item.scope, input.domain, '*') || scopeMatches(item.scope, 'orchestration', '*'));
       check(allowedScope(item.scope) || wildcard, code);
       safeText(item.reason, 2048, code); safeText(item.proposedChange, 2048, code); refs(item.evidenceRefs, code);
-      integer(item.independentTaskCount, 1, 10000, code); iso(item.createdAt, code);
+      integer(item.independentTaskCount, 1, MAX_HISTORY, code); iso(item.createdAt, code);
       check(Array.isArray(item.requiredValidation) && item.requiredValidation.length >= 1 && item.requiredValidation.length <= 8, code);
       item.requiredValidation.forEach(value => safeText(value, 512, code));
     }
@@ -230,12 +233,14 @@
     for (const item of body.episodes) {
       check(/^host-task-[a-f0-9]{64}$/.test(item.taskId) && /^host-attempt-[a-f0-9]{64}$/.test(item.attemptId) &&
         scopeMatches(item.scope, input.domain, input.operation), code);
-      integer(item.eventCount, 1, 10000, code); observation(item.projection); observation(item.latestObservation);
+      integer(item.eventCount, 1, MAX_HISTORY, code); observation(item.projection); observation(item.latestObservation);
       check(item.sourceAuthentication === 'authenticated_owner_attestation' && item.sourceRetrievalVerified === false &&
         item.liveExecutionVerified === false && item.episodesRequireReview === true, code);
     }
     plain(body.omitted, code);
-    for (const key of ['lessons', 'conflicts', 'proposals', 'episodes']) integer(body.omitted[key], 0, 10000, code);
+    for (const key of ['lessons', 'conflicts', 'proposals', 'episodes']) {
+      integer(body.omitted[key], 0, key === 'episodes' ? MAX_HISTORY : 10000, code);
+    }
     if (body.fingerprint !== undefined) check(typeof body.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(body.fingerprint), code);
     return { revision: body.revision, observedAt: body.observedAt,
       ...(body.fingerprint === undefined ? {} : { fingerprint: body.fingerprint }), lessons: body.lessons, conflicts: body.conflicts,

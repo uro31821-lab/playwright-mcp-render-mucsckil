@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { ingest, propose, validateEvent } from './engine.mjs';
 import { proposalContext } from './proposal-context.mjs';
-import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
+import { LEARNING_STATE_LIMITS, stateChildLimit } from './state-capacity.mjs';
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 const REF = /^(?:sha256|event|fixture|user|artifact|library|regression|test|source|commit):[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
@@ -43,7 +43,8 @@ function looksCredential(value) {
     /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/.test(value) ||
     /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:$|[^A-Za-z0-9_-])/.test(value);
 }
-function dataOnly(value, { credentials = false, maxItems = 10000 } = {}, depth = 0, budget = { remaining: 1000000 }) {
+function dataOnly(value, { credentials = false, maxItems = 10000, stateRoot = false, maxKeys = maxItems } = {},
+  depth = 0, budget = { remaining: 1000000 }) {
   if (depth > 32 || --budget.remaining < 0) fail('Learning data exceeds its bounds');
   if (value === null || typeof value === 'boolean') return;
   if (typeof value === 'string') {
@@ -59,8 +60,12 @@ function dataOnly(value, { credentials = false, maxItems = 10000 } = {}, depth =
     return;
   }
   object(value, 'learning data');
-  if (Object.keys(value).length > maxItems) fail('Learning data exceeds its bounds');
-  for (const item of Object.values(value)) dataOnly(item, options, depth + 1, budget);
+  const keys = Object.keys(value);
+  if (keys.length > maxKeys) fail('Learning data exceeds its bounds');
+  for (const key of keys) {
+    const nested = stateRoot ? { ...options, maxKeys: stateChildLimit(true, key, maxItems) } : options;
+    dataOnly(value[key], nested, depth + 1, budget);
+  }
 }
 function canonical(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -80,7 +85,7 @@ function stateCheck(state) {
     if (Object.keys(state[key]).length > limit) fail('Learning state exceeds its bounds');
   }
   // Reject accessors, proxies and executable values before any clone or engine call.
-  dataOnly(state);
+  dataOnly(state, { stateRoot: true }, 0, { remaining: 2000000 });
 }
 function validEvent(event) {
   // Historical shape validation must not bind a receipt to today's rule state.

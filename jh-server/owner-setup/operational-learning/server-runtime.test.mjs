@@ -87,11 +87,17 @@ test('different owners use different stores; a mismatched owner cannot read or o
   assert.equal(calls, 1);
   assert.equal((await wrong.status()).degraded, true);
   assert.equal((await wrong.status()).stateAvailable, false);
+  const unavailable = await wrong.status();
+  assert.equal(unavailable.capacity.remaining, null);
+  assert.equal(unavailable.capacity.bytesUsed, null);
   assert.equal(await readFile(file, 'utf8'), before);
   const separate = await createServerLearning({ ...options, file: path.join(path.dirname(file), 'other.json'),
     ownerScope: 'another-owner' });
   t.after(() => separate.close());
-  assert.equal((await separate.status()).counts.events, 0);
+  const empty = await separate.status();
+  assert.equal(empty.counts.events, 0);
+  assert.equal(empty.capacity.bytesUsed, 0);
+  assert.deepEqual(empty.capacity.remaining, empty.capacity.limits);
   await separate.invoke(call('owner-b'), () => response());
   assert.equal((await runtime.status()).counts.events, 1);
   assert.equal((await separate.status()).counts.events, 1);
@@ -213,7 +219,7 @@ test('an exhausted event store reports degraded without changing the store or re
   const { runtime, file, options } = await setup(t);
   await runtime.close();
   const full = createState();
-  for (let n = 0; n < 10000; n++) full.events['fixture-' + n] = event('capacity-' + n);
+  for (let n = 0; n < 20000; n++) full.events['fixture-' + n] = event('capacity-' + n);
   const bytes = JSON.stringify({ schema: 'jh.operational-learning.store.v1', ownerScope: options.ownerScope, state: full });
   await writeFile(file, bytes);
   const exhausted = await createServerLearning(options);
