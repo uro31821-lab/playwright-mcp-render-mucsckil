@@ -40,6 +40,7 @@ const PRESS_KEY_NEW=String.raw`  registerOAuthTool("life_web_press_key",{
 const OWNER_PICK_BEFORE='      beforeDispatch:({record,firstAttempt})=>jhOwnerAdmission155(device,commandId,record,firstAttempt),';
 const OWNER_PICK_AFTER='      beforeDispatch:({record,firstAttempt})=>jhStage61OwnerAdmission56(device,commandId,record,firstAttempt,payload,jhOwnerAdmission155),';
 const HELPER=String.raw`
+  const jhVoiceLastCommand56=new Map();
   // Stage61: server-owned route state over ORIGINAL Secure56 phone results.
   const jhStage61OriginalResult56=new Map();
   const jhStage61ContextRoute56=new Map();
@@ -465,6 +466,69 @@ const HELPER=String.raw`
   }
 `;
 
+// A JHV1 request opens only the private Android consent UI. The phone
+// validates its own monotonic clock, local readiness and single-use task.
+// Keep the verified workflow step inside createMcp, beside the ordinary tool.
+async function voicePrompt56(args){
+  const reply=code=>textResult({ok:code==='VOICE_LAUNCH_REQUESTED',code,
+    automaticApprovalAllowed:false,automaticReplayAllowed:false,
+    androidConsentRequired:true,sessionStartVerified:false});
+  const mcpToolName='life_android_screen_consent_request';
+  const stage=jhStage61PrepareComputer56(args,mcpToolName);
+  if(stage.ok!==true)return textResult(stage.result);
+  const device=args.device_id,taskDigest=args.task_digest,runDigest=args.run_digest;
+  if(!device||chooseDevice(device)!==device||stage.routeToken||args.data_class||
+    !/^[a-f0-9]{64}$/.test(taskDigest)||!/^4a485631[a-f0-9]{56}$/.test(runDigest)||
+    !Number.parseInt(runDigest.slice(8,20),16)||args.ttl_ms!==60000)
+    return reply('VOICE_SCOPE_REJECTED');
+  const auth=active56(device),meta=devices.get(device);
+  if(!auth?.sessionId||!meta||!jhTrustedBindingMatches56({device,trustId:auth.trustId,
+    ownerDigest:auth.ownerDigest,secureDeviceDigest:auth.deviceDigest},auth))
+    return reply('VOICE_SESSION_UNAVAILABLE');
+  const stamp=runDigest.slice(8,20);
+  const scope=['JH256/VOICE/SCREEN_PROMPT/v1',auth.sessionId,auth.deviceDigest,taskDigest,stamp].join('|');
+  if(runDigest.slice(20)!==sha56(scope).slice(0,44))return reply('VOICE_SCOPE_REJECTED');
+  const commandId=jhRequireCommand56(device);
+  if(jhVoiceLastCommand56.get(device)===commandId)return reply('VOICE_DUPLICATE');
+  if(!jhVoiceLastCommand56.has(device)&&jhVoiceLastCommand56.size>=64)return reply('VOICE_WORKFLOW_BUSY');
+  if(jhMcpWorkflows56.size>=8||[...jhMcpWorkflows56.values()].some(v=>v.commandId===commandId))
+    return reply('VOICE_WORKFLOW_BUSY');
+  const id='jh_mcp_'+randomBytes(16).toString('hex');
+  const plan=sha56(JSON.stringify(['voice-prompt-v1',id,commandId,auth.trustId,
+    auth.ownerDigest,auth.deviceDigest,auth.sessionId,taskDigest,runDigest]));
+  const createdAt=Date.now();
+  const w={id,plan,device,commandId,sessionId:auth.sessionId,trustId:auth.trustId,
+    ownerDigest:auth.ownerDigest,secureDeviceDigest:auth.deviceDigest,
+    processEpochAtStart:meta.processEpoch??null,sessionRebindCount:0,lastSessionReboundAt:null,
+    createdAt,expiresAt:createdAt+60000,phase:'BEGIN',initialPackage:null,lastPackage:null,
+    abortedAt:null,abortReason:null,autoResumeAllowed:false,jobs:[]};
+  const payload={...computerPayload56({task_digest:taskDigest}),runDigest,maxFrames:1,ttlMs:60000,
+    mcpToolName,taskDigest,targetDeviceDigest:auth.deviceDigest,secureRequestedEffect:'REVERSIBLE_WRITE',
+    secureInvocationExpiresAt:createdAt+Math.min(60000,SECURE56_JOB_MS),containsCredential:false};
+  jhVoiceLastCommand56.set(device,commandId);
+  jhMcpWorkflows56.set(id,w);
+  try{
+    jhPersistWorkflows56();
+    const code=await jhWorkflowStep56(w,'step_0','computer_use_screen_consent_request',payload);
+    jhRequireWorkflow56(w);
+    const live=active56(device);
+    if(jhRequireCommand56(device)!==commandId||!jhTrustedBindingMatches56(w,live)||
+       live.sessionId!==w.sessionId||Date.now()>=w.expiresAt||code!=='VOICE_LAUNCH_REQUESTED')
+      return reply('VOICE_DISPATCH_UNCONFIRMED');
+    return reply(code);
+  }catch{
+    const code=w.jobs[0]?.code;
+    return reply(/^VOICE_(SCOPE_REJECTED|UNLOCK_REQUIRED|ALREADY_ACTIVE|SETUP_REQUIRED|PRIVATE_ENTRY_INVALID|STALE|DUPLICATE|UI_UNAVAILABLE|LAUNCH_UNCONFIRMED)$/.test(code)
+      ?code:'VOICE_DISPATCH_UNCONFIRMED');
+  }finally{
+    if(jhMcpWorkflows56.get(id)===w){jhMcpWorkflows56.delete(id);jhPersistWorkflows56();}
+  }
+}
+const consentOld='async(args)=>secureCall56("life_android_screen_consent_request",';
+const consentNew='async(args)=>/^4a485631/i.test(args.run_digest)?('+voicePrompt56.toString()+')(args):secureCall56("life_android_screen_consent_request",';
+const receiptOld="log.code='DEVICE_REPORTED_OK_UNVERIFIED';jhPersistWorkflows56();return null;";
+const receiptNew="log.code='DEVICE_REPORTED_OK_UNVERIFIED';jhPersistWorkflows56();return type==='computer_use_screen_consent_request'?result.result.code:null;";
+
 export function patchStage61MobileRuntime56(source){
  if(typeof source!=='string'||!source.includes('async function jhMobileWebFollow56(')||
     !source.includes('async function jhMobileWebRead56(')||!source.includes('function secureCall56(')||
@@ -516,11 +580,19 @@ export function patchStage61MobileRuntime56(source){
  const completionMatch=completions.filter(([before,after])=>out.split(before).length===2&&!out.includes(after));
  if(completionMatch.length!==1)fail('STAGE61_SECURE_CALL_COMPLETION_ANCHOR');
  out=once(out,completionMatch[0][0],completionMatch[0][1],'STAGE61_SECURE_CALL_COMPLETION_ANCHOR');
+ if(out.includes(consentOld)){
+  out=once(out,consentOld,consentNew,'VOICE_HANDLER');
+  out=once(out,receiptOld,receiptNew,'VOICE_RECEIPT');
+ }
  return out;
 }
 
 export function reverseStage61MobileRuntime56(source){
  let out=source;
+ if(out.includes(consentNew)){
+  out=once(out,receiptNew,receiptOld,'VOICE_RECEIPT_REVERSE');
+  out=once(out,consentNew,consentOld,'VOICE_HANDLER_REVERSE');
+ }
  out=once(out,PRESS_KEY_NEW,PRESS_KEY_OLD,'STAGE61_KEYPRESS_HANDLER_REVERSE_ANCHOR');
  if(out.includes(OWNER_PICK_AFTER))out=out.replace(OWNER_PICK_AFTER,OWNER_PICK_BEFORE);
  const currentHeadOld='function secureCall56(mcpToolName,jobType,effect,args,extra={}){\n  const x=exactEnvelope56(mcpToolName,jobType,effect,args,extra);';

@@ -240,6 +240,35 @@ const REVIEWED_TRANSITIONS=Object.freeze([
      'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.test.mjs':
       '4d63e8c4585d02a1997d05c705108091f9342bf7'
     })
+   }),
+   Object.freeze({
+    reviewedHead:'57af1563b49131276d588572e98ee51d243ce44f',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs':
+      '06095c408952ab11048689f5610c7673fefb178c',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.test.mjs':
+      '7597338b0a2c67e5f1e1b1a57b793887e2a83e5e'
+    })
+   }),
+   Object.freeze({
+    reviewedHead:'81e850204c074316f64f374b5951c67e16768edf',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs':
+      'af860ff066ed81cb66723d93e2a0a1e1777a043e',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs':
+      '30454671578da86209aa5a4427ba0e2d15c723f6',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.test.mjs':
+      '8a6a54194afd49332337737cfb7a190022a95976'
+    })
+   }),
+   Object.freeze({
+    reviewedHead:'3477dcce459cb841293220be0d4e6454d4849fcf',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-current-source-compat.test.mjs':
+      '92151e993ba396b1266b177f2882c586a01d2a1c',
+     'jh-server/owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs':
+      '241d94b515d44a791eaa263b8ee5ff7e327b71b0'
+    })
    })
   ])
  })

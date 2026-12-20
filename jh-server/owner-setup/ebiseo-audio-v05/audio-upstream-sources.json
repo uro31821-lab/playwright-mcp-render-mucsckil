@@ -162,7 +162,7 @@
     "owner-setup/jh168-mobile-unification/stage41-command-lifecycle-patch.mjs": "95986ef235a4af792e91c7ce4e5ba8f45b040b34ffef80b4a476524438c12d7f",
     "owner-setup/jh168-mobile-unification/stage44-device-focus-patch.mjs": "99d1f8347733b46a0671b31dd928fe9d662d51b68f5a19c7a8919237fb6d21a4",
     "owner-setup/jh168-mobile-unification/stage44-device-focus.mjs": "b1bb1a50695cee1d5b0b59a98603905b6dedd00c3f5cc9f801a9cc3ccaee3116",
-    "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": "fbe83f0e322d60b24cfd6d86b03b84d294a3ec607784e0e48827b5a16846d93b",
+    "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": "ccced25511db8feee5b29b5f269644a17bf568b536253660c7818d6f8b791ffd",
     "owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs": "7da282f142a4d2d4a9ef924b3ec7131a948daf5200683cfbf6da7be8e6028d61",
     "owner-setup/jh168-mobile-unification/stage61-right-pane-router.mjs": "84d96a004119fde7bd02ab22a5219c679c23b6eea3d82807ae17909d6b568a50",
     "owner-setup/jh168-mobile-unification/stage64-feature-fallback.mjs": "d2030721fbbaef949355a689c3d8ab1c2c6b945c6349e2e12170454e1f8b0734",
@@ -450,6 +450,16 @@
       "owner-setup/jh168-mobile-unification/stage61-right-pane-host-adapter.mjs": {
         "previousSha256": "3c897545149912ac539b595ab336e687a8b853f9b18c4b632df40233aa103cfd",
         "reviewedSha256": "7da282f142a4d2d4a9ef924b3ec7131a948daf5200683cfbf6da7be8e6028d61"
+      }
+    }
+  },
+  "voicePromptReview": {
+    "previousManifestSha256": "cd0b558f83ad666d29e4801bba9af30f0a23a4e566cd5dded34be7923ecf124b",
+    "scope": "One JHV1 prompt through existing signed workflow and phone echo. Local Android consent remains mandatory.",
+    "files": {
+      "owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs": {
+        "previousSha256": "fbe83f0e322d60b24cfd6d86b03b84d294a3ec607784e0e48827b5a16846d93b",
+        "reviewedSha256": "ccced25511db8feee5b29b5f269644a17bf568b536253660c7818d6f8b791ffd"
       }
     }
   }
