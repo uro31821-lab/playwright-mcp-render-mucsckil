@@ -12,7 +12,7 @@ import {createPinnedAudioReleaseAuthority} from './audio-release-authority.mjs';
 export const AUDIO_SOURCE_COMMIT='8c9370f873d4312543310cb8aa1da2ed2b06b2c5';
 export const AUDIO_RECORDED_RUNTIME_COMMIT='a06e4643a036fa7cc121ef997bc332a43f2f85df';
 // Stage78 baseline reviewed separately from the audio implementation; see manifest.baselineReview.
-const MANIFEST_SHA256='cd0b558f83ad666d29e4801bba9af30f0a23a4e566cd5dded34be7923ecf124b';
+const MANIFEST_SHA256='795fbc7dd14abac87479c476291fa5c1ecfc820fbf586235bc01c3b6cde98efa';
 const VERSION='v05',DIRECTORY='ebiseo-audio-'+VERSION;
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const moduleFiles=Object.freeze(['audio-contract.mjs','audio-extension-catalog.mjs',
