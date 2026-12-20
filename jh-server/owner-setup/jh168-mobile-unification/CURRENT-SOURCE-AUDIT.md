@@ -139,3 +139,20 @@ by deleting its source ref would break this deliberately fixed lineage.
 Final GitHub checks must pass on the actual updated PR head/merge combination.
 This source-audit update grants no additional runtime, approval or device
 authority and does not establish real-phone E2E behavior.
+
+## History-preserving storage transition (PR380)
+
+The earlier capacity, mobile and voice source reviews remain pinned. Commit
+c694dffd2dacbf56beec84fda03d3a1cc10da7b9 is the sole learning change above
+fc8fc085309d38f008e7e21902d4ddd2116e4609. The compatibility check authenticates
+its parent, its exact eleven-file delta and all old and new regular-file
+objects. The general protected-source chain covers nine of these files. The
+separate federation check covers the two remaining files. Origin must be
+the exact predecessor or contain the reviewed successor without a partial
+revert. HEAD and the working tree must match the successor. Tests exercise
+mixed snapshots, mode changes, uncommitted edits and single-file rollback.
+
+The audio manifest independently authenticates the seven changed runtime
+inputs and reconstructs its complete predecessor before checking earlier
+reviews. Merge this change with history preserved so the reviewed source
+commit remains available. This change confers no device permissions.

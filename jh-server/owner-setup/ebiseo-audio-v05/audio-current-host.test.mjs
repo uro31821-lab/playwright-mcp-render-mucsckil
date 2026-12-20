@@ -105,16 +105,25 @@ const capacityPaths=['curation.mjs','decisions.mjs','engine.mjs','host-observati
   'server-runtime.mjs','state-capacity.mjs','store.mjs','verify.mjs']
   .map(name=>'owner-setup/operational-learning/'+name);
 
+const historyPaths=['host-memory-federation.js','host-observations.mjs','proposal-context.mjs',
+  'rule-use-review.mjs','server-runtime.mjs','state-capacity.mjs','store.mjs']
+  .map(name=>'owner-setup/operational-learning/'+name);
+
 test('the reviewed capacity transition reconstructs the exact prior manifest and preserves all other input pins',()=>{
   const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
   // Verify deployed bytes once, then authenticate each historical predecessor
   // by reconstructing the entire manifest, including every unchanged pin.
+  assert.equal(manifest.learningHistoryReview.commit,'c694dffd2dacbf56beec84fda03d3a1cc10da7b9');
+  assert.equal(manifest.learningHistoryReview.previousCommit,'fc8fc085309d38f008e7e21902d4ddd2116e4609');
+  for(const name of historyPaths)
+    assert.equal(sha(readFileSync(new URL('../../'+name,import.meta.url))),manifest.files[name],name);
   const mobile='owner-setup/jh168-mobile-unification/';
   const runtime=mobile+'stage61-mobile-runtime-patch.mjs';
   const adapter=mobile+'stage61-right-pane-host-adapter.mjs';
   for(const name of [runtime,adapter])
     assert.equal(sha(readFileSync(new URL('../../'+name,import.meta.url),'utf8')),manifest.files[name]);
   for(const [key,paths,prior] of [
+    ['learningHistoryReview',historyPaths,'795fbc7dd14abac87479c476291fa5c1ecfc820fbf586235bc01c3b6cde98efa'],
     ['voicePromptReview',[runtime],'cd0b558f83ad666d29e4801bba9af30f0a23a4e566cd5dded34be7923ecf124b'],
     ['signedActionReview',[runtime,adapter],'0fdf01c2a4a9663c1b10623d4d2410c60d4744a4a767e12303c1d89526361425'],
     ['routeCapacityReview',[adapter],'ebd14743194ddcbe77d10adc9ae9327a7beaea973a859f4df74e7d13106ae349']
@@ -175,7 +184,7 @@ test('the reviewed capacity transition reconstructs the exact prior manifest and
 
 test('every reviewed capacity input is checked before composition and installed selection',async t=>{
   const manifest=JSON.parse(readFileSync(new URL('./audio-upstream-sources.json',import.meta.url),'utf8'));
-  for(const name of capacityPaths)await t.test(name,async()=>{
+  for(const name of new Set([...capacityPaths,...historyPaths]))await t.test(name,async()=>{
     const file=path.join(path.dirname(root),name),original=readFileSync(file,'utf8');
     assert.equal(sha(original),manifest.files[name],name);
     writeFileSync(file,original+'\n// Synthetic capacity-source drift; never an accepted pin.\n');
