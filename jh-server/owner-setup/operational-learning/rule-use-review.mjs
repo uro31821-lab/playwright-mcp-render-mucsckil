@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { validateEvent } from './engine.mjs';
 import { matchesProposal } from './curation.mjs';
-import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
+import { LEARNING_STATE_LIMITS, stateChildLimit } from './state-capacity.mjs';
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 const HEX = /^[a-f0-9]{64}$/;
@@ -45,7 +45,7 @@ function credential(value) {
     /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/.test(value) ||
     /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:$|[^A-Za-z0-9_-])/.test(value);
 }
-function dataOnly(value, depth = 0, budget = { nodes: 2000000, chars: 25 * 1024 * 1024 }, ancestors = new Set()) {
+function dataOnly(value, depth = 0, budget = { nodes: 2000000, chars: 25 * 1024 * 1024 }, ancestors = new Set(), maxKeys = 10000) {
   if (--budget.nodes < 0 || depth > 64) fail('Usage review data exceeds its bounds');
   if (value === null || typeof value === 'boolean') return;
   if (typeof value === 'string') {
@@ -62,11 +62,11 @@ function dataOnly(value, depth = 0, budget = { nodes: 2000000, chars: 25 * 1024 
     for (let index = 0; index < value.length; index++) dataOnly(value[index], depth + 1, budget, ancestors);
   } else {
     object(value, 'usage review data');
-    if (Object.keys(value).length > 10000) fail('Usage review data exceeds its bounds');
+    if (Object.keys(value).length > maxKeys) fail('Usage review data exceeds its bounds');
     for (const key of Object.keys(value)) {
       budget.chars -= key.length;
       if (budget.chars < 0 || !key.isWellFormed() || credential(key)) fail('Invalid usage review key');
-      dataOnly(value[key], depth + 1, budget, ancestors);
+      dataOnly(value[key], depth + 1, budget, ancestors, stateChildLimit(depth === 0 && budget.state, key));
     }
   }
   ancestors.delete(value);
@@ -116,7 +116,7 @@ function proposal(value, id) {
   if (value.id !== id || !KINDS.has(value.kind) || !STATUSES.has(value.status) || value.advisoryOnly !== true ||
       value.externalEffects !== false || typeof value.patternKey !== 'string' || !HEX.test(value.patternKey)) fail('Invalid stored proposal');
   scope(value.scope, value.kind === 'learning_evaluation'); timestamp(value.createdAt);
-  integer(value.independentTaskCount, 1, 10000); refs(value.evidenceRefs);
+  integer(value.independentTaskCount, 1, LEARNING_STATE_LIMITS.attempts); refs(value.evidenceRefs);
   text(value.reason, 2048); text(value.proposedChange, 2048);
   array(value.requiredValidation, 1, 8, 'proposal validation'); value.requiredValidation.forEach(item => text(item, 512));
   fields(value.expectedBenefit, ['basis', 'baseline', 'baselineUnit', 'savings'], [], 'proposal benefit');
@@ -133,7 +133,7 @@ function proposal(value, id) {
   if (own(value, 'resolution')) text(value.resolution, 2048);
 }
 function stateCheck(state) {
-  dataOnly(state);
+  dataOnly(state, 0, { nodes: 2000000, chars: 25 * 1024 * 1024, state: true });
   fields(state, ['schema', 'revision', 'events', 'attempts', 'lessons', 'proposals'], [], 'learning state');
   if (state.schema !== 'jh.operational-learning.v1') fail('Invalid learning state');
   integer(state.revision, 0, Number.MAX_SAFE_INTEGER - 1);

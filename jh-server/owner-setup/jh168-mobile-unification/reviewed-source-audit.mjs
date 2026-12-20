@@ -269,6 +269,31 @@ const REVIEWED_TRANSITIONS=Object.freeze([
      'jh-server/owner-setup/jh168-mobile-unification/stage61-mobile-runtime-patch.mjs':
       '241d94b515d44a791eaa263b8ee5ff7e327b71b0'
     })
+   }),
+   // Only the nine protected learning files. The compatibility audit also
+   // checks both federation files and the exact eleven-file parent delta.
+   Object.freeze({
+    reviewedHead:'c694dffd2dacbf56beec84fda03d3a1cc10da7b9',
+    protectedObjects:Object.freeze({
+     'jh-server/owner-setup/operational-learning/README.ko.md':
+      '42629b14be8a7861c63994b1bbdc326de2f27171',
+     'jh-server/owner-setup/operational-learning/capacity-runtime.test.mjs':
+      'ff5edb51ac138871422a730b4c7f9f8154d17ce9',
+     'jh-server/owner-setup/operational-learning/host-observations.mjs':
+      '429538266b6424688fba83a7beb2fe8a068b3a19',
+     'jh-server/owner-setup/operational-learning/proposal-context.mjs':
+      'a1068758a5f1d677a273fa70b188aaabf1aac827',
+     'jh-server/owner-setup/operational-learning/rule-use-review.mjs':
+      'a4cb7448da7a178fd61df27f322952bfae4b0329',
+     'jh-server/owner-setup/operational-learning/server-runtime.mjs':
+      '2ffd2af93c513d4838433ce527dab09cb942893e',
+     'jh-server/owner-setup/operational-learning/server-runtime.test.mjs':
+      'f5d871e5313bc1f18fcca0f4c7b21dd76243e623',
+     'jh-server/owner-setup/operational-learning/state-capacity.mjs':
+      'd9d28cb77c3758991e9a615a98c63161f8f91f3d',
+     'jh-server/owner-setup/operational-learning/store.mjs':
+      '06aea8984ca8d58587a782772311213e1c8bf581'
+    })
    })
   ])
  })

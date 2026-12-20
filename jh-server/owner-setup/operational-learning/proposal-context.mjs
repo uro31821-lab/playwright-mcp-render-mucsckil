@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { types } from 'node:util';
-import { LEARNING_STATE_LIMITS } from './state-capacity.mjs';
+import { LEARNING_STATE_LIMITS, stateChildLimit } from './state-capacity.mjs';
 
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,127}$/;
 const REF = /^(?:sha256|event|fixture|user|artifact|library|regression|test|source|commit):[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/;
@@ -32,7 +32,7 @@ function array(value, min, max, label) {
     if (!item || !own(item, 'value') || !item.enumerable) fail(`Invalid ${label}`);
   }
 }
-function dataOnly(value, depth = 0, budget = { remaining: 2000000 }) {
+function dataOnly(value, depth = 0, budget = { remaining: 2000000 }, maxKeys = 10000) {
   if (depth > 64 || --budget.remaining < 0) fail('Proposal context data exceeds its bounds');
   if (value === null || typeof value === 'boolean') return;
   if (typeof value === 'string') {
@@ -47,8 +47,9 @@ function dataOnly(value, depth = 0, budget = { remaining: 2000000 }) {
     return;
   }
   object(value, 'proposal context data');
-  if (Object.keys(value).length > 10000) fail('Proposal context data exceeds its bounds');
-  for (const item of Object.values(value)) dataOnly(item, depth + 1, budget);
+  const keys = Object.keys(value);
+  if (keys.length > maxKeys) fail('Proposal context data exceeds its bounds');
+  for (const key of keys) dataOnly(value[key], depth + 1, budget, stateChildLimit(depth === 0 && budget.state, key));
 }
 function canonical(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -78,7 +79,7 @@ function scope(value, kind) {
   for (const part of Object.values(value.context)) token(part, 'proposal environment value');
 }
 function stateCheck(state) {
-  dataOnly(state);
+  dataOnly(state, 0, { remaining: 2000000, state: true });
   fields(state, ['schema', 'revision', 'events', 'attempts', 'lessons', 'proposals'], [], 'learning state');
   if (state.schema !== 'jh.operational-learning.v1') fail('Invalid learning state schema');
   integer(state.revision, 0, Number.MAX_SAFE_INTEGER - 1, 'learning revision');
@@ -125,7 +126,7 @@ function sourceSummary(value, key) {
   token(value.id, 'proposal ID');
   if (value.id !== key || !KINDS.has(value.kind) || value.advisoryOnly !== true || value.externalEffects !== false) fail('Invalid stored advisory proposal');
   scope(value.scope, value.kind); timestamp(value.createdAt);
-  integer(value.independentTaskCount, 1, 10000, 'independent task count');
+  integer(value.independentTaskCount, 1, LEARNING_STATE_LIMITS.attempts, 'independent task count');
   text(value.reason, 2048, 'proposal reason'); text(value.proposedChange, 2048, 'proposed change');
   array(value.requiredValidation, 1, 8, 'required proposal validation');
   value.requiredValidation.forEach(item => text(item, 512, 'required validation item'));

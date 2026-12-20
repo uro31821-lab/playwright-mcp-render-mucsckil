@@ -121,6 +121,56 @@ test('actual MCP and durable store accept a new host observation after 3000 atte
   } finally { await restarted.close(); }
 });
 
+test('an old full owner store accepts the next observation without dropping history or replaying it', async t => {
+  const initial = history(5500, 10000);
+  const { file, store, runtime, options, call, observe } = await fixture(t, initial);
+  const pretty = JSON.stringify({ schema: 'jh.operational-learning.store.v1', ownerScope: OWNER, state: initial }, null, 2) + '\n';
+  await writeFile(file, pretty);
+  const input = observation();
+  const first = await observe(input);
+  assert.equal(first.ok, true, first.code);
+  assert.equal(first.recorded, true);
+  assert.equal(first.authorizesExecution, false);
+  const state = await store.read();
+  preserveExisting(initial, state);
+  assert.equal(Object.keys(state.events).length, 10001);
+  assert.equal(Object.keys(state.attempts).length, 5501);
+  const bytes = await readFile(file, 'utf8');
+  assert.ok(Buffer.byteLength(bytes) < Buffer.byteLength(pretty));
+  const status = await runtime.status();
+  assert.equal(status.capacity.bytesUsed, Buffer.byteLength(bytes));
+  assert.deepEqual(status.capacity.remaining, { events: 9999, attempts: 14499, lessons: 1000, proposals: 1000,
+    bytes: BYTES_LIMIT - Buffer.byteLength(bytes) });
+  const view = await call('life_learning_host_task', { task_ref: input.taskRef, attempt_ref: input.attemptRef });
+  assert.equal(view.attempts[0].projection.eventId, first.event.eventId);
+  await runtime.close();
+  const next = await createServerLearning({ ...options, runtimeId: 'capacity-restart' });
+  try {
+    const reused = await next.hostObserve(input);
+    assert.equal(reused.duplicate, true);
+    assert.equal(reused.revision, first.revision);
+    assert.equal(reused.event.eventId, first.event.eventId);
+    assert.equal(await readFile(file, 'utf8'), bytes);
+  } finally { await next.close(); }
+});
+
+test('readback and duplicate delivery leave legacy formatting intact until an actual update', async t => {
+  const { file, runtime, store, call, observe } = await fixture(t, history(4));
+  const input = observation();
+  const first = await observe(input);
+  const state = await store.read();
+  const formatted = JSON.stringify({ schema: 'jh.operational-learning.store.v1', ownerScope: OWNER, state }, null, 2) + '\n';
+  await writeFile(file, formatted);
+  const status = await runtime.status();
+  assert.equal(status.capacity.bytesUsed, Buffer.byteLength(formatted));
+  const view = await call('life_learning_host_task', { task_ref: input.taskRef, attempt_ref: input.attemptRef });
+  assert.equal(view.attempts[0].projection.eventId, first.event.eventId);
+  const same = await observe(input);
+  assert.equal(same.duplicate, true);
+  assert.equal(same.revision, first.revision);
+  assert.equal(await readFile(file, 'utf8'), formatted);
+});
+
 test('above the former attempt limit, revision conflicts and changed same-reference retries keep the durable bytes unchanged', async t => {
   const initial = history(3000, 5404);
   const { file, store, observe } = await fixture(t, initial);
@@ -141,8 +191,8 @@ test('above the former attempt limit, revision conflicts and changed same-refere
   preserveExisting(initial, await store.read());
 });
 
-test('all bounded review and recall paths can inspect genuine records beyond 3000 attempts without changing them', () => {
-  let state = history(3001, 5405, { failures: true });
+test('all review and recall paths can inspect more than 10000 events and attempts without changing them', () => {
+  let state = history(10001, 10002, { failures: true });
   state = addLesson(state, { id: 'synthetic-capacity-candidate', ...structuredClone(SERVER_SCOPE),
     guidance: 'Review synthetic result evidence before reporting its outcome.',
     evidenceRefs: ['fixture:synthetic-capacity-candidate'], ruleVersion: '1' });
@@ -150,7 +200,7 @@ test('all bounded review and recall paths can inspect genuine records beyond 300
   const proposalId = Object.keys(state.proposals)[0];
   assert.ok(proposalId);
   const before = JSON.stringify(state);
-  const task = taskView(state, { taskId: 'synthetic-capacity-task-3000' });
+  const task = taskView(state, { taskId: 'synthetic-capacity-task-10000' });
   assert.equal(task.found, true); assert.equal(task.attempts.length, 1);
   assert.deepEqual(recallContexts(state, [SERVER_SCOPE], { now: NOW }).lessons, []);
   assert.equal(proposalContext(state, [SERVER_SCOPE]).items.length, 1);
@@ -165,15 +215,20 @@ test('all bounded review and recall paths can inspect genuine records beyond 300
   assert.equal(JSON.stringify(state), before);
 });
 
-test('a full 10000-record store recovers exact old-revision retries and refuses new observations without eviction', async t => {
-  const initial = history(9999);
-  const { file, store, observe, call } = await fixture(t, initial);
+test('a full 20000-record store recovers exact old-revision retries and refuses new observations without eviction', async t => {
+  const initial = history(19999);
+  const { file, store, runtime, observe, call } = await fixture(t, initial);
   const original = observation();
   const recorded = await observe(original);
   assert.equal(recorded.ok, true); assert.equal(recorded.duplicate, false);
   const full = await store.read();
-  assert.equal(Object.keys(full.events).length, 10000);
-  assert.equal(Object.keys(full.attempts).length, 10000);
+  assert.equal(Object.keys(full.events).length, 20000);
+  assert.equal(Object.keys(full.attempts).length, 20000);
+  const status = await runtime.status();
+  assert.equal(status.capacity.remaining.events, 0);
+  assert.equal(status.capacity.remaining.attempts, 0);
+  assert.equal(status.capacity.bytesUsed, (await stat(file)).size);
+  assert.ok(status.capacity.remaining.bytes > 0);
   preserveExisting(initial, full);
   const bytes = await readFile(file, 'utf8');
   const recovered = await observe(original);
@@ -186,7 +241,7 @@ test('a full 10000-record store recovers exact old-revision retries and refuses 
   assert.equal(result.ok, false); assert.equal(result.code, 'LEARNING_CAPACITY_REACHED');
   // The refused insertion reports the preserved current count, not an event
   // that was never written.
-  assert.deepEqual(result.capacity, { collection: 'events', count: 10000, limit: 10000 });
+  assert.deepEqual(result.capacity, { collection: 'events', count: 20000, limit: 20000 });
   assert.equal(result.authorizesExecution, false); assert.equal(result.replayAllowed, false);
   assert.equal(result.existingObservationReadbackRequired, true);
   assert.equal(result.preserveOriginalObservationPayload, true);
@@ -199,12 +254,12 @@ test('a full 10000-record store recovers exact old-revision retries and refuses 
   assert.equal(existing.attempts[0].projection.eventId, recorded.event.eventId);
 });
 
-test('over-bound attempt collections are rejected by every relevant reader before they can be treated as valid history', () => {
+for (const collection of ['events', 'attempts']) test('all readers reject oversized ' + collection + ' without mutation', () => {
   const state = history(1);
   const event = Object.values(state.events)[0];
   // Deliberately invalid oversized input: readers must reject its collection
   // boundary before interpreting the copied projection as additional history.
-  state.attempts = Object.fromEntries(Array.from({ length: 10001 }, (_, i) => ['oversized-' + i, event]));
+  state[collection] = Object.fromEntries(Array.from({ length: 20001 }, (_, i) => ['oversized-' + i, event]));
   const before = JSON.stringify(state);
   const checks = [
     () => taskView(state, { taskId: event.taskId }),
@@ -227,12 +282,34 @@ test('over-bound attempt collections are rejected by every relevant reader befor
   assert.equal(JSON.stringify(state), before);
 });
 
-test('25 MiB durable serialization guard reports bounded capacity metadata and leaves the original file intact', async t => {
-  const initial = history(800, 800, { dense: true });
+test('larger collection limits never apply to objects inside a stored record', () => {
+  const state = history(1);
+  const event = Object.values(state.events)[0];
+  event.extra = Object.fromEntries(Array.from({ length: 10001 }, (_, i) => ['extra-' + i, i]));
+  assert.throws(() => taskView(state, { taskId: event.taskId }), /Learning data exceeds its bounds/);
+  assert.throws(() => proposalContext(state, [SERVER_SCOPE]), /Proposal context data exceeds its bounds/);
+  assert.throws(() => usageReview(state, [SERVER_SCOPE]), /Usage review data exceeds its bounds/);
+});
+
+test('25 MiB guard rejects a compact write beyond the byte limit and preserves every old byte', async t => {
+  const initial = history(850, 850, { dense: true });
+  // Size a valid, dense history to just below the physical bound. Keep every
+  // projection and its source event identical as we shorten synthetic references.
+  let remove = Buffer.byteLength(JSON.stringify({ schema: 'jh.operational-learning.store.v1',
+    ownerScope: OWNER, state: initial }) + '\n') - (BYTES_LIMIT - 1);
+  assert.ok(remove > 0);
+  for (const event of Object.values(initial.events)) {
+    if (remove <= 0) break;
+    const projected = initial.attempts[attemptKey(event)];
+    for (let i = 0; i < event.evidenceRefs.length && remove > 0; i++) {
+      const count = Math.min(160, Math.ceil(remove / 2));
+      projected.evidenceRefs[i] = event.evidenceRefs[i] = event.evidenceRefs[i].slice(0, -count);
+      remove -= 2 * count;
+    }
+    validateEvent(event);
+  }
   const { file, initialBytes, store, observe } = await fixture(t, initial);
-  assert.ok(Buffer.byteLength(initialBytes) < BYTES_LIMIT);
-  const pretty = JSON.stringify({ schema: 'jh.operational-learning.store.v1', ownerScope: OWNER, state: initial }, null, 2) + '\n';
-  assert.ok(Buffer.byteLength(pretty) > BYTES_LIMIT, 'A valid compact history must exceed the unchanged write byte limit when serialized');
+  assert.ok([1, 2].includes(BYTES_LIMIT - Buffer.byteLength(initialBytes)));
   assert.deepEqual(await store.read(), initial);
   const result = await observe(observation());
   assert.equal(result.ok, false); assert.equal(result.code, 'LEARNING_CAPACITY_REACHED');

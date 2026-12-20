@@ -184,11 +184,14 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
     queued++;
     queue = queue.then(() => safely(callback)).finally(() => { queued--; });
   }
-  async function refresh() {
+  async function readSnapshot() {
     if (!store || !environment) return null;
-    const current = await safely(() => store.read());
-    if (current) state = current;
-    return current ?? null;
+    const snapshot = await safely(() => store.readWithUsage());
+    if (snapshot) state = snapshot.state;
+    return snapshot ?? null;
+  }
+  async function refresh() {
+    return (await readSnapshot())?.state ?? null;
   }
 
   async function record(attemptId, fallbackScope, observation, { existingReceiptTaskId } = {}) {
@@ -655,8 +658,14 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
 
   async function status() {
     await queue;
-    const current = await refresh();
+    const snapshot = await readSnapshot();
+    const current = snapshot?.state;
     const known = current ?? state;
+    const limits = { ...LEARNING_STATE_LIMITS, bytes: LEARNING_STORE_MAX_BYTES };
+    const counts = Object.fromEntries(Object.keys(LEARNING_STATE_LIMITS).map(key =>
+      [key, known ? Object.keys(known[key]).length : null]));
+    const remaining = snapshot ? Object.fromEntries(Object.entries(limits).map(([key, max]) =>
+      [key, Math.max(0, max - (key === 'bytes' ? snapshot.bytesUsed : counts[key]))])) : null;
     const attempts = Object.values(known?.attempts ?? {});
     const proposals = Object.values(known?.proposals ?? {});
     const proposalSummary = proposals.map(item => {
@@ -677,9 +686,8 @@ export async function createServerLearning({ file, ownerScope, runtimeId, contex
         hostTaskReadback: hostMemoryEnabled },
       identityModel: 'configured-personal-server-owner', stateAvailable: Boolean(current),
       revision: known?.revision ?? null,
-      counts: Object.fromEntries(['events', 'attempts', 'lessons', 'proposals'].map(key => [key,
-        known ? Object.keys(known[key]).length : null])),
-      capacity: { limits: { ...LEARNING_STATE_LIMITS, bytes: LEARNING_STORE_MAX_BYTES } },
+      counts,
+      capacity: { limits, bytesUsed: snapshot?.bytesUsed ?? null, remaining },
       pending: attempts.filter(item => item.outcome === 'pending').length, queuedWrites: queued,
       inFlight: inFlight.size,
       attemptOutcomes: Object.fromEntries([...new Set(attempts.map(item => item.outcome))].sort()

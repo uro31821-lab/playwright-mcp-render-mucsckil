@@ -28,17 +28,25 @@ export class FileLearningStore {
   }
 
   async read() {
+    return (await this.readWithUsage()).state;
+  }
+
+  // Report the size of the very file we parsed, even when another writer
+  // replaces the path concurrently. Reading never rewrites an older file.
+  async readWithUsage() {
     let handle;
     try {
       handle = await open(this.file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       const stat = await handle.stat();
       if (!stat.isFile() || stat.size > MAX_BYTES) fail('LEARNING_STORE_INVALID');
-      const record = JSON.parse(await handle.readFile('utf8'));
+      const bytes = await handle.readFile();
+      if (bytes.length > MAX_BYTES) fail('LEARNING_STORE_INVALID');
+      const record = JSON.parse(bytes.toString('utf8'));
       if (record.schema !== SCHEMA || record.ownerScope !== this.ownerScope) fail('LEARNING_STORE_SCOPE_MISMATCH');
       checkState(record.state);
-      return record.state;
+      return { state: record.state, bytesUsed: bytes.length };
     } catch (error) {
-      if (error.code === 'ENOENT') return createState();
+      if (error.code === 'ENOENT') return { state: createState(), bytesUsed: 0 };
       if (error instanceof SyntaxError) fail('LEARNING_STORE_CORRUPT');
       throw error;
     } finally { await handle?.close(); }
@@ -73,7 +81,8 @@ export class FileLearningStore {
       checkState(next);
       if (JSON.stringify(next) === JSON.stringify(current)) return result;
       if (next.revision <= current.revision) fail('LEARNING_REVISION_INVALID');
-      const payload = JSON.stringify({ schema: SCHEMA, ownerScope: this.ownerScope, state: next }, null, 2) + '\n';
+      // Compact only on a real commit. Duplicate receipts retain the exact old bytes.
+      const payload = JSON.stringify({ schema: SCHEMA, ownerScope: this.ownerScope, state: next }) + '\n';
       const payloadBytes = Buffer.byteLength(payload);
       if (payloadBytes > MAX_BYTES) throw learningCapacityError('bytes', payloadBytes);
       try { if ((await lstat(this.file)).isSymbolicLink()) fail('LEARNING_STORE_SYMLINK'); }

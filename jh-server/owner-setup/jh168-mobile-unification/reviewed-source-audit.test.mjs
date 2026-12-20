@@ -199,7 +199,9 @@ test('the exact reviewed capacity transition still rejects later source, origin,
   const baseline = '5e10a78ab82e8f68f15b94dabdf0531442de31c5';
   const capacityHead = 'ee21f54cda54ceb431df9b3964bba6afefaa0ab8';
   const splitHead = '52d40e1e742960b2aa812de6a1828493040dbc61';
-  const reviewed = '3477dcce459cb841293220be0d4e6454d4849fcf';
+  const voiceHead = '3477dcce459cb841293220be0d4e6454d4849fcf';
+  const historyBase = 'fc8fc085309d38f008e7e21902d4ddd2116e4609';
+  const reviewed = 'c694dffd2dacbf56beec84fda03d3a1cc10da7b9';
   const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
   const sourceRoot = execFileSync('git', ['rev-parse', '--show-toplevel'],
     { cwd: moduleDirectory, encoding: 'utf8' }).trim();
@@ -258,6 +260,42 @@ test('the exact reviewed capacity transition still rejects later source, origin,
   };
   const provenance = '^reviewed provenance remains fixed';
   const capacity = '^reviewed capacity repair is exactly fourteen';
+  const history = '^reviewed history preservation is exactly eleven';
+  const federation = learning + 'host-memory-federation.js';
+
+  await t.test('history pins accept the exact predecessor and reject earlier unmerged snapshots', () => {
+    restore();
+    check(history, 'HISTORY_REVIEW_NOT_ANCESTOR_OF_BASE');
+    git('update-ref', BASE_REF, historyBase);
+    check(provenance); check(capacity); check(history);
+    git('update-ref', BASE_REF, reviewed);
+    check(history);
+  });
+  await t.test('a partial origin revert cannot hide behind a restored federation file in HEAD', () => {
+    restore();
+    const original = readFileSync(path.join(cwd, federation), 'utf8');
+    git('checkout', historyBase, '--', federation);
+    const mixed = commit(federation, 'Synthetic partial history rollback');
+    git('update-ref', BASE_REF, mixed);
+    write(federation, original); commit(federation, 'Synthetic restore after partial rollback');
+    check(history, 'HISTORY_BASE_BLOB_CHANGED_host-memory-federation.js');
+  });
+  await t.test('working federation edits and executable-bit changes both fail', () => {
+    restore(); git('update-ref', BASE_REF, historyBase);
+    const file = path.join(cwd, federation);
+    const bytes = readFileSync(file, 'utf8');
+    write(federation, bytes + '\n// Synthetic unreviewed working bytes.\n');
+    check(history, 'HISTORY_WORKTREE_BYTES_CHANGED_host-memory-federation.js');
+    write(federation, bytes); chmodSync(file, 0o755);
+    check(history, 'HISTORY_WORKTREE_SHAPE_CHANGED');
+  });
+  await t.test('committed reversion of only the federation test is rejected', () => {
+    restore(); git('update-ref', BASE_REF, historyBase);
+    const target = learning + 'host-memory-federation.test.mjs';
+    git('checkout', historyBase, '--', target);
+    commit(target, 'Synthetic rollback of one history test');
+    check(history, 'HISTORY_HEAD_BLOB_CHANGED_host-memory-federation.test.mjs');
+  });
 
   await t.test('the fixed transition passes before merge and after the reviewed source reaches origin', () => {
     restore();
@@ -270,7 +308,10 @@ test('the exact reviewed capacity transition still rejects later source, origin,
     assert.equal(git('merge-base',capacityHead,splitHead),capacityHead);
     assert.equal(git('merge-base',splitHead,reviewed),splitHead);
     assert.equal(git('merge-base',capacityHead,reviewed),capacityHead);
-    assert.equal(git('diff','--name-only',capacityHead,reviewed,'--',learning),'');
+    assert.equal(git('merge-base',voiceHead,historyBase),voiceHead);
+    assert.equal(git('rev-parse',reviewed+'^'),historyBase);
+    assert.equal(git('diff','--name-only',capacityHead,voiceHead,'--',learning),'');
+    assert.equal(git('diff','--name-only',voiceHead,historyBase,'--',learning),'');
     git('update-ref',BASE_REF,capacityHead);
     check(provenance); check(capacity);
   });

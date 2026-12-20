@@ -178,6 +178,23 @@ test('federation reads both providers, preserves complete source records, and pe
   assertReadOnly(result, f);
 });
 
+test('the portable reader supports large history counters but keeps payload bounds', async () => {
+  const body = jhContext();
+  body.episodes[0].eventCount = 20000;
+  body.omitted.episodes = 10001;
+  body.counts.scopedProjectedAttempts = 10002;
+  const ok = await fixture({ jhContext: body }).retrieve();
+  assert.equal(ok.providers.jh.status, 'ok');
+  for (const part of ['eventCount', 'omitted', 'other']) {
+    const invalid = clone(body);
+    if (part === 'eventCount') invalid.episodes[0].eventCount = 20001;
+    if (part === 'omitted') invalid.omitted.episodes = 20001;
+    if (part === 'other') invalid.extra = Array(10001).fill(1);
+    const result = await fixture({ jhContext: invalid }).retrieve();
+    assert.equal(result.providers.jh.status, 'invalid');
+  }
+});
+
 test('plain provider objects, MCP text JSON, and MCP structuredContent give equivalent memories', async () => {
   const body = jhContext();
   const searched = search();
