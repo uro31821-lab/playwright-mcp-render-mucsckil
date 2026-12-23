@@ -24,7 +24,7 @@ export function suggest(request){
   return {assistant:m[1],goal:m[1]+' | '+raw,requiresMissingFact:true,executed:false}
  }catch{}
 }
-function parse(assistant,raw){
+export function parse(assistant,raw){
  if(!Object.hasOwn(roles296,assistant)||raw.length>300)invalid()
  const rows=raw.split(/ *; */)
  if(!rows.length||rows.length>6)invalid()

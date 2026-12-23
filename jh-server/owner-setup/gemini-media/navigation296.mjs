@@ -78,6 +78,10 @@ export function verdict296(plan,command,voice){
     r.verdict296!=='VERIFIED'||r.phase!=='VERIFIED'||r.stopStage!=='VERIFIED'||r.goalVerified!==true||
     r.resultWindow!==plan.window||r.liveStop!==''||r.readSource!=='LIVE_TREE'||r.proof!=='LIVE_'+plan.kind||
     !Number.isInteger(r.liveActions)||r.liveActions<0||r.liveActions>16||typeof r.observed!=='string'||!r.observed.trim())return unknown
+ return verifyValue300(plan,r)
+}
+export function verifyValue300(plan,r){
+ const unknown='UNCONFIRMED'
  if(plan.mode==='GOAL294'){
   const report=report294(plan,r.evidence293,r.excerpts294)
   if(!report?.complete||report.rows.some(x=>x.excerpt.trim().toLowerCase()===x.field.toLowerCase()))return unknown
