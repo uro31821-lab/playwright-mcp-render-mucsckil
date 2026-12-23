@@ -76,7 +76,8 @@ export function verdict296(plan,command,voice){
  if(ended&&r.verdict296==='FAILED'&&r.goalVerified===false&&['LINK_SCOPE_CHANGED','ROUTES_EXHAUSTED','TARGET_GONE'].includes(r.liveStop))return 'FAILED'
  if(!(ended||r.ended===false&&voice.sessionActive===true&&r.continuity295==='RESULT_READY')||
     r.verdict296!=='VERIFIED'||r.phase!=='VERIFIED'||r.stopStage!=='VERIFIED'||r.goalVerified!==true||
-    r.resultWindow!==plan.window||r.liveStop!==''||r.readSource!=='LIVE_TREE'||r.proof!=='LIVE_'+plan.kind||
+    (r.resultWindow!==plan.window&&!(Number.isSafeInteger(r.resultWindow)&&r.resultWindow>=0&&
+      r.active301===r.resultWindow&&Number.isInteger(r.changes301)&&r.changes301>0&&r.changes301<=24))||r.liveStop!==''||r.readSource!=='LIVE_TREE'||r.proof!=='LIVE_'+plan.kind||
     !Number.isInteger(r.liveActions)||r.liveActions<0||r.liveActions>16||typeof r.observed!=='string'||!r.observed.trim())return unknown
  return verifyValue300(plan,r)
 }
