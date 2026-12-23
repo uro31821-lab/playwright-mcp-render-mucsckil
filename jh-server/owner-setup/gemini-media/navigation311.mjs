@@ -12,17 +12,17 @@ function unpack(r){
  const t=r.content?JSON.parse(r.content[0].text):r
  return t.ok===false?{...t.result,...t,ok:false}:t.result??t
 }
-const eligible=s=>s && s.ok!==false && s.appVersionCode===311 && [true,'true'].includes(s.splitScreen?.verified) &&
+const eligible=s=>s && s.ok!==false && [311,312].includes(s.appVersionCode) && [true,'true'].includes(s.splitScreen?.verified) &&
  s.splitScreen.layout==='LEFT_RIGHT'&&s.splitScreen.chatPackage==='com.openai.chatgpt'&&/^\d+$/.test(String(s.splitScreen.workWindowId))
 const missing=s=>['split_screen_changed_or_missing','split_screen_required'].includes(String(s?.code||s?.problem||s?.error||'').toLowerCase())
 const blocked=new Set(['TARGET_NOT_ACTIONABLE','TARGET_NOT_CLICKABLE','NO_CLICKABLE_TARGET','NO_MATCHING_ITEM','TARGET_NOT_FOUND','ITEM_NOT_FOUND','NOT_CLICKABLE','NO_ACTIONABLE_ITEM'])
 // No user text, screen, device ID or action arguments in the ticket cache.
 export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
- const m=/^JH311 ([a-f0-9]{32}) (.{1,350})$/u.exec(a.goal)
+ const m=/^JH31[12] ([a-f0-9]{32}) (.{1,350})$/u.exec(a.goal)
  if(!m)return fail('INVALID_CHAT_COMMAND')
  const [,command_id,spec]=m
  if([a.command_id,a.commandId].some(x=>x!=null&&x!==command_id))return fail('CHAT_ARGUMENT_CONFLICT')
- const prefix='JH311 '+command_id+' ',key=hash(command_id)
+ const prefix=a.goal.slice(0,6)+command_id+' ',key=hash(command_id)
  for(const [k,v] of jobs)if(!v.busy&&v.until<=clock())jobs.delete(k)
  let owned=false,j=jobs.get(key)
  const step=/^(STEP|HELP) ([a-f0-9]{32})(?: (.+))?$/u.exec(spec)
@@ -50,20 +50,51 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
     s=await observe()
    }
    if(!eligible(s)||s.splitScreen.workPackage!==pkg)return fail('PAIR_UNCONFIRMED')
+   j.clean=s.appVersionCode===312
+   if(prefix.startsWith('JH312')&&!j.clean)return fail('VERSION_REQUIRED')
+   if(j.clean){
+    const b=s.splitScreen
+    if(!/^\d+$/.test(String(b.chatWindowId))||String(b.chatDisplayId)!=='0'||String(b.workDisplayId)!=='0')return fail('SCOPE_CHANGED')
+    j.left=String(b.chatWindowId);j.prefix=prefix
+   }
    j.win=String(s.splitScreen.workWindowId)
    const r=unpack(await raw({...base,mode:'START',goal:parts[3]}))
    if(r.ok===false||!(r.context_id||r.contextId))return fail('DIRECT_CONTEXT_UNCONFIRMED')
    j.ctx=hash(String(r.context_id||r.contextId))
+   if(j.clean){
+    if(!r.workflowId||String(r.windowId)!==j.win||r.packageName!==pkg||r.state!=='ACTIVE')return fail('DIRECT_CONTEXT_UNCONFIRMED')
+    j.flow=hash(r.workflowId)
+   }
    return next('GPT_DIRECT',{screen:r})
   }
   if(!j||j.busy||!j.ticket||step[2]!==j.ticket)return fail('INVALID_CHAT_TICKET')
   owned=true;j.busy=true;j.ticket=null
   const s=await observe()
-  if(!eligible(s)||s.splitScreen.workPackage!==j.pkg||String(s.splitScreen.workWindowId)!==j.win)return fail('SCOPE_CHANGED')
+  const bound=s=>eligible(s)&&s.splitScreen.workPackage===j.pkg&&(!j.clean||
+   (s.appVersionCode===312&&prefix===j.prefix&&String(s.splitScreen.chatWindowId)===j.left&&
+    String(s.splitScreen.chatDisplayId)==='0'&&String(s.splitScreen.workDisplayId)==='0'))
+  if(!bound(s))return fail('SCOPE_CHANGED')
+  async function refresh(view){
+   if(!a.context_id||hash(a.context_id)!==j.ctx)return false
+   const v=unpack(await raw({...base,mode:'STATUS',context_id:a.context_id,request_id:token()}))
+   if(v.ok!==true||v.state!=='ACTIVE'||v.statusReadbackVersion!==1||v.manualStepPending||
+    v.contextId!==a.context_id||!v.workflowId||hash(v.workflowId)!==j.flow||v.packageName!==j.pkg||
+    String(v.windowId)!==String(view.splitScreen.workWindowId)||String(v.layout?.chatWindowId)!==j.left||
+    !Array.isArray(v.items)||!v.items.length)return false
+   j.win=String(v.windowId);j.miss=0;j.block=false
+   return v
+  }
+  if(String(s.splitScreen.workWindowId)!==j.win||a.mode==='STATUS'){
+   if(!j.clean||step[1]!=='STEP'||step[3])return fail('SCOPE_CHANGED')
+   const v=await refresh(s)
+   if(!v)return fail('CONTEXT_UNCONFIRMED')
+   if(a.mode!=='FINISH')return next('GPT_REFRESHED',{screen:v,next:'새 항목을 확인하고 같은 문맥으로 계속하세요. 이전 입력은 실행하지 않았습니다.'})
+  }
   if(step[1]==='HELP'){
    if(!j.block||a.mode!=='START'||!step[3]||hash(step[3])!==j.goal)return fail('NO_VERIFIED_BLOCK')
    j.block=false
-   const out=await fallback({...base,mode:'START',goal:step[3]})
+   if(j.clean&&!['com.android.chrome','com.android.settings','com.sec.android.app.clockpackage','com.sec.android.app.sbrowser'].includes(j.pkg))return fail('PAIR_UNSUPPORTED')
+   const out=await fallback({...base,mode:'START',goal:step[3]},j.clean)
    const v=unpack(out)
    return v.code==='PENDING'?reply({...v,nextGoal:'JH308 '+command_id+' '+v.nextGoal}):out
   }
@@ -72,11 +103,21 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
   delete args.goal
   if(a.mode==='FOLLOW_UP'&&!['CLICK','BACK','ANSWER_ONLY'].includes(a.action))return fail('READ_ONLY')
   const r=unpack(await raw(args))
-  if(a.mode==='FINISH')return reply({...r,command_id})
+  if(a.mode==='FINISH'){
+   if(j.clean&&(r.ok!==true||r.state!=='COMPLETED'||r.contextId!==a.context_id||!r.workflowId||hash(r.workflowId)!==j.flow||
+      r.packageName!==j.pkg||String(r.windowId)!==j.win||r.completionRoute!=='LEFT_CHATGPT_TOOL_RESULT'))return fail('FINISH_UNCONFIRMED')
+   return reply({...r,command_id})
+  }
   if(a.mode==='SAVE_ANALYSIS')return r.ok===false?fail('ANALYSIS_FAILED'):next('GPT_ANALYSIS',{screen:r})
   const after=await observe()
-  if(!eligible(after)||after.splitScreen.workPackage!==j.pkg)return fail('READBACK_UNCONFIRMED')
+  if(!bound(after))return fail('READBACK_UNCONFIRMED')
   const changed=String(after.splitScreen.workWindowId)!==j.win
+  if(j.clean&&changed){
+   if(r.phoneActionDispatched!==true&&r.resultVerified!==true)return fail('ACTION_UNCONFIRMED')
+   const v=await refresh(after)
+   if(!v)return fail('CONTEXT_UNCONFIRMED')
+   return next('GPT_REFRESHED',{screen:v,next:'같은 문맥에서 새 창을 확인했습니다. 새 항목만 사용하세요.'})
+  }
   j.win=String(after.splitScreen.workWindowId)
   j.block=false
   if(r.ok!==false&&r.resultVerified===true){j.miss=0;return next('GPT_VERIFIED',{screen:r,observed:after})}
