@@ -48,7 +48,7 @@ export function patchGeminiMediaRuntime56(source) {
     .replace(EVIDENCE_ANCHOR, REGISTRATION + EVIDENCE_ANCHOR);
   const result = patchCatalogResponse56(composed);
   if (reverseCatalogResponse56(result).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '') !== source) throw Error('GEMINI_COMPOSITION_SCOPE_CHANGED');
-  return installDisplay(result);
+  return installDisplay(add288(result));
 }
 
 /** The supplementary layer must reverse to the complete attested parent. */
@@ -56,7 +56,20 @@ export function reverseGeminiMediaRuntime56(source) {
   if (typeof source !== 'string' || [IMPORT, SLOT, STATION_ROUTE, REGISTRATION].some(part => count(source, part) !== 1)) {
     throw Error('GEMINI_COMPOSITION_REVERSE_ANCHOR_CHANGED');
   }
-  const original = reverseCatalogResponse56(reverseDisplay(source)).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
+  const original = reverseCatalogResponse56(remove288(reverseDisplay(source))).replace(IMPORT, '').replace(SLOT, '').replace(STATION_ROUTE, '').replace(REGISTRATION, '');
   if (patchGeminiMediaRuntime56(original) !== source) throw Error('GEMINI_COMPOSITION_REVERSE_SCOPE_CHANGED');
   return original;
+}
+
+const import288="import {wrapNavigation288} from '../gemini-media/navigation288.mjs';\n";
+const registrar288='const registerOAuthTool=(name,config,handler)=>{';
+const line288='\n    handler=wrapNavigation288(name,handler);\n';
+function add288(s){
+  if(count(s,registrar288)!==1 || s.includes(import288) || s.includes(line288))throw Error('NAV288_ANCHOR');
+  return s.replace(IMPORT_ANCHOR,IMPORT_ANCHOR+import288).replace(registrar288,registrar288+line288);
+}
+function remove288(s){
+  const p=s.replace(import288,'').replace(line288,'');
+  if(add288(p)!==s)throw Error('NAV288_REVERSE');
+  return p;
 }
