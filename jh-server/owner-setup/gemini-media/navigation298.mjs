@@ -1,6 +1,6 @@
 import {rule,suggest,prepareSeries,claimSeries,finishSeries} from './series299.mjs'
 import {plan300 as plan299} from './navigation300.mjs'
-import {objective299,facts299,guide299} from './navigation299.mjs'
+import {text303,objective299,facts299,guide299} from './navigation299.mjs'
 import {advice289} from './navigation289.mjs'
 import {createHash,randomBytes} from 'node:crypto'
 import {roles296,plan296} from './navigation296.mjs'
@@ -53,7 +53,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
    if(!resume&&(!m||!m[1].endsWith('비서')))return handler.call(this,a,...tail)
    const command=a.command_id??a.commandId
    if(a.commandId!=null&&command!==a.commandId)return reply(fail("CHAT_ARGUMENT_CONFLICT"))
-   if(!id(command))return reply(fail('INVALID_CHAT_COMMAND'))
+   if(!id(command))return reply({...fail('INVALID_CHAT_COMMAND'),commandIssue:command==null?'MISSING':typeof command!=='string'?'TYPE':'FORMAT'})
    if(!snapshot)return reply(fail('CHAT_SNAPSHOT_UNAVAILABLE'))
    if(a.mode!==(resume&&!hint?'STATUS':'START')||g.length>420)return reply(fail('CHAT_MODE_OR_LENGTH'))
    // Only the command and parsed goal are forwarded. Ignore empty optional MCP fields.
@@ -83,7 +83,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&[300,301,302].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301,302,303].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
@@ -93,7 +93,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
       return reply({...fail('MANUAL_PAIR_REQUIRED'),requiredApp:job.series.row.pkg})
      }
      claimSeries(job.series,clock())
-     if(!job.auto300)job.objective=job.series?.row.objective??objective299(job.assistant,job.objective,b.workPackage,Number(b.workWindowId))
+     if(!job.auto300)job.objective=job.series?.row.objective??(snap.appVersionCode===303?text303:objective299)(job.assistant,job.objective,b.workPackage,Number(b.workWindowId))
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
      if(decide297(job.need)!=='DEVICE')throw Error()
      plan299({assistant:job.assistant,pkg:b.workPackage,window:Number(b.workWindowId),objective:job.objective})
