@@ -12,13 +12,13 @@ function unpack(r){
  const t=r.content?JSON.parse(r.content[0].text):r
  return t.ok===false?{...t.result,...t,ok:false}:t.result??t
 }
-const eligible=s=>s && s.ok!==false && [311,312].includes(s.appVersionCode) && [true,'true'].includes(s.splitScreen?.verified) &&
+const eligible=s=>s && s.ok!==false && [311,312,313].includes(s.appVersionCode) && [true,'true'].includes(s.splitScreen?.verified) &&
  s.splitScreen.layout==='LEFT_RIGHT'&&s.splitScreen.chatPackage==='com.openai.chatgpt'&&/^\d+$/.test(String(s.splitScreen.workWindowId))
 const missing=s=>['split_screen_changed_or_missing','split_screen_required'].includes(String(s?.code||s?.problem||s?.error||'').toLowerCase())
 const blocked=new Set(['TARGET_NOT_ACTIONABLE','TARGET_NOT_CLICKABLE','NO_CLICKABLE_TARGET','NO_MATCHING_ITEM','TARGET_NOT_FOUND','ITEM_NOT_FOUND','NOT_CLICKABLE','NO_ACTIONABLE_ITEM'])
 // No user text, screen, device ID or action arguments in the ticket cache.
 export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
- const m=/^JH31[12] ([a-f0-9]{32}) (.{1,350})$/u.exec(a.goal)
+ const m=/^JH31[123] ([a-f0-9]{32}) (.{1,350})$/u.exec(a.goal)
  if(!m)return fail('INVALID_CHAT_COMMAND')
  const [,command_id,spec]=m
  if([a.command_id,a.commandId].some(x=>x!=null&&x!==command_id))return fail('CHAT_ARGUMENT_CONFLICT')
@@ -43,14 +43,24 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
    j={pkg,goal:hash(spec),busy:true,until:clock()+600000,miss:0}
    jobs.set(key,j);owned=true
    let s=await observe()
+   const v313=prefix.startsWith('JH313')
+   const blocked313=(reason,unpaired=false)=>{
+    j.clean=true;j.block=true;j.prefix=prefix;j.unpaired=unpaired
+    return next('BLOCKED',{reason,next:'같은 명령에 helpPrefix와 최초 요청을 붙여 START 한 번. 분할 해제 후 휴대폰 승인. 이후 STATUS만 조회.'})
+   }
+   if(v313 && s.appVersionCode!=null && s.appVersionCode!==313)return fail('VERSION_REQUIRED')
+   let paired
    if(missing(s)&&open){
     const args=pkg==='com.android.chrome'?{target:'Google',url:'https://www.google.com/'}:{target:'JH311PAIR '+pkg}
     if(!['com.android.chrome','com.android.settings','com.sec.android.app.clockpackage','com.sec.android.app.sbrowser'].includes(pkg))return fail('PAIR_UNSUPPORTED')
-    await open({...base,...args})
+    paired=unpack(await open({...base,...args}) ?? {})
     s=await observe()
    }
+   if(v313 && missing(s) && paired?.code==='PAIR_UNCONFIRMED' && paired.stage311 && paired.stage311!=='TIMEOUT' && paired.stage311!=='UNSUPPORTED')
+    return blocked313('PAIR_UNCONFIRMED',true)
    if(!eligible(s)||s.splitScreen.workPackage!==pkg)return fail('PAIR_UNCONFIRMED')
-   j.clean=s.appVersionCode===312
+   if(v313 && s.appVersionCode!==313)return fail('VERSION_REQUIRED')
+   j.clean=[312,313].includes(s.appVersionCode)
    if(prefix.startsWith('JH312')&&!j.clean)return fail('VERSION_REQUIRED')
    if(j.clean){
     const b=s.splitScreen
@@ -58,6 +68,18 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
     j.left=String(b.chatWindowId);j.prefix=prefix
    }
    j.win=String(s.splitScreen.workWindowId)
+   if(v313 && pkg==='com.android.settings' && open && /^(?:One *)?UI *(?:버전|몇인지)(?: *(?:확인|조회|알려|알아봐|해|줘|주세요|해줘|해 줘|[?]))*$/iu.test(parts[3].trim())){
+    const r=unpack(await open({...base,target:'JH313VERSION'}))
+    if(!['VERSION_READ','READ_BLOCKED'].includes(r.code))return fail('READ_UNCONFIRMED')
+    const after=await observe()
+    if(!eligible(after)||after.appVersionCode!==313||after.splitScreen.workPackage!==pkg||
+     String(after.splitScreen.chatWindowId)!==j.left||String(after.splitScreen.workDisplayId)!=='0'||
+     String(after.splitScreen.chatDisplayId)!=='0'||String(r.chat313)!==j.left)return fail('SCOPE_CHANGED')
+    j.win=String(after.splitScreen.workWindowId)
+    if(r.code==='READ_BLOCKED')return blocked313('SETTINGS_READ_BLOCKED')
+    if(r.ok!==true||String(r.window313)!==j.win||!/^\d{1,2}(?:\.\d{1,2}){1,2}$/.test(r.version313))return fail('READ_UNCONFIRMED')
+    return reply({ok:true,code:'VERSION_READ',command_id,state:'COMPLETED',completionRoute:'LEFT_CHATGPT_TOOL_RESULT',data:{field:'One UI 버전',value:r.version313},autoReplay:false})
+   }
    const r=unpack(await raw({...base,mode:'START',goal:parts[3]}))
    if(r.ok===false||!(r.context_id||r.contextId))return fail('DIRECT_CONTEXT_UNCONFIRMED')
    j.ctx=hash(String(r.context_id||r.contextId))
@@ -71,9 +93,10 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
   owned=true;j.busy=true;j.ticket=null
   const s=await observe()
   const bound=s=>eligible(s)&&s.splitScreen.workPackage===j.pkg&&(!j.clean||
-   (s.appVersionCode===312&&prefix===j.prefix&&String(s.splitScreen.chatWindowId)===j.left&&
+   ([312,313].includes(s.appVersionCode)&&prefix===j.prefix&&String(s.splitScreen.chatWindowId)===j.left&&
     String(s.splitScreen.chatDisplayId)==='0'&&String(s.splitScreen.workDisplayId)==='0'))
-  if(!bound(s))return fail('SCOPE_CHANGED')
+  const absent=j.unpaired && prefix===j.prefix && missing(s) && step[1]==='HELP'
+  if(!absent&&!bound(s))return fail('SCOPE_CHANGED')
   async function refresh(view){
    if(!a.context_id||hash(a.context_id)!==j.ctx)return false
    const v=unpack(await raw({...base,mode:'STATUS',context_id:a.context_id,request_id:token()}))
@@ -84,7 +107,7 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
    j.win=String(v.windowId);j.miss=0;j.block=false
    return v
   }
-  if(String(s.splitScreen.workWindowId)!==j.win||a.mode==='STATUS'){
+  if(!absent&&(String(s.splitScreen.workWindowId)!==j.win||a.mode==='STATUS')){
    if(!j.clean||step[1]!=='STEP'||step[3])return fail('SCOPE_CHANGED')
    const v=await refresh(s)
    if(!v)return fail('CONTEXT_UNCONFIRMED')
