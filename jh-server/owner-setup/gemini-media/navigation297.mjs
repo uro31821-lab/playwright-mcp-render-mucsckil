@@ -28,8 +28,8 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(p.natural&&![299,300,301].includes(s?.appVersionCode)||p.rows&&![300,301].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
- if(s?.ok===false||![297,298,299,300,301].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
+ if(p.natural&&![299,300,301,302].includes(s?.appVersionCode)||p.rows&&![300,301,302].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
+ if(s?.ok===false||![297,298,299,300,301,302].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
@@ -42,9 +42,9 @@ export function inspect297(input,command,s){
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
  if(p.rows){
   const partial=result300(p,v,true)
-  if(partial)common.partial=partial
+  if(partial&&(!partial.skippedSteps||s.appVersionCode===302))common.partial=partial
  }
- if(s.appVersionCode===301){
+ if([301,302].includes(s.appVersionCode)){
   const code=x=>typeof x==='string'&&/^[A-Z_]{1,40}$/.test(x)?x:undefined
   common.diagnostics={window:code(r.wait301),end:code(r.stopStage),advice:code(r.advice301),phase:code(r.continuity295)}
  }
@@ -54,7 +54,7 @@ export function inspect297(input,command,s){
   const out={...common,ok:true,code:'WAITING',windowState:r.continuity295==='WAIT_WINDOW'?'WAIT_WINDOW':'ACTIVE'}
   if(p.rows&&r.switching300)return {...out,windowState:'SWITCHING'}
   if(r.continuity295==='AI_AND_GPT'&&[1,2].includes(r.assistTicket)&&Number.isInteger(r.sceneChanges)&&Number.isInteger(r.liveActions)){
-   out.review={ttl301:s.appVersionCode===301?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
+   out.review={ttl301:[301,302].includes(s.appVersionCode)?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
     reason:/^[A-Z_]{1,32}$/.test(r.liveFailure)?r.liveFailure:'STALLED',
     choices:p.mode==='GOAL294'?['LIST','REASSESS','STOP']:['MENU','TAB','LIST','BACK','REASSESS','STOP']}
   }
@@ -62,8 +62,8 @@ export function inspect297(input,command,s){
  }
  if(p.rows){
   const report=result300(p,v)
-  if(!report)return {...common,...fail('BATCH_UNCONFIRMED')}
-  return {...common,ok:true,code:'RESUME',outcome:'VERIFIED',field:p.field,report,receipt:r.id,sessionActive:v.sessionActive}
+  if(!report||report.skippedSteps&&s.appVersionCode!==302)return {...common,...fail('BATCH_UNCONFIRMED')}
+  return {...common,ok:true,code:'RESUME',outcome:report.skippedSteps?'WITH_SKIPS':'VERIFIED',field:p.field,report,receipt:r.id,sessionActive:v.sessionActive}
  }
  const outcome=verdict296(p,command,v)
  if(outcome!=='VERIFIED')return {...fail(outcome),...common,outcome}
@@ -205,7 +205,7 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
    if(signal?.aborted)return fail('CANCELLED')
    const x=await invoke('STATUS')
    if(signal?.aborted)return fail('CANCELLED')
-   if(x.ok===true&&x.outcome==='VERIFIED'&&x.code==='RESUME'&&x.field===plan.field&&Number.isSafeInteger(x.receipt)&&x.receipt>0)
+   if(x.ok===true&&(x.outcome==='VERIFIED'||plan.rows&&x.outcome==='WITH_SKIPS'&&x.report?.skippedSteps?.length)&&x.code==='RESUME'&&x.field===plan.field&&Number.isSafeInteger(x.receipt)&&x.receipt>0)
      return await resume(Object.freeze({source:'UNTRUSTED_SCREEN_DATA',field:x.field,observed:x.observed,report:x.report,experienceSaved:x.experienceSaved===true,receipt:x.receipt,workRef,sessionActive:x.sessionActive}))
    partial=x.partial??partial;diagnostics=x.diagnostics
    if(!x.ok||x.code!=='WAITING')return {...fail(x.code),partial,diagnostics,outcome:x.outcome==='FAILED'?'FAILED':'UNCONFIRMED',checkpoint:pending}

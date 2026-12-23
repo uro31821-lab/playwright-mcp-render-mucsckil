@@ -24,16 +24,26 @@ r.failed300!==false||r.switching300!==false||r.index300!==p.rows.length-1||
   Object.keys(r.chain300).length!==p.rows.length||r.phase!=='VERIFIED'||r.verdict296!=='VERIFIED'||r.goalVerified!==true||
   r.goal!=='ROUTE274'||r.stopStage!=='VERIFIED'||r.readSource!=='LIVE_TREE'||r.liveStop!==''||r.conflicts296!==0||
   !(r.ended===true&&v.sessionActive===false||r.ended===false&&v.sessionActive===true&&r.continuity295==='RESULT_READY')))return
- const rows=[]
+ const rows=[],skippedSteps=[]
+ let last=count-1
+ while(last>0&&r.chain300[last]?.skipped302===true)last--
  for(const [i,plan] of p.rows.slice(0,count).entries()){
   const a=r.chain300[i]
+  if(a?.skipped302===true){
+   if(!i||a.verified!==false||a.app!==plan.pkg||a.field!==plan.field||a.reason!=='NOT_INSTALLED'||
+      Object.keys(a).some(k=>!['app','field','verified','skipped302','reason'].includes(k)))return
+   skippedSteps.push(i+1)
+   rows.push({step:i+1,app:a.app,field:a.field,skipped:true,reason:a.reason})
+   continue
+  }
   if(!a||a.verified!==true||a.app!==plan.pkg||a.field!==plan.field||!Number.isSafeInteger(a.window)||a.window<0||
      (!i&&a.window!==p.window&&a.origin301!==p.window)||
      (a.origin301!==undefined&&(!Number.isSafeInteger(a.origin301)||a.origin301<0||!Number.isInteger(a.changes301)||
         a.changes301<0||a.changes301>24||a.window!==a.origin301&&!a.changes301||!i&&a.origin301!==p.window))||typeof a.observed!=='string'||!a.observed.trim()||verifyValue300(plan,a)!=='VERIFIED')return
-  if(i===r.index300&&(a.window!==r.resultWindow||a.observed!==r.observed||r.proof!=='LIVE_'+plan.kind))return
+  if(!partial&&i===last&&(a.window!==r.resultWindow||a.observed!==r.observed||r.proof!=='LIVE_'+plan.kind))return
   const items=plan.mode==='GOAL294'?report294(plan,a.evidence293,a.excerpts294).rows:[{field:plan.field,excerpt:a.observed}]
   for(const item of items)rows.push({...item,step:i+1,app:a.app,window:a.window})
  }
+ if(skippedSteps.length)return {complete:!partial,allVerified:false,skippedSteps,completedSteps:count-skippedSteps.length,rows,source:'UNTRUSTED_SCREEN_DATA'}
  return partial?{complete:false,completedSteps:count,rows,source:'UNTRUSTED_SCREEN_DATA'}:{complete:true,rows}
 }
