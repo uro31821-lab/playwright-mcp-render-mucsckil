@@ -28,8 +28,8 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(p.natural&&![299,300,301,302,303,304,305,306].includes(s?.appVersionCode)||p.rows&&![300,301,302,303,304,305,306].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
- if(s?.ok===false||![297,298,299,300,301,302,303,304,305,306].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
+ if(p.natural&&![299,300,301,302,303,304,305,306,307].includes(s?.appVersionCode)||p.rows&&![300,301,302,303,304,305,306,307].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
+ if(s?.ok===false||![297,298,299,300,301,302,303,304,305,306,307].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
@@ -42,25 +42,32 @@ export function inspect297(input,command,s){
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
  if(p.rows){
   const partial=result300(p,v,true)
-  if(partial&&(!partial.skippedSteps||[302,303,304,305,306].includes(s.appVersionCode)))common.partial=partial
+  if(partial&&(!partial.skippedSteps||[302,303,304,305,306,307].includes(s.appVersionCode)))common.partial=partial
  }
- if([301,302,303,304,305,306].includes(s.appVersionCode)){
+ if([301,302,303,304,305,306,307].includes(s.appVersionCode)){
   const code=x=>typeof x==='string'&&/^[A-Z_]{1,40}$/.test(x)?x:undefined
   common.diagnostics={window:code(r.wait301),end:code(r.stopStage),advice:code(r.advice301),phase:code(r.continuity295)}
  }
- if([304,305,306].includes(s.appVersionCode)){
+ if([304,305,306,307].includes(s.appVersionCode)){
   const d=common.diagnostics
   d.helperActive=r.helperActive304===true
   d.helperEntries=Number.isInteger(r.entries304)&&r.entries304>=0&&r.entries304<=24?r.entries304:0
   d.closeReason=typeof r.close304==='string'&&/^[A-Z_]{1,40}$/.test(r.close304)?r.close304:undefined
-  if(p.window===2147483646 || p.window===2147483647){
-   if(p.window===2147483646){
-    if(s.appVersionCode!==306 || p.pkg!=='com.android.settings')return fail('VERSION_REQUIRED')
+  if(p.window>=2147483645){
+   if(p.window===2147483645){
+    if(s.appVersionCode!==307 || p.pkg!=='com.android.settings')return fail('VERSION_REQUIRED')
+    d.homeSeen=r.homeSeen307===true
+    d.setupActions=Number.isSafeInteger(r.setupActions307)&&r.setupActions307>=0?r.setupActions307:0
+    d.setupBlocked=Number.isSafeInteger(r.blocked307)&&r.blocked307>=0?r.blocked307:0
+    if(r.phase==='VERIFIED'&&(!d.homeSeen||r.nativePair307!==true||!d.setupActions))return fail('HOME_PAIR_UNCONFIRMED')
+   }
+   if(p.window<=2147483646){
+    if(![306,307].includes(s.appVersionCode) || p.pkg!=='com.android.settings')return fail('VERSION_REQUIRED')
     d.pairAccepted=r.pairAccepted306===true
     d.pairVerified=r.pairVerified306===true
-    if(r.phase==='VERIFIED'&&(!d.pairAccepted||!d.pairVerified||r.order306!==true||r.bound305>=2147483646))return fail('PAIR_NOT_VERIFIED')
+    if(r.phase==='VERIFIED'&&(!d.pairAccepted||!d.pairVerified||r.order306!==true||r.bound305>=2147483645))return fail('PAIR_NOT_VERIFIED')
    }
-   if(![305,306].includes(s.appVersionCode)||!p.natural||p.mode!=='GOAL292')return fail('VERSION_REQUIRED')
+   if(![305,306,307].includes(s.appVersionCode)||!p.natural||p.mode!=='GOAL292')return fail('VERSION_REQUIRED')
    d.connection=/^[A-Z_]{1,32}$/.test(r.connection305)?r.connection305:undefined
    d.boundWindow=Number.isSafeInteger(r.bound305)&&r.bound305>=0?r.bound305:null
    if(r.phase==='VERIFIED'&&(d.boundWindow===null||r.accepted305!==true||r.active301!==r.resultWindow||
@@ -82,7 +89,7 @@ export function inspect297(input,command,s){
   const out={...common,ok:true,code:'WAITING',windowState:r.continuity295==='WAIT_WINDOW'?'WAIT_WINDOW':'ACTIVE'}
   if(p.rows&&r.switching300)return {...out,windowState:'SWITCHING'}
   if(r.continuity295==='AI_AND_GPT'&&[1,2].includes(r.assistTicket)&&Number.isInteger(r.sceneChanges)&&Number.isInteger(r.liveActions)){
-   out.review={ttl301:[301,302,303,304,305,306].includes(s.appVersionCode)?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
+   out.review={ttl301:[301,302,303,304,305,306,307].includes(s.appVersionCode)?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
     reason:/^[A-Z_]{1,32}$/.test(r.liveFailure)?r.liveFailure:'STALLED',
     choices:p.mode==='GOAL294'?['LIST','REASSESS','STOP']:['MENU','TAB','LIST','BACK','REASSESS','STOP']}
   }
@@ -90,10 +97,10 @@ export function inspect297(input,command,s){
  }
  if(p.rows){
   const report=result300(p,v)
-  if(!report||report.skippedSteps&&![302,303,304,305,306].includes(s.appVersionCode))return {...common,...fail('BATCH_UNCONFIRMED')}
+  if(!report||report.skippedSteps&&![302,303,304,305,306,307].includes(s.appVersionCode))return {...common,...fail('BATCH_UNCONFIRMED')}
   return {...common,ok:true,code:'RESUME',outcome:report.skippedSteps?'WITH_SKIPS':'VERIFIED',field:p.field,report,receipt:r.id,sessionActive:v.sessionActive}
  }
- const outcome=[305,306].includes(s.appVersionCode)&&p.window>=2147483646?verdict296({...p,window:r.bound305},command,{...v,navReceipt:{...r,window:r.bound305}}):verdict296(p,command,v)
+ const outcome=[305,306,307].includes(s.appVersionCode)&&p.window>=2147483645?verdict296({...p,window:r.bound305},command,{...v,navReceipt:{...r,window:r.bound305}}):verdict296(p,command,v)
  if(outcome!=='VERIFIED')return {...fail(outcome),...common,outcome}
  return {...common,ok:true,code:'RESUME',outcome,sessionActive:v.sessionActive,
     experienceSaved:r.experienceSaved===true,receipt:r.id,field:p.field,observed:r.observed,report:p.mode==='GOAL294'?report294(p,r.evidence293,r.excerpts294):null,
@@ -133,14 +140,14 @@ export function createWork297(){
     }
     const read=async()=>{phase='STATUS';return unwrap(await status.call(this,{...scoped},...rest))}
     if(mode==='STATUS')return text(inspect297(input,command,await read()))
-    if(plan.window>=2147483646){
+    if(plan.window>=2147483645){
      const pre=await read()
-     if((plan.window===2147483646?(pre.appVersionCode!==306||plan.pkg!=="com.android.settings"):![305,306].includes(pre.appVersionCode))||!pre.secureActive||pre.embeddedVoiceStatus?.sessionActive!==false||!plan.natural||plan.mode!=='GOAL292'||plan.rows)return text(fail('VERSION_REQUIRED'))
+     if((plan.window<=2147483646?((plan.window===2147483645?pre.appVersionCode!==307:![306,307].includes(pre.appVersionCode))||plan.pkg!=="com.android.settings"):![305,306,307].includes(pre.appVersionCode))||!pre.secureActive||pre.embeddedVoiceStatus?.sessionActive!==false||!plan.natural||plan.mode!=='GOAL292'||plan.rows)return text(fail('VERSION_REQUIRED'))
     }
     phase="STAGE"
     const staged=await handler.call(this,{command_id:command,mode:'START',goal:tagged},...rest)
     const response=staged?.content?.length===1?JSON.parse(staged.content[0].text):staged
-    const uncertain=plan.window>=2147483646 && !staged?.isError &&
+    const uncertain=plan.window>=2147483645 && !staged?.isError &&
        (response?.result??response)?.code==='SPLIT_SCOPE_READBACK_UNCONFIRMED'
     if(!uncertain){
       const stage=unwrap(staged)
@@ -209,7 +216,7 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
   if(route==='LOCAL')return await resume(null)
   plan299({assistant,pkg:need.pkg,window:0,objective:need.objective})
   let window=checkpoint?.window
-  if(connect305&&!checkpoint)window=connect305==="PAIR306"?2147483646:2147483647
+  if(connect305&&!checkpoint)window=connect305==="PAIR307"?2147483645:connect305==="PAIR306"?2147483646:2147483647
   else if(!checkpoint){
    const snap=unwrap(await call('snapshot',{command_id})),b=snap.splitScreen
    if(snap.ok===false||![true,'true'].includes(b?.verified)||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'||b.workPackage!==need.pkg||
