@@ -42,7 +42,7 @@ export function inspect297(input,command,s){
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
  if(p.rows){
   const partial=result300(p,v,true)
-  if(partial&&(!partial.skippedSteps||s.appVersionCode===302))common.partial=partial
+  if(partial&&(!partial.skippedSteps||[302,303].includes(s.appVersionCode)))common.partial=partial
  }
  if([301,302,303].includes(s.appVersionCode)){
   const code=x=>typeof x==='string'&&/^[A-Z_]{1,40}$/.test(x)?x:undefined

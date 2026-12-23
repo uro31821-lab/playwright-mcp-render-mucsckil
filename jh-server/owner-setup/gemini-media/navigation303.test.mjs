@@ -26,3 +26,20 @@ test('303 optional explicit screen instruction and ordinary Chrome goal remain f
   assert.equal(p.natural,raw.split(' | ')[0]);assert.equal(p.field,'검색엔진')
  }
 })
+import {createIndependent298} from './navigation298.mjs'
+import {createWork297} from './navigation297.mjs'
+import {wrapNavigation288} from './navigation288.mjs'
+test('303 typed goal retained from assistant app specification, missing ID diagnosed',async()=>{
+ const chat=createIndependent298({limit:1,pause:async()=>{}}), work=createWork297()
+ let staged=''
+ const reg=(k,h)=>{const n='life_android_'+k;return chat(n,work(n,wrapNavigation288(n,async args=>({content:[{type:'text',text:JSON.stringify(h(args))}]}))))}
+ reg('snapshot',()=>({appVersionCode:303,splitScreen:{verified:true,layout:'LEFT_RIGHT',chatPackage:'com.openai.chatgpt',workPackage:pkg,workWindowId:window}}))
+ reg('secure_status',()=>({ok:false}))
+ reg('screen_consent_request',()=>{throw Error('no live request')})
+ const call=reg('split_screen_assistant',a=>{staged=a.goal;return {ok:false}})
+ const goal='준비비서 | 설정 :: One UI 버전 확인해 줘'
+ const err=JSON.parse((await call({mode:'START',goal})).content[0].text)
+ assert.equal(err.commandIssue,'MISSING')
+ await call({mode:'START',goal,command_id:'3'.repeat(32)})
+ assert.ok(staged.includes('|N299|One UI 버전 확인해 줘|'),staged)
+})

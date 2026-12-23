@@ -93,7 +93,12 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
       return reply({...fail('MANUAL_PAIR_REQUIRED'),requiredApp:job.series.row.pkg})
      }
      claimSeries(job.series,clock())
-     if(!job.auto300)job.objective=job.series?.row.objective??(snap.appVersionCode===303?text303:objective299)(job.assistant,job.objective,b.workPackage,Number(b.workWindowId))
+     if(!job.auto300){
+      const spec=job.series
+      const raw=spec?spec.spec.split(/ *; */)[spec.chain.index].split(/ *:: */)[1]:job.objective
+      job.objective=snap.appVersionCode===303?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
+        spec?.row.objective??objective299(job.assistant,raw,b.workPackage,Number(b.workWindowId))
+     }
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
      if(decide297(job.need)!=='DEVICE')throw Error()
      plan299({assistant:job.assistant,pkg:b.workPackage,window:Number(b.workWindowId),objective:job.objective})
