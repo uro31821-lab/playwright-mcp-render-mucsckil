@@ -5,6 +5,10 @@ import {wrapNavigation288} from './navigation288.mjs'
 const pkg='com.sec.android.app.sbrowser', window=7, objective='오른쪽 삼성 인터넷에서 현재 홈페이지 설정값을 확인해 줘'
 const g=(objective,p=pkg)=>goal291({pkg:p,window,objective})
 test('read objectives bind only evidence and the user selected pane',()=>{
+ for(const phrase of ['오른쪽 삼성 인터넷에서 현재 홈페이지가 무엇으로 설정되어 있는지 찾아서 보고해 줘. 설정은 변경하지 마.','홈페이지가 어떻게 설정되어 있는지 확인해 줘','삼성 인터넷에서 홈페이지 설정값 좀 확인해 줘']){
+   assert.equal(g(phrase).goal,g(objective).goal)
+   assert.equal(JSON.parse(g(phrase).request288.slice(6)).objective,phrase)
+ }
  for(const [s,p,f,k] of [[objective,pkg,'홈페이지','값'],['삼성 인터넷 홈페이지 설정 확인해줘',pkg,'홈페이지','값'],['One UI 버전을 알려줘','com.android.settings','One UI 버전','값'],['크롬에서 검색엔진 항목이 있는지 확인해 줘','com.android.chrome','검색엔진','항목'],['오른쪽 앱에서 목차를 찾아줘','org.example.reader','목차','항목'],['서울이 선택됐는지 확인해 줘','com.sec.android.app.clockpackage','서울','선택']]){
    assert.equal(g(s,p).goal,'JH274['+p+'|GOAL291>7|'+k+'|'+f+']')
  }
