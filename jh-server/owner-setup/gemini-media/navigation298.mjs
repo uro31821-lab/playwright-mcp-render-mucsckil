@@ -1,3 +1,4 @@
+import {direct311,rule311} from './navigation311.mjs'
 import {rule,suggest,prepareSeries,claimSeries,finishSeries} from './series299.mjs'
 import {plan300 as plan299} from './navigation300.mjs'
 import {text303,objective299,facts299,guide299} from './navigation299.mjs'
@@ -25,15 +26,16 @@ function annotate(raw,request){
   if(raw?.isError||raw?.content?.length!==1||raw.content[0].type!=='text')return raw
   const x=JSON.parse(raw.content[0].text)
   if(!x||typeof x!=='object'||Array.isArray(x)||x.ok===false||x.result?.ok===false||x.error)return raw
-  return {...raw,...reply({...x,pair310:"310 무음 분할은 309와 동일한 JH308 및 PAIR308 형식. START 한 번, STATUS nextGoal 유지. inputStatus는 입력 처리 상태이며 분할 증명이 아니다.",pair309:"309 승인 직후 홈 이동 1회 요청. 홈 확인 없이 첫 문장 전달. PAIR308과 같은 호출 형식 및 명령 ID를 유지한다. homeRequest는 이동 요청 결과이며 홈 화면 확인은 아니다.",pair308:"308 연결 즉시 분할은 START goal 앞에 JH308, 공백, 이번 BEGIN_COMMAND의 commandId, 공백을 붙여 준비비서 | PAIR308 설정 :: UI 몇인지 알아봐줘 를 전달. command_id에도 같은 값을 보낸다. STATUS는 같은 command_id와 nextGoal 그대로. 재전송 금지.",pair307:"JH307 홈부터 조이라이드 무음 자율 분할은 START goal '준비비서 | PAIR307 설정 :: UI 몇인지 알아봐줘'. 승인 후 동일 명령 STATUS만 조회.",pair306:"JH306 삼성 설정 자동 분할 후 단문 조회는 분할 전 START goal '준비비서 | PAIR306 설정 :: UI 몇인지 알아봐줘'. 최초 승인 뒤 동일 명령 STATUS만 사용한다.",connect305:"JH305 무음 연결 우선 단일 앱 조회는 분할 전 START goal 예시 ‘준비비서 | CONNECT305 설정 :: UI 몇인지 알아봐줘’. 공유 연결 뒤 사용자가 왼쪽 GPT와 오른쪽 대상 앱을 배치한다. 같은 명령의 STATUS만 사용한다.",independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
+  return {...raw,...reply({...x,direct311:rule311,pair310:"310 무음 분할은 309와 동일한 JH308 및 PAIR308 형식. START 한 번, STATUS nextGoal 유지. inputStatus는 입력 처리 상태이며 분할 증명이 아니다.",pair309:"309 승인 직후 홈 이동 1회 요청. 홈 확인 없이 첫 문장 전달. PAIR308과 같은 호출 형식 및 명령 ID를 유지한다. homeRequest는 이동 요청 결과이며 홈 화면 확인은 아니다.",pair308:"308 연결 즉시 분할은 START goal 앞에 JH308, 공백, 이번 BEGIN_COMMAND의 commandId, 공백을 붙여 준비비서 | PAIR308 설정 :: UI 몇인지 알아봐줘 를 전달. command_id에도 같은 값을 보낸다. STATUS는 같은 command_id와 nextGoal 그대로. 재전송 금지.",pair307:"JH307 홈부터 조이라이드 무음 자율 분할은 START goal '준비비서 | PAIR307 설정 :: UI 몇인지 알아봐줘'. 승인 후 동일 명령 STATUS만 조회.",pair306:"JH306 삼성 설정 자동 분할 후 단문 조회는 분할 전 START goal '준비비서 | PAIR306 설정 :: UI 몇인지 알아봐줘'. 최초 승인 뒤 동일 명령 STATUS만 사용한다.",connect305:"JH305 무음 연결 우선 단일 앱 조회는 분할 전 START goal 예시 ‘준비비서 | CONNECT305 설정 :: UI 몇인지 알아봐줘’. 공유 연결 뒤 사용자가 왼쪽 GPT와 오른쪽 대상 앱을 배치한다. 같은 명령의 STATUS만 사용한다.",independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
  }catch{return raw}
 }
 // The server keeps no transcript, screen data, or returned evidence. Each new
 // BEGIN_COMMAND fences the preceding phone operation on the signed device.
 const sessions=new Map()
 export function createIndependent298({clock=Date.now,pause,limit=3}={}){
- let snapshot
+ let snapshot,open
  return (name,handler)=>{
+  if(name==='life_android_open')open=handler
   if(name==='life_android_snapshot'||!snapshot&&name==='android_snapshot')snapshot=handler
   if(['life_route','life_general_work_plan','life_general_work_check','life_status','life_android_workflow_link'].includes(name)){
    return async function(a,...tail){
@@ -43,7 +45,11 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
    }
   }
   if(name!=='life_android_split_screen_assistant')return handler
-  return async function(a,...tail){
+  return async function route(a,...tail){
+   if(typeof a?.goal==='string' && a.goal.startsWith('JH311')){
+    return direct311(a,{clock,snapshot:x=>snapshot.call(this,x,...tail),open:open&&((x)=>open.call(this,x,...tail)),
+     raw:x=>handler.call(this,x,...tail),fallback:x=>route.call(this,x,...tail)})
+   }
    // Carry the same explicit command across registrars that strip optional arguments.
    // Never borrow the last active ID or treat request_id as a command.
    const envelope=typeof a?.goal==='string' && /^JH308 ([a-f0-9]{32}) (.{1,420})$/u.exec(a.goal)
@@ -106,7 +112,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&[300,301,302,303,304,305,306,307,308,309,310].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301,302,303,304,305,306,307,308,309,310,311].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
@@ -119,7 +125,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      if(!job.auto300){
       const spec=job.series
       const raw=spec?spec.spec.split(/ *; */)[spec.chain.index].split(/ *:: */)[1]:job.objective
-      job.objective=[303,304,305,306,307,308,309,310].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
+      job.objective=[303,304,305,306,307,308,309,310,311].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
         spec?.row.objective??objective299(job.assistant,raw,b.workPackage,Number(b.workWindowId))
      }
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
