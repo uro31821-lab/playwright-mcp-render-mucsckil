@@ -28,8 +28,8 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(p.natural&&![299,300,301,302,303,304].includes(s?.appVersionCode)||p.rows&&![300,301,302,303,304].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
- if(s?.ok===false||![297,298,299,300,301,302,303,304].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
+ if(p.natural&&![299,300,301,302,303,304,305].includes(s?.appVersionCode)||p.rows&&![300,301,302,303,304,305].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
+ if(s?.ok===false||![297,298,299,300,301,302,303,304,305].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
@@ -42,17 +42,25 @@ export function inspect297(input,command,s){
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
  if(p.rows){
   const partial=result300(p,v,true)
-  if(partial&&(!partial.skippedSteps||[302,303,304].includes(s.appVersionCode)))common.partial=partial
+  if(partial&&(!partial.skippedSteps||[302,303,304,305].includes(s.appVersionCode)))common.partial=partial
  }
- if([301,302,303,304].includes(s.appVersionCode)){
+ if([301,302,303,304,305].includes(s.appVersionCode)){
   const code=x=>typeof x==='string'&&/^[A-Z_]{1,40}$/.test(x)?x:undefined
   common.diagnostics={window:code(r.wait301),end:code(r.stopStage),advice:code(r.advice301),phase:code(r.continuity295)}
  }
- if(s.appVersionCode===304){
+ if([304,305].includes(s.appVersionCode)){
   const d=common.diagnostics
   d.helperActive=r.helperActive304===true
   d.helperEntries=Number.isInteger(r.entries304)&&r.entries304>=0&&r.entries304<=24?r.entries304:0
   d.closeReason=typeof r.close304==='string'&&/^[A-Z_]{1,40}$/.test(r.close304)?r.close304:undefined
+  if(p.window===2147483647){
+   if(s.appVersionCode!==305||!p.natural||p.mode!=='GOAL292')return fail('VERSION_REQUIRED')
+   d.connection=/^[A-Z_]{1,32}$/.test(r.connection305)?r.connection305:undefined
+   d.boundWindow=Number.isSafeInteger(r.bound305)&&r.bound305>=0?r.bound305:null
+   if(r.phase==='VERIFIED'&&(d.boundWindow===null||r.accepted305!==true||r.active301!==r.resultWindow||
+      !Number.isSafeInteger(r.resultWindow)||r.resultWindow<0||r.resultWindow===p.window||
+      (r.resultWindow!==d.boundWindow&&!(r.changes301>0))))return fail('RESULT_SCOPE_MISMATCH')
+  }
   if(r.phase==='VERIFIED'){
    if(d.helperActive||r.failed300||r.switching300)return {...common,...fail('RESULT_SCOPE_MISMATCH')}
    if(v.sessionActive===true||v.screenShared===true||r.ended===false)
@@ -68,7 +76,7 @@ export function inspect297(input,command,s){
   const out={...common,ok:true,code:'WAITING',windowState:r.continuity295==='WAIT_WINDOW'?'WAIT_WINDOW':'ACTIVE'}
   if(p.rows&&r.switching300)return {...out,windowState:'SWITCHING'}
   if(r.continuity295==='AI_AND_GPT'&&[1,2].includes(r.assistTicket)&&Number.isInteger(r.sceneChanges)&&Number.isInteger(r.liveActions)){
-   out.review={ttl301:[301,302,303,304].includes(s.appVersionCode)?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
+   out.review={ttl301:[301,302,303,304,305].includes(s.appVersionCode)?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
     reason:/^[A-Z_]{1,32}$/.test(r.liveFailure)?r.liveFailure:'STALLED',
     choices:p.mode==='GOAL294'?['LIST','REASSESS','STOP']:['MENU','TAB','LIST','BACK','REASSESS','STOP']}
   }
@@ -76,10 +84,10 @@ export function inspect297(input,command,s){
  }
  if(p.rows){
   const report=result300(p,v)
-  if(!report||report.skippedSteps&&![302,303,304].includes(s.appVersionCode))return {...common,...fail('BATCH_UNCONFIRMED')}
+  if(!report||report.skippedSteps&&![302,303,304,305].includes(s.appVersionCode))return {...common,...fail('BATCH_UNCONFIRMED')}
   return {...common,ok:true,code:'RESUME',outcome:report.skippedSteps?'WITH_SKIPS':'VERIFIED',field:p.field,report,receipt:r.id,sessionActive:v.sessionActive}
  }
- const outcome=verdict296(p,command,v)
+ const outcome=s.appVersionCode===305&&p.window===2147483647?verdict296({...p,window:r.bound305},command,{...v,navReceipt:{...r,window:r.bound305}}):verdict296(p,command,v)
  if(outcome!=='VERIFIED')return {...fail(outcome),...common,outcome}
  return {...common,ok:true,code:'RESUME',outcome,sessionActive:v.sessionActive,
     experienceSaved:r.experienceSaved===true,receipt:r.id,field:p.field,observed:r.observed,report:p.mode==='GOAL294'?report294(p,r.evidence293,r.excerpts294):null,
@@ -119,6 +127,10 @@ export function createWork297(){
     }
     const read=async()=>{phase='STATUS';return unwrap(await status.call(this,{...scoped},...rest))}
     if(mode==='STATUS')return text(inspect297(input,command,await read()))
+    if(plan.window===2147483647){
+     const pre=await read()
+     if(pre.appVersionCode!==305||!pre.secureActive||pre.embeddedVoiceStatus?.sessionActive!==false||!plan.natural||plan.mode!=='GOAL292'||plan.rows)return text(fail('VERSION_REQUIRED'))
+    }
     phase="STAGE"
     const stage=unwrap(await handler.call(this,{command_id:command,mode:'START',goal:tagged},...rest))
     if(stage.ok===false||stage.routeTaskDigest!==plan.task_digest)return text(fail('NOT_STAGED'))
@@ -160,7 +172,7 @@ export const assistants297=Object.freeze(Object.fromEntries(Object.entries(roles
  [name,Object.freeze({id,run:options=>runWork297({...options,assistant:name})})])))
 const active=new Set(),completed=new Map()
 export async function runWork297({assistant,workId,step,command_id,device_id,call,need,context,advance,advise,signal,
-   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),checkpoint,onCheckpoint,limit=245}){
+   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),checkpoint,onCheckpoint,connect305=false,limit=245}){
  if(!Object.hasOwn(roles296,assistant)||typeof assistant!=='string'||!hex(workId)||!Number.isSafeInteger(step)||step<0||step>9999||typeof advance!=='function')return fail('INVALID_PARENT')
  const parent=JSON.stringify([assistant,workId,step])
  const now=Date.now()
@@ -184,7 +196,8 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
   if(route==='LOCAL')return await resume(null)
   plan299({assistant,pkg:need.pkg,window:0,objective:need.objective})
   let window=checkpoint?.window
-  if(!checkpoint){
+  if(connect305&&!checkpoint)window=2147483647
+  else if(!checkpoint){
    const snap=unwrap(await call('snapshot',{command_id})),b=snap.splitScreen
    if(snap.ok===false||![true,'true'].includes(b?.verified)||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'||b.workPackage!==need.pkg||
       !/^(0|[1-9][0-9]*)$/.test(String(b.workWindowId)))return fail('MANUAL_PAIR_REQUIRED')
@@ -200,7 +213,7 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
    const x=await call('split_screen_assistant',{mode,goal,command_id})
    if(x?.isError||x?.ok===false&&x?.result)return fail()
    const y=x?.content?.length===1?JSON.parse(x.content[0].text):x?.result??x
-   if(y?.ok===false&&!y.workRef&&/^WORK_[A-Z_]+_UNCONFIRMED$|^(PORTS_UNAVAILABLE|SELECTED_DEVICE_OFFLINE|PROMPT_NOT_READY|PROMPT_UNCONFIRMED|NOT_STAGED)$/.test(y.code))return fail(y.code)
+   if(y?.ok===false&&!y.workRef&&/^WORK_[A-Z_]+_UNCONFIRMED$|^(VERSION_REQUIRED|PORTS_UNAVAILABLE|SELECTED_DEVICE_OFFLINE|PROMPT_NOT_READY|PROMPT_UNCONFIRMED|NOT_STAGED)$/.test(y.code))return fail(y.code)
    if(y?.workRef!==workRef||y.workId!==workId||y.assistant!==assistant||y.step!==step||y.task_digest!==plan.task_digest)return fail('WRONG_PARENT')
    return y
   }

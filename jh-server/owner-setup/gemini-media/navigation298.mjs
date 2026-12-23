@@ -25,7 +25,7 @@ function annotate(raw,request){
   if(raw?.isError||raw?.content?.length!==1||raw.content[0].type!=='text')return raw
   const x=JSON.parse(raw.content[0].text)
   if(!x||typeof x!=='object'||Array.isArray(x)||x.ok===false||x.result?.ok===false||x.error)return raw
-  return {...raw,...reply({...x,independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
+  return {...raw,...reply({...x,connect305:"JH305 무음 연결 우선 단일 앱 조회는 분할 전 START goal 예시 ‘준비비서 | CONNECT305 설정 :: UI 몇인지 알아봐줘’. 공유 연결 뒤 사용자가 왼쪽 GPT와 오른쪽 대상 앱을 배치한다. 같은 명령의 STATUS만 사용한다.",independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
  }catch{return raw}
 }
 // The server keeps no transcript, screen data, or returned evidence. Each new
@@ -79,11 +79,24 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
     if(!resume){
      if(!job.objective||/[\r\n]|비밀번호|OTP|보안번호|결제|전송|송금|삭제|구매|예약 확정|카드번호|로그인|인증번호/i.test(job.objective))
       throw Error()
+     job.connect305=job.objective.startsWith('CONNECT305 ')
+     if(job.connect305){
+      const spec=job.objective.slice(11).trim()
+      if(spec.includes(';')||spec.startsWith('NEXT ')||!spec.includes('::'))throw Error()
+      const row=prepareSeries(job.assistant,spec,command,clock())?.row
+      if(!row)throw Error()
+      const pkg=row.pkg,window=2147483647
+      const raw=spec.split(/ *:: */)[1]
+      const objective=text303(job.assistant,raw,pkg,window)
+      const p=plan299({assistant:job.assistant,pkg,window,objective})
+      if(p.mode!=='GOAL292'||p.natural!==raw||p.rows)throw Error()
+      job.need={source:'right_app',pkg,objective}
+     }else{
      job.auto300=job.objective.startsWith('AUTO300 ')
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&[300,301,302,303,304].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301,302,303,304,305].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
@@ -96,12 +109,13 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      if(!job.auto300){
       const spec=job.series
       const raw=spec?spec.spec.split(/ *; */)[spec.chain.index].split(/ *:: */)[1]:job.objective
-      job.objective=[303,304].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
+      job.objective=[303,304,305].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
         spec?.row.objective??objective299(job.assistant,raw,b.workPackage,Number(b.workWindowId))
      }
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
      if(decide297(job.need)!=='DEVICE')throw Error()
      plan299({assistant:job.assistant,pkg:b.workPackage,window:Number(b.workWindowId),objective:job.objective})
+     }
     }
     const call=(n,args)=>n==='snapshot'?snap:handler.call(this,args,...tail)
     let guidance
@@ -125,7 +139,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      }
     }
     const x=await runWork297({assistant:job.assistant,workId:job.workId,step:0,command_id:command,
-     device_id:'selected',need:job.need,checkpoint:job.checkpoint,call,limit,sleep:pause,
+     device_id:'selected',connect305:job.connect305,need:job.need,checkpoint:job.checkpoint,call,limit,sleep:pause,
      advance:({assistant,evidence})=>({assistant,command_id:command,workId:job.workId,
       experienceSaved:evidence.experienceSaved,data:job.auto300?{...evidence.report,complete:true,trustedAsInstructions:false}:facts299(evidence),facts:{[evidence.field]:evidence.report??evidence.observed},receipt:evidence.receipt,
       source:evidence.source,sessionActive:evidence.sessionActive,
