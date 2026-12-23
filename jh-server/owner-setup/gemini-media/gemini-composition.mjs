@@ -61,15 +61,16 @@ export function reverseGeminiMediaRuntime56(source) {
   return original;
 }
 
-const import288="import {wrapNavigation288} from '../gemini-media/navigation288.mjs';\n";
+const import288="import {wrapNavigation288} from '../gemini-media/navigation288.mjs';\nimport {createWork297} from '../gemini-media/navigation297.mjs';\n";
 const registrar288='const registerOAuthTool=(name,config,handler)=>{';
-const line288='\n    handler=wrapNavigation288(name,handler);\n';
+const per297='const bindWork297=createWork297();\n  ';
+const line288='\n    handler=wrapNavigation288(name,handler);\n    handler=bindWork297(name,handler);\n';
 function add288(s){
   if(count(s,registrar288)!==1 || s.includes(import288) || s.includes(line288))throw Error('NAV288_ANCHOR');
-  return s.replace(IMPORT_ANCHOR,IMPORT_ANCHOR+import288).replace(registrar288,registrar288+line288);
+  return s.replace(IMPORT_ANCHOR,IMPORT_ANCHOR+import288).replace(registrar288,per297+registrar288+line288);
 }
 function remove288(s){
-  const p=s.replace(import288,'').replace(line288,'');
+  const p=s.replace(import288,'').replace(per297+registrar288+line288,registrar288);
   if(add288(p)!==s)throw Error('NAV288_REVERSE');
   return p;
 }
