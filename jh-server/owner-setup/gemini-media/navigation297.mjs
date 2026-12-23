@@ -27,7 +27,7 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(s?.ok===false||s?.appVersionCode!==297||s.secureActive!==true||v?.workRef297!==workRef||
+ if(s?.ok===false||![297,298].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
