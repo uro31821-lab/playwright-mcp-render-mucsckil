@@ -83,7 +83,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&[300,301,302,303].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301,302,303,304].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
@@ -96,7 +96,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      if(!job.auto300){
       const spec=job.series
       const raw=spec?spec.spec.split(/ *; */)[spec.chain.index].split(/ *:: */)[1]:job.objective
-      job.objective=snap.appVersionCode===303?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
+      job.objective=[303,304].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
         spec?.row.objective??objective299(job.assistant,raw,b.workPackage,Number(b.workWindowId))
      }
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
