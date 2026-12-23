@@ -25,7 +25,7 @@ function annotate(raw,request){
   if(raw?.isError||raw?.content?.length!==1||raw.content[0].type!=='text')return raw
   const x=JSON.parse(raw.content[0].text)
   if(!x||typeof x!=='object'||Array.isArray(x)||x.ok===false||x.result?.ok===false||x.error)return raw
-  return {...raw,...reply({...x,pair307:"JH307 홈부터 조이라이드 무음 자율 분할은 START goal '준비비서 | PAIR307 설정 :: UI 몇인지 알아봐줘'. 승인 후 동일 명령 STATUS만 조회.",pair306:"JH306 삼성 설정 자동 분할 후 단문 조회는 분할 전 START goal '준비비서 | PAIR306 설정 :: UI 몇인지 알아봐줘'. 최초 승인 뒤 동일 명령 STATUS만 사용한다.",connect305:"JH305 무음 연결 우선 단일 앱 조회는 분할 전 START goal 예시 ‘준비비서 | CONNECT305 설정 :: UI 몇인지 알아봐줘’. 공유 연결 뒤 사용자가 왼쪽 GPT와 오른쪽 대상 앱을 배치한다. 같은 명령의 STATUS만 사용한다.",independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
+  return {...raw,...reply({...x,pair308:"308 연결 즉시 분할은 START goal 앞에 JH308, 공백, 이번 BEGIN_COMMAND의 commandId, 공백을 붙여 준비비서 | PAIR308 설정 :: UI 몇인지 알아봐줘 를 전달. command_id에도 같은 값을 보낸다. STATUS는 같은 command_id와 nextGoal 그대로. 재전송 금지.",pair307:"JH307 홈부터 조이라이드 무음 자율 분할은 START goal '준비비서 | PAIR307 설정 :: UI 몇인지 알아봐줘'. 승인 후 동일 명령 STATUS만 조회.",pair306:"JH306 삼성 설정 자동 분할 후 단문 조회는 분할 전 START goal '준비비서 | PAIR306 설정 :: UI 몇인지 알아봐줘'. 최초 승인 뒤 동일 명령 STATUS만 사용한다.",connect305:"JH305 무음 연결 우선 단일 앱 조회는 분할 전 START goal 예시 ‘준비비서 | CONNECT305 설정 :: UI 몇인지 알아봐줘’. 공유 연결 뒤 사용자가 왼쪽 GPT와 오른쪽 대상 앱을 배치한다. 같은 명령의 STATUS만 사용한다.",independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
  }catch{return raw}
 }
 // The server keeps no transcript, screen data, or returned evidence. Each new
@@ -44,6 +44,15 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
   }
   if(name!=='life_android_split_screen_assistant')return handler
   return async function(a,...tail){
+   // Carry the same explicit command across registrars that strip optional arguments.
+   // Never borrow the last active ID or treat request_id as a command.
+   const envelope=typeof a?.goal==='string' && /^JH308 ([a-f0-9]{32}) (.{1,420})$/u.exec(a.goal)
+   if(envelope){
+    if([a.command_id,a.commandId].some(x=>x!=null&&x!==envelope[1]))return reply(fail('CHAT_ARGUMENT_CONFLICT'))
+    if(!((a.mode==='START'&&/^[^|\s]{1,20}비서 *[|] *PAIR308 /.test(envelope[2]))||
+      (a.mode==='STATUS'&&/^JH298 [a-f0-9]{32}$/.test(envelope[2]))))return reply(fail('INVALID_CHAT_COMMAND'))
+    a={...a,command_id:envelope[1],goal:envelope[2]}
+   }else if(typeof a?.goal==='string'&&a.goal.startsWith('JH308 '))return reply(fail('INVALID_CHAT_COMMAND'))
    const plain=a?.mode==='START'&&suggest(a?.goal)?.goal
    const g=plain||a?.goal
    if(typeof g!=='string')return handler.call(this,a,...tail)
@@ -79,13 +88,13 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
     if(!resume){
      if(!job.objective||/[\r\n]|비밀번호|OTP|보안번호|결제|전송|송금|삭제|구매|예약 확정|카드번호|로그인|인증번호/i.test(job.objective))
       throw Error()
-     job.connect305=job.objective.startsWith('PAIR307 ')?'PAIR307':job.objective.startsWith('PAIR306 ')?'PAIR306':job.objective.startsWith('CONNECT305 ')
+     job.connect305=job.objective.startsWith('PAIR308 ')?'PAIR308':job.objective.startsWith('PAIR307 ')?'PAIR307':job.objective.startsWith('PAIR306 ')?'PAIR306':job.objective.startsWith('CONNECT305 ')
      if(job.connect305){
       const spec=job.objective.slice(typeof job.connect305==='string'?8:11).trim()
       if(spec.includes(';')||spec.startsWith('NEXT ')||!spec.includes('::'))throw Error()
       const row=prepareSeries(job.assistant,spec,command,clock())?.row
       if(!row)throw Error()
-      const pkg=row.pkg,window=job.connect305==='PAIR307'?2147483645:job.connect305==='PAIR306'?2147483646:2147483647
+      const pkg=row.pkg,window=job.connect305==='PAIR308'?2147483644:job.connect305==='PAIR307'?2147483645:job.connect305==='PAIR306'?2147483646:2147483647
       if(window<=2147483646&&pkg!=='com.android.settings')throw Error()
       const raw=spec.split(/ *:: */)[1]
       const objective=text303(job.assistant,raw,pkg,window)
@@ -97,7 +106,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&[300,301,302,303,304,305,306,307].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301,302,303,304,305,306,307,308].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
@@ -110,7 +119,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      if(!job.auto300){
       const spec=job.series
       const raw=spec?spec.spec.split(/ *; */)[spec.chain.index].split(/ *:: */)[1]:job.objective
-      job.objective=[303,304,305,306,307].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
+      job.objective=[303,304,305,306,307,308].includes(snap.appVersionCode)?text303(job.assistant,raw,b.workPackage,Number(b.workWindowId)):
         spec?.row.objective??objective299(job.assistant,raw,b.workPackage,Number(b.workWindowId))
      }
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
@@ -152,7 +161,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      const reviewKey=r&&JSON.stringify([r.id,r.step300,r.ticket,r.scene,r.actions])
      if(r&&reviewKey!==job.lastTicket){job.expires=clock()+(r.ttl301??21000);job.lastTicket=reviewKey}
      job.review=r&&job.used!==reviewKey&&clock()<job.expires?{...r,choices:r.choices.filter(c=>c!=='STOP')}:null
-     return reply({ok:true,guidance,code:'PENDING',partial:x.partial,diagnostics:x.diagnostics,windowState:x.windowState,assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
+     return reply({ok:true,guidance,code:'PENDING',partial:x.partial,diagnostics:x.diagnostics,windowState:x.windowState,assistant:job.assistant,command_id:command,nextGoal:(envelope?'JH308 '+command+' ':'')+'JH298 '+job.ticket,
       review:job.review,advice:job.review?'정체 시에만 현재 GPT가 choices 중 방향 하나를 골라 같은 command_id로 START의 goal에 nextGoal, 공백, 방향을 연결해 한 번 보낼 수 있다. 새 목표나 클릭을 보내지 않는다. 응답의 최신 nextGoal로 STATUS를 이어간다. 사용자가 먼저 해결하면 조언을 생략한다.':undefined,next:'같은 대화와 command_id로 STATUS의 goal에 nextGoal만 넣어 결과를 회수하세요. START 반복 금지.'})
     }
     if(x.ok&&x.code==='CONTINUED')return reply(finishSeries(job.series,{ok:true,guidance,code:'RETURN_TO_ASSISTANT',...x.result},clock()))
