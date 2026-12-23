@@ -1,3 +1,4 @@
+import {advice289} from './navigation289.mjs'
 import {createHash,randomBytes} from 'node:crypto'
 import {roles296,plan296} from './navigation296.mjs'
 import {runWork297,decide297} from './navigation297.mjs'
@@ -42,24 +43,27 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
   return async function(a,...tail){
    const g=a?.goal
    if(typeof g!=='string')return handler.call(this,a,...tail)
+   const hint=g.match(/^JH298 ([a-f0-9]{32}) (MENU|LIST|TAB|BACK|REASSESS)$/)
    const resume=g.startsWith('JH298 ')
    const m=g.match(/^([^|\s]{1,20}) *[|] *(.+)$/u)
    if(!resume&&(!m||!m[1].endsWith('비서')))return handler.call(this,a,...tail)
    const command=a.command_id
-   if(!id(command)||!snapshot||a.mode!==(resume?'STATUS':'START')||g.length>320||
+   if(!id(command)||!snapshot||a.mode!==(resume&&!hint?'STATUS':'START')||g.length>320||
       Object.keys(a).some(k=>!['command_id','mode','goal','action','link_id'].includes(k))||
       (a.action&&a.action!=='AUTO'))return reply(fail('BAD_CHAT_REQUEST'))
    const key=sha(['conversation298',command])
    for(const [k,v] of sessions)if(!v.busy&&v.until<=clock())sessions.delete(k)
    let job=sessions.get(key)
    if(resume){
-    if(!job||job.busy||job.done||!job.checkpoint||g!=='JH298 '+job.ticket)return reply(fail('INVALID_CHAT_TICKET'))
+    if(!job||job.busy||job.done||!job.checkpoint||(hint?hint[1]!==job.ticket:g!=='JH298 '+job.ticket))return reply(fail('INVALID_CHAT_TICKET'))
    }else{
     if(job)return reply(fail('COMMAND_ALREADY_USED'))
     if(!Object.hasOwn(roles296,m[1])||sessions.size>=1024)return reply(fail('UNKNOWN_OR_BUSY'))
     job={assistant:m[1],objective:m[2].trim(),workId:randomBytes(16).toString('hex'),until:clock()+900000}
     sessions.set(key,job)
    }
+   if(hint&&(!job.review||!job.review.choices.includes(hint[2])))return reply(fail('NO_LIVE_REVIEW'))
+   const oldTicket=job.ticket
    job.busy=true
    try{
     let snap
@@ -74,6 +78,26 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      plan296({assistant:job.assistant,pkg:b.workPackage,window:Number(b.workWindowId),objective:job.objective})
     }
     const call=(n,args)=>n==='snapshot'?snap:handler.call(this,args,...tail)
+    let guidance
+    if(hint){
+     guidance='DISCARDED'
+     const r=job.review
+     job.used=r.ticket
+     if(clock()<job.until&&clock()<job.expires){
+      const input={assistant:job.assistant,workId:job.workId,step:0,window:job.checkpoint.window,pkg:job.need.pkg,objective:job.objective}
+      const live=read(await call('split_screen_assistant',{command_id:command,mode:'STATUS',goal:'JH297 '+JSON.stringify(input)}))
+      const cur=live.review
+      if(live.code==='WAITING'&&live.workRef===job.checkpoint.workRef&&cur&&
+       ['id','ticket','scene','actions','reason'].every(k=>cur[k]===r[k])&&cur.choices.includes(hint[2])&&
+       clock()<job.expires&&clock()<job.until){
+       const goal=advice289({digest:live.task_digest,id:r.id,ticket:r.ticket,direction:hint[2]})
+       try{
+        const ack=read(await call('split_screen_assistant',{command_id:command,mode:'START',goal}))
+        guidance=ack.code==='ADVICE_ACCEPTED'?'ACCEPTED':'UNCONFIRMED'
+       }catch{guidance='UNCONFIRMED'}
+      }
+     }
+    }
     const x=await runWork297({assistant:job.assistant,workId:job.workId,step:0,command_id:command,
      device_id:'selected',need:job.need,checkpoint:job.checkpoint,call,limit,sleep:pause,
      advance:({assistant,evidence})=>({assistant,command_id:command,workId:job.workId,
@@ -83,17 +107,20 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
     if(x.code==='PENDING'&&x.checkpoint){
      job.checkpoint=x.checkpoint
      job.ticket=randomBytes(16).toString('hex')
-     return reply({ok:true,code:'PENDING',assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
-      review:x.review,next:'같은 대화와 command_id로 STATUS의 goal에 nextGoal만 넣어 결과를 회수하세요. START 반복 금지.'})
+     const r=x.review
+     if(r&&r.ticket!==job.lastTicket){job.expires=clock()+21000;job.lastTicket=r.ticket}
+     job.review=r&&job.used!==r.ticket&&clock()<job.expires?{...r,choices:r.choices.filter(c=>c!=='STOP')}:null
+     return reply({ok:true,guidance,code:'PENDING',assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
+      review:job.review,advice:job.review?'정체 시에만 현재 GPT가 choices 중 방향 하나를 골라 같은 command_id로 START의 goal에 nextGoal, 공백, 방향을 연결해 한 번 보낼 수 있다. 새 목표나 클릭을 보내지 않는다. 응답의 최신 nextGoal로 STATUS를 이어간다. 사용자가 먼저 해결하면 조언을 생략한다.':undefined,next:'같은 대화와 command_id로 STATUS의 goal에 nextGoal만 넣어 결과를 회수하세요. START 반복 금지.'})
     }
-    if(x.ok&&x.code==='CONTINUED')return reply({ok:true,code:'RETURN_TO_ASSISTANT',...x.result})
+    if(x.ok&&x.code==='CONTINUED')return reply({ok:true,guidance,code:'RETURN_TO_ASSISTANT',...x.result})
     return reply(fail(x.code))
    }catch{return reply(fail('CHAT_READ_UNCONFIRMED'))}
    finally{
     job.busy=false
-    if(!job.checkpoint||resume&&g==='JH298 '+job.ticket){
+    if(!job.checkpoint||resume&&oldTicket===job.ticket){
      job.done=true
-     delete job.objective;delete job.need;delete job.checkpoint;delete job.ticket
+     delete job.objective;delete job.need;delete job.review;delete job.checkpoint;delete job.ticket
     }
    }
   }
