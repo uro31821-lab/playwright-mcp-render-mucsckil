@@ -1,4 +1,4 @@
-import {plan299} from './navigation299.mjs'
+import {plan300 as plan299,result300} from './navigation300.mjs'
 import {createHash} from 'node:crypto'
 import {roles296,plan296,verdict296} from './navigation296.mjs'
 import {report294} from './navigation294.mjs'
@@ -28,8 +28,8 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(p.natural&&s?.appVersionCode!==299)return fail("VERSION_REQUIRED")
- if(s?.ok===false||![297,298,299].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
+ if(p.natural&&![299,300].includes(s?.appVersionCode)||p.rows&&s?.appVersionCode!==300)return fail("VERSION_REQUIRED")
+ if(s?.ok===false||![297,298,299,300].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
@@ -40,15 +40,22 @@ export function inspect297(input,command,s){
  }
  if(!Number.isSafeInteger(r.id)||r.id<1||v.workReceipt297!==sha('JH297/RETURN/v1|'+command+'|'+workRef+'|'+p.task_digest+'|'+r.id)||
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
+ if(p.rows&&r.failed300)return {...common,...fail('SWITCH_FAILED'),outcome:'FAILED'}
  if(r.ended===false&&r.phase==='PENDING')return {...common,ok:true,code:'WAITING'}
  if(r.ended===false&&r.phase==='STARTED'&&v.sessionActive===true){
   const out={...common,ok:true,code:'WAITING',windowState:r.continuity295==='WAIT_WINDOW'?'WAIT_WINDOW':'ACTIVE'}
+  if(p.rows&&r.switching300)return {...out,windowState:'SWITCHING'}
   if(r.continuity295==='AI_AND_GPT'&&[1,2].includes(r.assistTicket)&&Number.isInteger(r.sceneChanges)&&Number.isInteger(r.liveActions)){
-   out.review={id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
+   out.review={step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
     reason:/^[A-Z_]{1,32}$/.test(r.liveFailure)?r.liveFailure:'STALLED',
     choices:p.mode==='GOAL294'?['LIST','REASSESS','STOP']:['MENU','TAB','LIST','BACK','REASSESS','STOP']}
   }
   return out
+ }
+ if(p.rows){
+  const report=result300(p,v)
+  if(!report)return {...common,...fail('BATCH_UNCONFIRMED')}
+  return {...common,ok:true,code:'RESUME',outcome:'VERIFIED',field:p.field,report,receipt:r.id,sessionActive:v.sessionActive}
  }
  const outcome=verdict296(p,command,v)
  if(outcome!=='VERIFIED')return {...fail(outcome),...common,outcome}
