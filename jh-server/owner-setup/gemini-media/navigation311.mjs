@@ -14,7 +14,7 @@ function unpack(r){
 }
 const eligible=s=>s && s.ok!==false && s.appVersionCode===311 && [true,'true'].includes(s.splitScreen?.verified) &&
  s.splitScreen.layout==='LEFT_RIGHT'&&s.splitScreen.chatPackage==='com.openai.chatgpt'&&/^\d+$/.test(String(s.splitScreen.workWindowId))
-const missing=s=>String(s?.code||s?.problem||s?.error||'').toLowerCase()==='split_screen_changed_or_missing'
+const missing=s=>['split_screen_changed_or_missing','split_screen_required'].includes(String(s?.code||s?.problem||s?.error||'').toLowerCase())
 const blocked=new Set(['TARGET_NOT_ACTIONABLE','TARGET_NOT_CLICKABLE','NO_CLICKABLE_TARGET','NO_MATCHING_ITEM','TARGET_NOT_FOUND','ITEM_NOT_FOUND','NOT_CLICKABLE','NO_ACTIONABLE_ITEM'])
 // No user text, screen, device ID or action arguments in the ticket cache.
 export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
@@ -80,7 +80,12 @@ export async function direct311(a,{clock=Date.now,snapshot,open,raw,fallback}){
   j.win=String(after.splitScreen.workWindowId)
   j.block=false
   if(r.ok!==false&&r.resultVerified===true){j.miss=0;return next('GPT_VERIFIED',{screen:r,observed:after})}
-  if(!changed&&r.ok===false&&r.phoneActionDispatched===false&&blocked.has(String(r.code).toUpperCase())){
+  // RightPaneContextRuntime.prepare can return before the dispatcher exists.
+  // Only the explicit, context-matched non-clickable preflight is conclusive.
+  const preflight=r.feature==='JH_SPLIT_SCREEN_ASSISTANT_V2'&&r.code==='target_not_actionable'&&
+   r.reason==='target_not_clickable'&&r.contextId===a.context_id&&r.phoneActionDispatched===undefined&&
+   r.executed!==true&&r.approvalRequired!==true&&r.automaticReplay===false
+  if(!changed&&r.ok===false&&(preflight||r.phoneActionDispatched===false&&blocked.has(String(r.code).toUpperCase()))){
    if(++j.miss>=2){
     j.block=true
     return next('BLOCKED',{observed:after,next:'직접 탐색이 막혔습니다. 필요할 때만 START에 helpPrefix 뒤에 최초 담당비서 | 앱 :: 목표 원문을 붙여 전달하세요.'})

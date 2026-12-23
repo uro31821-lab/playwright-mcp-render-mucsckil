@@ -64,3 +64,18 @@ test('311 direct registration envelope across transport',async()=>{
  assert.equal(x.code,'GPT_DIRECT')
  assert.equal((await r.call()).code,'COMMAND_ALREADY_USED')
 })
+test('311 Android V2 target_not_clickable before dispatch',async()=>{
+ const action={ok:false,feature:'JH_SPLIT_SCREEN_ASSISTANT_V2',code:'target_not_actionable',reason:'target_not_clickable',contextId:'abc',automaticReplay:false}
+ const r=rig({action})
+ assert.equal((await r.click(await r.call())).code,'REASSESS')
+ const q=rig({action:{...action,contextId:'wrong'}})
+ assert.equal((await q.click(await q.call())).code,'OBSERVE_ONLY')
+})
+test('311 native pairing from signed split_screen_required only',async()=>{
+ const r=rig()
+ r.screen.splitScreen.workPackage='com.android.settings'
+ r.ports.snapshot=async()=>r.logs.length?r.screen:{ok:false,code:'split_screen_required'}
+ const x=await r.call(r.prefix+'준비비서 | 설정 :: One UI 버전 확인해 줘')
+ assert.equal(x.code,'GPT_DIRECT')
+ assert.equal(r.logs[0].target,'JH311PAIR com.android.settings')
+})
