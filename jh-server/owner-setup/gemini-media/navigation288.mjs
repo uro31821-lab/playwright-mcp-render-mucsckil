@@ -1,3 +1,4 @@
+import {route293} from './navigation293.mjs'
 import {route292} from './navigation292.mjs'
 import {route291} from './navigation291.mjs'
 import {route290,supervisor290} from './navigation290.mjs'
@@ -39,12 +40,13 @@ export function wrapNavigation288(name,handler){
      const v=JSON.parse(r.content[0].text)
      if(!v||v.ok===false||Array.isArray(v)||typeof v!=='object')return r
      const demo=plan288({pkg:'org.example.reader',field:'목차'})
-     return {...r,...reply({...v,navigation292:{version:292,manual:true,goalPrefix:'JH292 ',inputs:['pkg','window','objective','supervised'],independentReview:true},navigation291:{version:291,manual:true,goalPrefix:'JH291 ',inputs:['pkg','window','objective'],supervisor:'stalled only'},navigation290:{version:290,manual:true,mode:'HOME290',supervisor:'status'},navigation289:{version:289,goalPrefix:'JH289 ',advice:'ASSIST289',directions:directions289,receiptField:'assistTicket',oneActionPerObservation:true},navigation288:{version:288,tool:'life_android_split_screen_assistant',goalPrefix:prefix,probe:demo.task_digest,modes:['OPEN288','WRITE288','SWITCH288','RECOVER288','LIVE285'],requiresConsent:true}})}
+     return {...r,...reply({...v,navigation293:{version:293,goalPrefix:'JH293 ',supervisor:!!process.env.OPENAI_API_KEY},navigation292:{version:292,manual:true,goalPrefix:'JH292 ',inputs:['pkg','window','objective','supervised'],independentReview:true},navigation291:{version:291,manual:true,goalPrefix:'JH291 ',inputs:['pkg','window','objective'],supervisor:'stalled only'},navigation290:{version:290,manual:true,mode:'HOME290',supervisor:'status'},navigation289:{version:289,goalPrefix:'JH289 ',advice:'ASSIST289',directions:directions289,receiptField:'assistTicket',oneActionPerObservation:true},navigation288:{version:288,tool:'life_android_split_screen_assistant',goalPrefix:prefix,probe:demo.task_digest,modes:['OPEN288','WRITE288','SWITCH288','RECOVER288','LIVE285'],requiresConsent:true}})}
    }catch{return r}
  }
  if(name==='life_android_secure_status')return supervisor290(handler,reply)
  if(name!=='life_android_split_screen_assistant')return handler
  return async function(args,...rest){
+   if(typeof args?.goal==='string'&&args.goal.startsWith('JH293 '))return route293(args,reply,a=>handler.call(this,a,...rest))
    if(typeof args?.goal==='string'&&args.goal.startsWith('JH292 '))return route292(args,reply,a=>handler.call(this,a,...rest))
    if(typeof args?.goal==='string'&&args.goal.startsWith('JH291 '))return route291(args,reply,a=>handler.call(this,a,...rest))
    if(typeof args?.goal==='string'&&args.goal.startsWith('JH290 '))return route290(args,reply,a=>handler.call(this,a,...rest))
