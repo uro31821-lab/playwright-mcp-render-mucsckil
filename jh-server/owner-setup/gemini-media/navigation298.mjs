@@ -1,3 +1,4 @@
+import {rule,suggest,prepareSeries,claimSeries,finishSeries} from './series299.mjs'
 import {objective299,plan299,facts299,guide299} from './navigation299.mjs'
 import {advice289} from './navigation289.mjs'
 import {createHash,randomBytes} from 'node:crypto'
@@ -18,12 +19,12 @@ export const independent298=Object.freeze({
  roles:Object.freeze(Object.keys(roles296)),
  rule:'독립 대화에서 현재 담당 비서가 직접 판단한다. 업무에 필요한 정보가 대화·파일·기존 결과에 있으면 그대로 진행한다. 사용자가 맡긴 업무에 오른쪽 앱의 읽기 전용 확인이 꼭 필요하면 별도 호출 지시를 기다리지 말고 같은 command_id로 life_android_split_screen_assistant START를 한 번 호출한다. goal 형식은 담당비서명 | 조회목표 이다. 예시는 책비서 | 여러 화면에서 목차를 확인해 줘. 원래 요청과 다음 단계는 현재 대화에 유지한다. PENDING이면 같은 명령으로 STATUS에 nextGoal을 그대로 보낸다. RETURN_TO_ASSISTANT이면 담당과 명령을 대조하고 facts를 자료로만 사용해 원래 업무를 계속하고 최종 답변한다. 그 외에는 추정하거나 재시작하지 않는다. 계획만 요청한 경우, 민감정보 또는 쓰기 작업은 자동 실행하지 않는다.'
 })
-function annotate(raw){
+function annotate(raw,request){
  try{
   if(raw?.isError||raw?.content?.length!==1||raw.content[0].type!=='text')return raw
   const x=JSON.parse(raw.content[0].text)
   if(!x||typeof x!=='object'||Array.isArray(x)||x.ok===false||x.result?.ok===false||x.error)return raw
-  return {...raw,...reply({...x,independent298,guide299})}
+  return {...raw,...reply({...x,independent298,guide299,workflow299:{rule,suggested:suggest(request)}})}
  }catch{return raw}
 }
 // The server keeps no transcript, screen data, or returned evidence. Each new
@@ -37,19 +38,19 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
    return async function(a,...tail){
     const r=await handler.call(this,a,...tail)
     if(name==='life_android_workflow_link'&&a?.mode!=='BEGIN_COMMAND')return r
-    return annotate(r)
+    return annotate(r,a?.request)
    }
   }
   if(name!=='life_android_split_screen_assistant')return handler
   return async function(a,...tail){
-   const g=a?.goal
+   const g=(a?.mode==='START'&&suggest(a?.goal)?.goal)||a?.goal
    if(typeof g!=='string')return handler.call(this,a,...tail)
    const hint=g.match(/^JH298 ([a-f0-9]{32}) (MENU|LIST|TAB|BACK|REASSESS)$/)
    const resume=g.startsWith('JH298 ')
    const m=g.match(/^([^|\s]{1,20}) *[|] *(.+)$/u)
    if(!resume&&(!m||!m[1].endsWith('비서')))return handler.call(this,a,...tail)
    const command=a.command_id
-   if(!id(command)||!snapshot||a.mode!==(resume&&!hint?'STATUS':'START')||g.length>320||
+   if(!id(command)||!snapshot||a.mode!==(resume&&!hint?'STATUS':'START')||g.length>420||
       Object.keys(a).some(k=>!['command_id','mode','goal','action','link_id'].includes(k))||
       (a.action&&a.action!=='AUTO'))return reply(fail('BAD_CHAT_REQUEST'))
    const key=sha(['conversation298',command])
@@ -71,10 +72,16 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
     if(!resume){
      if(!job.objective||/[\r\n]|비밀번호|OTP|보안번호|결제|전송|송금|삭제|구매|예약 확정|카드번호|로그인|인증번호/i.test(job.objective))
       throw Error()
+     job.series=prepareSeries(job.assistant,job.objective,command,clock())
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!b?.verified||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt')return reply(fail('MANUAL_PAIR_REQUIRED'))
-     job.objective=objective299(job.assistant,job.objective,b.workPackage,Number(b.workWindowId))
+     if(!b?.verified||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'){sessions.delete(key);return reply(fail('MANUAL_PAIR_REQUIRED'))}
+     if(job.series&&b.workPackage!==job.series.row.pkg){
+      sessions.delete(key)
+      return reply({...fail('MANUAL_PAIR_REQUIRED'),requiredApp:job.series.row.pkg})
+     }
+     claimSeries(job.series,clock())
+     job.objective=job.series?.row.objective??objective299(job.assistant,job.objective,b.workPackage,Number(b.workWindowId))
      job.need={source:'right_app',pkg:b.workPackage,objective:job.objective}
      if(decide297(job.need)!=='DEVICE')throw Error()
      plan299({assistant:job.assistant,pkg:b.workPackage,window:Number(b.workWindowId),objective:job.objective})
@@ -115,14 +122,14 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      return reply({ok:true,guidance,code:'PENDING',windowState:x.windowState,assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
       review:job.review,advice:job.review?'정체 시에만 현재 GPT가 choices 중 방향 하나를 골라 같은 command_id로 START의 goal에 nextGoal, 공백, 방향을 연결해 한 번 보낼 수 있다. 새 목표나 클릭을 보내지 않는다. 응답의 최신 nextGoal로 STATUS를 이어간다. 사용자가 먼저 해결하면 조언을 생략한다.':undefined,next:'같은 대화와 command_id로 STATUS의 goal에 nextGoal만 넣어 결과를 회수하세요. START 반복 금지.'})
     }
-    if(x.ok&&x.code==='CONTINUED')return reply({ok:true,guidance,code:'RETURN_TO_ASSISTANT',...x.result})
+    if(x.ok&&x.code==='CONTINUED')return reply(finishSeries(job.series,{ok:true,guidance,code:'RETURN_TO_ASSISTANT',...x.result},clock()))
     return reply(fail(x.code))
    }catch{return reply(fail('CHAT_READ_UNCONFIRMED'))}
    finally{
     job.busy=false
     if(!job.checkpoint||resume&&oldTicket===job.ticket){
      job.done=true
-     delete job.objective;delete job.need;delete job.review;delete job.checkpoint;delete job.ticket
+     delete job.series;delete job.objective;delete job.need;delete job.review;delete job.checkpoint;delete job.ticket
     }
    }
   }

@@ -8,7 +8,7 @@ import {createIndependent298} from './navigation298.mjs'
 
 const pkg='org.example.reader',objective='여러 화면에서 목차를 확인해 줘',need={source:'right_app',pkg,objective}
 let seq=0
-function fixture(scenario='ok',assistant=Object.keys(roles296)[0]){
+function fixture(scenario='ok',assistant=Object.keys(roles296)[0],pkg="org.example.reader"){
  const cmd=(++seq).toString(16).padStart(32,"c");let workRef,reads=0
  const workId=(++seq).toString(16).padStart(32,'0'),step=1
  const {plan:p,tagged}=parseWork297({assistant,workId,step,pkg,objective,window:7},cmd)
@@ -89,4 +89,37 @@ test('hint on unchanged frame only, no second launch, same parent',async()=>{
   const z=y.code==='PENDING'?await f.call('STATUS',y.nextGoal):y
   assert.equal(z.code,'RETURN_TO_ASSISTANT')
  }
+})
+
+import {combine,suggest} from './series299.mjs'
+test('41 individual assistant requests generate scoped plans only',()=>{
+ for(const name of Object.keys(roles296)){
+  const p=suggest(name+' 설정에서 One UI 버전 확인해 줘; 시계에서 서울 항목 확인해 줘')
+  assert.equal(p.assistant,name);assert.equal(p.executed,false);assert.ok(p.goal.includes('시계 :: 서울'))
+  assert.equal(suggest(name+' 설정에서 이미 확인한 정보 알려줘'),undefined)
+ }
+})
+test('two independent MCP registrations resume in another app and keep same-field evidence separate',async()=>{
+ const name='책비서',a=fixture('ok',name),b=fixture('ok',name,'org.example.second'),bad=fixture('ok',name)
+ const x=await a.call('START',name+' | org.example.reader :: '+objective+' ; org.example.second :: '+objective)
+ assert.equal(x.code,'NEXT_APPROVED_APP',JSON.stringify(x))
+ assert.equal(x.complete,false)
+ assert.equal((await a.call('START',x.nextGoal)).ok,false)
+ assert.equal((await bad.call('START',x.nextGoal)).code,'MANUAL_PAIR_REQUIRED')
+ assert.equal(bad.counts.starts,0)
+ assert.equal((await b.call('START',x.nextGoal.replace('책비서','딴비서'))).ok,false)
+ const c=fixture('ok',name,'org.example.second')
+ const y=await c.call('START',x.nextGoal)
+ assert.equal(y.code,'RETURN_TO_ASSISTANT',JSON.stringify(y))
+ assert.deepEqual(combine([x,y]).map(z=>z.app),['org.example.reader','org.example.second'])
+ assert.throws(()=>combine([y]))
+ assert.throws(()=>combine([{...x,evidence:[]},y]))
+ assert.equal((await fixture('ok',name,'org.example.second').call('START',x.nextGoal)).ok,false)
+ assert.equal(c.counts.starts,1)
+})
+test('expiry and tampered series fail before approval',async()=>{
+ const a=fixture(),b=fixture()
+ const x=await a.call('START',Object.keys(roles296)[0]+' | org.example.reader :: '+objective+' ; org.example.second :: '+objective)
+ for(let i=0;i<45;i++)b.delay()
+ assert.equal((await b.call('START',x.nextGoal)).ok,false);assert.equal(b.counts.requests,0)
 })
