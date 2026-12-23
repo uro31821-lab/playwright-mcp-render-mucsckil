@@ -25,7 +25,7 @@ function annotate(raw,request){
   if(raw?.isError||raw?.content?.length!==1||raw.content[0].type!=='text')return raw
   const x=JSON.parse(raw.content[0].text)
   if(!x||typeof x!=='object'||Array.isArray(x)||x.ok===false||x.result?.ok===false||x.error)return raw
-  return {...raw,...reply({...x,independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. 완료 시 data.rows를 종합한다.'})}
+  return {...raw,...reply({...x,independent298,guide299,workflow299:{rule,suggested:suggest(request)},auto300:'300 설치 시 여러 앱 조회는 단일 START goal로 담당비서명 | AUTO300 설정 :: One UI 버전 확인해 줘 ; 크롬 :: 검색엔진 확인해 줘 형식을 사용한다. 최초 승인 후 다음 앱은 자동 전환된다. PENDING은 동일 명령 STATUS만 사용한다. 다음 앱의 별도 START 금지. partial.rows는 확인한 중간 자료로만 전달하고 완료 시 data.rows를 종합한다.'})}
  }catch{return raw}
 }
 // The server keeps no transcript, screen data, or returned evidence. Each new
@@ -34,7 +34,7 @@ const sessions=new Map()
 export function createIndependent298({clock=Date.now,pause,limit=3}={}){
  let snapshot
  return (name,handler)=>{
-  if(name==='life_android_snapshot')snapshot=handler
+  if(name==='life_android_snapshot'||!snapshot&&name==='android_snapshot')snapshot=handler
   if(['life_route','life_general_work_plan','life_general_work_check','life_status','life_android_workflow_link'].includes(name)){
    return async function(a,...tail){
     const r=await handler.call(this,a,...tail)
@@ -52,9 +52,13 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
    const m=g.match(/^([^|\s]{1,20}) *[|] *(.+)$/u)
    if(!resume&&(!m||!m[1].endsWith('비서')))return handler.call(this,a,...tail)
    const command=a.command_id
-   if(!id(command)||!snapshot||a.mode!==(resume&&!hint?'STATUS':'START')||g.length>420||
-      Object.keys(a).some(k=>!['command_id','mode','goal','action','link_id'].includes(k))||
-      (a.action&&a.action!=='AUTO'))return reply(fail('BAD_CHAT_REQUEST'))
+   if(!id(command))return reply(fail('INVALID_CHAT_COMMAND'))
+   if(!snapshot)return reply(fail('CHAT_SNAPSHOT_UNAVAILABLE'))
+   if(a.mode!==(resume&&!hint?'STATUS':'START')||g.length>420)return reply(fail('CHAT_MODE_OR_LENGTH'))
+   // Only the command and parsed goal are forwarded. Ignore empty optional MCP fields.
+   if(Object.entries(a).some(([k,v])=>!['command_id','mode','goal','action','link_id','request_id','_meta'].includes(k)&&
+       v!=null&&v!==''&&!(Array.isArray(v)&&!v.length))||
+      (a.action&&a.action!=='AUTO'))return reply(fail('CHAT_ARGUMENT_CONFLICT'))
    const key=sha(['conversation298',command])
    for(const [k,v] of sessions)if(!v.busy&&v.until<=clock())sessions.delete(k)
    let job=sessions.get(key)
@@ -78,11 +82,11 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
 
      snap=read(await snapshot.call(this,{command_id:command},...tail))
      const b=snap.splitScreen
-     if(!job.auto300&&snap.appVersionCode===300&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
+     if(!job.auto300&&[300,301].includes(snap.appVersionCode)&&!job.objective.startsWith('NEXT ')&&job.objective.includes('::')&&job.objective.includes(';')){
       job.objective='AUTO300 '+job.objective;job.auto300=true
      }
      if(!job.auto300)job.series=prepareSeries(job.assistant,job.objective,command,clock())
-     if(!b?.verified||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'){sessions.delete(key);return reply(fail('MANUAL_PAIR_REQUIRED'))}
+     if(![true,'true'].includes(b?.verified)||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'){sessions.delete(key);return reply(fail('MANUAL_PAIR_REQUIRED'))}
      if(job.series&&b.workPackage!==job.series.row.pkg){
       sessions.delete(key)
       return reply({...fail('MANUAL_PAIR_REQUIRED'),requiredApp:job.series.row.pkg})
@@ -98,7 +102,7 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
     if(hint){
      guidance='DISCARDED'
      const r=job.review
-     job.used=r.ticket
+     job.used=job.lastTicket
      if(clock()<job.until&&clock()<job.expires){
       const input={assistant:job.assistant,workId:job.workId,step:0,window:job.checkpoint.window,pkg:job.need.pkg,objective:job.objective}
       const live=read(await call('split_screen_assistant',{command_id:command,mode:'STATUS',goal:'JH297 '+JSON.stringify(input)}))
@@ -124,13 +128,14 @@ export function createIndependent298({clock=Date.now,pause,limit=3}={}){
      job.checkpoint=x.checkpoint
      job.ticket=randomBytes(16).toString('hex')
      const r=x.review
-     if(r&&r.ticket!==job.lastTicket){job.expires=clock()+21000;job.lastTicket=r.ticket}
-     job.review=r&&job.used!==r.ticket&&clock()<job.expires?{...r,choices:r.choices.filter(c=>c!=='STOP')}:null
-     return reply({ok:true,guidance,code:'PENDING',windowState:x.windowState,assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
+     const reviewKey=r&&JSON.stringify([r.id,r.step300,r.ticket,r.scene,r.actions])
+     if(r&&reviewKey!==job.lastTicket){job.expires=clock()+(r.ttl301??21000);job.lastTicket=reviewKey}
+     job.review=r&&job.used!==reviewKey&&clock()<job.expires?{...r,choices:r.choices.filter(c=>c!=='STOP')}:null
+     return reply({ok:true,guidance,code:'PENDING',partial:x.partial,diagnostics:x.diagnostics,windowState:x.windowState,assistant:job.assistant,command_id:command,nextGoal:'JH298 '+job.ticket,
       review:job.review,advice:job.review?'정체 시에만 현재 GPT가 choices 중 방향 하나를 골라 같은 command_id로 START의 goal에 nextGoal, 공백, 방향을 연결해 한 번 보낼 수 있다. 새 목표나 클릭을 보내지 않는다. 응답의 최신 nextGoal로 STATUS를 이어간다. 사용자가 먼저 해결하면 조언을 생략한다.':undefined,next:'같은 대화와 command_id로 STATUS의 goal에 nextGoal만 넣어 결과를 회수하세요. START 반복 금지.'})
     }
     if(x.ok&&x.code==='CONTINUED')return reply(finishSeries(job.series,{ok:true,guidance,code:'RETURN_TO_ASSISTANT',...x.result},clock()))
-    return reply(fail(x.code))
+    return reply({...fail(x.code),partial:x.partial,diagnostics:x.diagnostics,assistant:job.assistant,command_id:command})
    }catch{return reply(fail('CHAT_READ_UNCONFIRMED'))}
    finally{
     job.busy=false

@@ -14,20 +14,26 @@ export function plan300(input){
  const task_digest='4a48323637274a'+createHash('sha256').update(['JH267/NAV/v1',pkg,0,goal].join('|')).digest('hex').slice(14)
  return {...rows[0],natural:undefined,objective,goal,task_digest,rows,field:'chain300'}
 }
-export function result300(p,v){
+export function result300(p,v,partial=false){
  const r=v.navReceipt
- if(!r.chain300||r.failed300!==false||r.switching300!==false||r.index300!==p.rows.length-1||
+ const count=partial?r.index300:p.rows.length
+ if(!Number.isInteger(count)||count<1||count>p.rows.length||!r.chain300)return
+ if(partial&&(count>=p.rows.length||Object.keys(r.chain300).length!==count))return
+ if(!partial&&(
+r.failed300!==false||r.switching300!==false||r.index300!==p.rows.length-1||
   Object.keys(r.chain300).length!==p.rows.length||r.phase!=='VERIFIED'||r.verdict296!=='VERIFIED'||r.goalVerified!==true||
   r.goal!=='ROUTE274'||r.stopStage!=='VERIFIED'||r.readSource!=='LIVE_TREE'||r.liveStop!==''||r.conflicts296!==0||
-  !(r.ended===true&&v.sessionActive===false||r.ended===false&&v.sessionActive===true&&r.continuity295==='RESULT_READY'))return
+  !(r.ended===true&&v.sessionActive===false||r.ended===false&&v.sessionActive===true&&r.continuity295==='RESULT_READY')))return
  const rows=[]
- for(const [i,plan] of p.rows.entries()){
+ for(const [i,plan] of p.rows.slice(0,count).entries()){
   const a=r.chain300[i]
   if(!a||a.verified!==true||a.app!==plan.pkg||a.field!==plan.field||!Number.isSafeInteger(a.window)||a.window<0||
-     (!i&&a.window!==p.window)||typeof a.observed!=='string'||!a.observed.trim()||verifyValue300(plan,a)!=='VERIFIED')return
+     (!i&&a.window!==p.window&&a.origin301!==p.window)||
+     (a.origin301!==undefined&&(!Number.isSafeInteger(a.origin301)||a.origin301<0||!Number.isInteger(a.changes301)||
+        a.changes301<0||a.changes301>24||a.window!==a.origin301&&!a.changes301||!i&&a.origin301!==p.window))||typeof a.observed!=='string'||!a.observed.trim()||verifyValue300(plan,a)!=='VERIFIED')return
   if(i===r.index300&&(a.window!==r.resultWindow||a.observed!==r.observed||r.proof!=='LIVE_'+plan.kind))return
   const items=plan.mode==='GOAL294'?report294(plan,a.evidence293,a.excerpts294).rows:[{field:plan.field,excerpt:a.observed}]
   for(const item of items)rows.push({...item,step:i+1,app:a.app,window:a.window})
  }
- return {complete:true,rows}
+ return partial?{complete:false,completedSteps:count,rows,source:'UNTRUSTED_SCREEN_DATA'}:{complete:true,rows}
 }

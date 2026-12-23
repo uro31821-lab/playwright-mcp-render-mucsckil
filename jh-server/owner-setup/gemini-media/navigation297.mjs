@@ -28,8 +28,8 @@ function unwrap(x){
 export function inspect297(input,command,s){
  const {plan:p,workRef}=parseWork297(input,command)
  const v=s?.embeddedVoiceStatus,r=v?.navReceipt
- if(p.natural&&![299,300].includes(s?.appVersionCode)||p.rows&&s?.appVersionCode!==300)return fail("VERSION_REQUIRED")
- if(s?.ok===false||![297,298,299,300].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
+ if(p.natural&&![299,300,301].includes(s?.appVersionCode)||p.rows&&![300,301].includes(s?.appVersionCode))return fail("VERSION_REQUIRED")
+ if(s?.ok===false||![297,298,299,300,301].includes(s?.appVersionCode)||s.secureActive!==true||v?.workRef297!==workRef||
     v.directCommandProof!==sha('JH277/BIND/v1|'+command+'|'+p.task_digest)||v.directCommandMatched!==true||
     v.directTaskDigest!==p.task_digest||v.directProtocol!=='ROUTE274'||v.navProtocol!=='NAV267'||v.navRoute!=='JOYRIDE_VIDEO'||v.micRequested!==false||
     !['SIGNED_STATUS','START_ONLY','EMPTY_STATUS'].includes(v.directCommandSource))return fail('BINDING_LOST')
@@ -40,13 +40,21 @@ export function inspect297(input,command,s){
  }
  if(!Number.isSafeInteger(r.id)||r.id<1||v.workReceipt297!==sha('JH297/RETURN/v1|'+command+'|'+workRef+'|'+p.task_digest+'|'+r.id)||
     r.window!==p.window||r.route284!==p.mode||r.app!==p.pkg)return fail('WRONG_RECEIPT')
+ if(p.rows){
+  const partial=result300(p,v,true)
+  if(partial)common.partial=partial
+ }
+ if(s.appVersionCode===301){
+  const code=x=>typeof x==='string'&&/^[A-Z_]{1,40}$/.test(x)?x:undefined
+  common.diagnostics={window:code(r.wait301),end:code(r.stopStage),advice:code(r.advice301),phase:code(r.continuity295)}
+ }
  if(p.rows&&r.failed300)return {...common,...fail('SWITCH_FAILED'),outcome:'FAILED'}
  if(r.ended===false&&r.phase==='PENDING')return {...common,ok:true,code:'WAITING'}
  if(r.ended===false&&r.phase==='STARTED'&&v.sessionActive===true){
   const out={...common,ok:true,code:'WAITING',windowState:r.continuity295==='WAIT_WINDOW'?'WAIT_WINDOW':'ACTIVE'}
   if(p.rows&&r.switching300)return {...out,windowState:'SWITCHING'}
   if(r.continuity295==='AI_AND_GPT'&&[1,2].includes(r.assistTicket)&&Number.isInteger(r.sceneChanges)&&Number.isInteger(r.liveActions)){
-   out.review={step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
+   out.review={ttl301:s.appVersionCode===301?50000:21000,step300:r.index300,id:r.id,ticket:r.assistTicket,scene:r.sceneChanges,actions:r.liveActions,
     reason:/^[A-Z_]{1,32}$/.test(r.liveFailure)?r.liveFailure:'STALLED',
     choices:p.mode==='GOAL294'?['LIST','REASSESS','STOP']:['MENU','TAB','LIST','BACK','REASSESS','STOP']}
   }
@@ -67,7 +75,7 @@ export function inspect297(input,command,s){
 export function createWork297(){
  const ports=new Map()
  return (name,handler)=>{
-  if(['life_android_secure_status','life_android_screen_consent_request','life_android_snapshot'].includes(name))ports.set(name,handler)
+  if(['life_android_devices','life_android_secure_status','life_android_screen_consent_request','life_android_snapshot'].includes(name))ports.set(name,handler)
   if(name==='life_status')return async function(...args){
    const raw=await handler.apply(this,args)
    try{
@@ -82,23 +90,32 @@ export function createWork297(){
   const port=async function(args,...rest){
    if(typeof args?.goal!=='string'||!args.goal.startsWith('JH297 '))return handler.call(this,args,...rest)
    const {command_id:command,mode}=args
+   let phase='PARSE'
    try{
     if(!['START','STATUS'].includes(mode)||args.goal.length>480||!hex(command))throw Error()
     const input=JSON.parse(args.goal.slice(6)),{plan,tagged}=parseWork297(input,command)
     const status=ports.get('life_android_secure_status'),consent=ports.get('life_android_screen_consent_request')
     if(!status||!consent)return text(fail('PORTS_UNAVAILABLE'))
     const scoped={command_id:command,task_digest:plan.task_digest}
-    const read=async()=>unwrap(await status.call(this,{...scoped},...rest))
+    if(ports.has('life_android_devices')){
+     phase='DEVICE'
+     const device=unwrap(await ports.get('life_android_devices').call(this,{command_id:command},...rest))
+     if(!device.selectedDeviceId||!device.devices?.some(d=>d.deviceId===device.selectedDeviceId&&d.active===true))return text(fail('SELECTED_DEVICE_OFFLINE'))
+     scoped.device_id=device.selectedDeviceId
+    }
+    const read=async()=>{phase='STATUS';return unwrap(await status.call(this,{...scoped},...rest))}
     if(mode==='STATUS')return text(inspect297(input,command,await read()))
+    phase="STAGE"
     const stage=unwrap(await handler.call(this,{command_id:command,mode:'START',goal:tagged},...rest))
     if(stage.ok===false||stage.routeTaskDigest!==plan.task_digest)return text(fail('NOT_STAGED'))
     const s=await read(),v=s.embeddedVoiceStatus,check=inspect297(input,command,s)
     if(check.code!=='WAITING'||v.directStage!=='STAGED'||v.navReceipt||v.sessionActive!==false||
        !['READY','MIC'].includes(v.stage)||v.promptCooldownMs!==0||!v.voicePromptRunDigest)return text(fail('PROMPT_NOT_READY'))
+    phase="CONSENT"
     const answer=unwrap(await consent.call(this,{...scoped,run_digest:v.voicePromptRunDigest,ttl_ms:60000,max_frames:1},...rest))
     if(answer.ok===false||answer.code!=='VOICE_LAUNCH_REQUESTED')return text(fail('PROMPT_UNCONFIRMED'))
     return text({...check,consentRequired:true})
-   }catch{return text(fail('WORK_UNCONFIRMED'))}
+   }catch{return text(fail('WORK_'+phase+'_UNCONFIRMED'))}
   }
   return async function(args,...rest){
    if(typeof args?.goal!=='string'||!args.goal.startsWith('JH297 AUTO '))return port.call(this,args,...rest)
@@ -155,7 +172,7 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
   let window=checkpoint?.window
   if(!checkpoint){
    const snap=unwrap(await call('snapshot',{command_id})),b=snap.splitScreen
-   if(snap.ok===false||b?.verified!==true||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'||b.workPackage!==need.pkg||
+   if(snap.ok===false||![true,'true'].includes(b?.verified)||b.layout!=='LEFT_RIGHT'||b.chatPackage!=='com.openai.chatgpt'||b.workPackage!==need.pkg||
       !/^(0|[1-9][0-9]*)$/.test(String(b.workWindowId)))return fail('MANUAL_PAIR_REQUIRED')
    window=Number(b.workWindowId)
   }
@@ -169,6 +186,7 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
    const x=await call('split_screen_assistant',{mode,goal,command_id})
    if(x?.isError||x?.ok===false&&x?.result)return fail()
    const y=x?.content?.length===1?JSON.parse(x.content[0].text):x?.result??x
+   if(y?.ok===false&&!y.workRef&&/^WORK_[A-Z_]+_UNCONFIRMED$|^(PORTS_UNAVAILABLE|SELECTED_DEVICE_OFFLINE|PROMPT_NOT_READY|PROMPT_UNCONFIRMED|NOT_STAGED)$/.test(y.code))return fail(y.code)
    if(y?.workRef!==workRef||y.workId!==workId||y.assistant!==assistant||y.step!==step||y.task_digest!==plan.task_digest)return fail('WRONG_PARENT')
    return y
   }
@@ -178,9 +196,9 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
    await onCheckpoint?.(pending)
    if(signal?.aborted)return fail('CANCELLED')
    const staged=await invoke('START')
-   if(!staged.ok||staged.code!=='WAITING')return {...fail('START_UNCONFIRMED'),checkpoint:pending}
+   if(!staged.ok||staged.code!=='WAITING')return {...fail(staged.code||'START_UNCONFIRMED'),checkpoint:pending}
   }
-  let suggestion=null,review,windowState
+  let suggestion=null,review,windowState,partial,diagnostics
   for(let i=0;i<Math.min(245,limit)&&Date.now()-now<735000;i++){
    if(signal?.aborted)return fail('CANCELLED')
    if(!checkpoint||i>0)await sleep(i===0?1600:2500)
@@ -189,22 +207,23 @@ export async function runWork297({assistant,workId,step,command_id,device_id,cal
    if(signal?.aborted)return fail('CANCELLED')
    if(x.ok===true&&x.outcome==='VERIFIED'&&x.code==='RESUME'&&x.field===plan.field&&Number.isSafeInteger(x.receipt)&&x.receipt>0)
      return await resume(Object.freeze({source:'UNTRUSTED_SCREEN_DATA',field:x.field,observed:x.observed,report:x.report,experienceSaved:x.experienceSaved===true,receipt:x.receipt,workRef,sessionActive:x.sessionActive}))
-   if(!x.ok||x.code!=='WAITING')return {...fail(x.code),outcome:x.outcome==='FAILED'?'FAILED':'UNCONFIRMED',checkpoint:pending}
+   partial=x.partial??partial;diagnostics=x.diagnostics
+   if(!x.ok||x.code!=='WAITING')return {...fail(x.code),partial,diagnostics,outcome:x.outcome==='FAILED'?'FAILED':'UNCONFIRMED',checkpoint:pending}
    windowState=x.windowState;const r=review=x.review
-   if(!r){suggestion=null;continue}
-   const key=JSON.stringify([r.id,r.ticket,r.scene,r.actions])
+   if(!r){suggestion=null;if(partial)break;continue}
+   const key=JSON.stringify([r.id,r.step300,r.ticket,r.scene,r.actions])
    if(suggestion?.key===key&&r.choices.includes(suggestion.direction)&&Date.now()<suggestion.until){
     const cmd=advice289({digest:plan.task_digest,id:r.id,ticket:r.ticket,direction:suggestion.direction})
     suggestion=null
     await call('split_screen_assistant',{mode:'START',goal:cmd,command_id}).catch(()=>{})
    }
-   if(!seen.has(r.ticket)&&typeof advise==='function'){
-    seen.add(r.ticket)
-    const box={key,until:Date.now()+21000};suggestion=box
+   if(!seen.has(key)&&typeof advise==='function'){
+    seen.add(key)
+    const box={key,until:Date.now()+(r.ttl301??21000)};suggestion=box
     Promise.resolve().then(()=>advise({...r,assistant,workId,step})).then(d=>{box.direction=d},()=>{})
    }
   }
-  return {...fail('PENDING'),checkpoint:pending,review,windowState}
+  return {...fail('PENDING'),checkpoint:pending,review,windowState,partial,diagnostics}
  }catch{return continuing?fail('CONTINUATION_UNCONFIRMED'):{...fail('TRANSPORT_UNCONFIRMED'),checkpoint:pending}}
  finally{active.delete(parent);if(device)active.delete(device)}
 }
