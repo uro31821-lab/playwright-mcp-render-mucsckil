@@ -52,6 +52,9 @@ export function readGeminiConfiguration(env = process.env) {
       reference, expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
       amountMicros: usd(env.JH_GEMINI_VERIFIED_CREDIT_USD, 0, 10 * MICROS)
     }),
+    // Generation tariff verified 2026-12-29 against https://aistudio.google.com/docs/models/gemini-omni-flash
+    // Omni 1.2 Flash standard USD/M input 1.50, text 9, video 12. Keep analysis expiry separate.
+    generationPriceReviewUntil: Date.parse('2027-01-28T14:59:59Z'),
     priceReviewUntil: PRICE_REVIEW_UNTIL
   });
 }
@@ -136,7 +139,8 @@ export function createGeminiMediaService({store, ownerDigest, config, client, cl
     if (!(kind === 'analysis' ? config.analysisEnabled : config.generationEnabled)) return 'GEMINI_FEATURE_DISABLED';
     if (typeof config.apiKey !== 'string' || config.apiKey.trim().length < 12) return 'BLOCKED_AUTH';
     if (!config.authorization.verified || now >= config.authorization.expiresAt || config.authorization.amountMicros <= 0) return 'BLOCKED_CREDIT_VERIFICATION';
-    if (now > config.priceReviewUntil) return 'BLOCKED_PRICE_REVIEW_REQUIRED';
+    const reviewUntil = kind === 'generation' ? (config.generationPriceReviewUntil ?? config.priceReviewUntil) : config.priceReviewUntil;
+    if (now > reviewUntil) return 'BLOCKED_PRICE_REVIEW_REQUIRED';
     if (budget.unresolved > 0) return 'BLOCKED_UNRECONCILED_USAGE';
     if (reserveMicros > config.perRequestLimitMicros) return 'BLOCKED_REQUEST_COST';
     const month = own(budget.periods, periodOf(now), {spentMicros: 0});
